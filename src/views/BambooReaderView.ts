@@ -4,7 +4,7 @@ import { diffLocalDays } from '../utils/dateUtils';
 import { preprocessMarkdown } from '../utils/markdownPreprocess';
 import { planIframe } from '../utils/iframeNormalize';
 import { base64ToArrayBuffer } from '../utils/base64';
-import { renderSelectionPng } from '../utils/selectionExportPng';
+import { renderSelectionPng, DEFAULT_PAPER } from '../utils/selectionExportPng';
 import { shouldNotifyPunct } from '../utils/mixedPunctuation';
 
 export const VIEW_TYPE_BAMBOO_READER = 'bamboo-reader';
@@ -156,6 +156,8 @@ export class BambooReaderView extends ItemView {
 
   private _contentEl: HTMLElement | null = null;
   private _bodyEl: HTMLElement | null = null;
+  /** 上次选中的分享卡纸色（会话内记忆，不写设置） */
+  private _selPaper = DEFAULT_PAPER; // #RRGGBB
   /** 兜底观察器：MarkdownRenderer 分段插入 HTML 块时，用于后续补做 iframe 归一化 */
   private _iframeMo: MutationObserver | null = null;
   private _index: IndexEntry[] | null = null;
@@ -877,28 +879,33 @@ export class BambooReaderView extends ItemView {
   /** 弹出导出动作菜单（保存 / 复制 / 两者），默认项取便签 PNG 设置 */
   private showSelectionExportMenu(x: number, y: number, text: string): void {
     this.closeSelectionExportMenu();
-    const menu = this.containerEl.createDiv({ cls: 'bm-sel-export-menu' });
+    /* 菜单必须挂在 document.body：position:fixed 若落在 ItemView 容器里，
+       容器的 transform/contain 会让 fixed 相对容器定位，clientX/clientY 就对不上鼠标。
+       挂 body 后 fixed 一定相对视口，坐标与鼠标一致。 */
+    const menu = document.body.createDiv({ cls: 'bm-sel-export-menu' });
     menu.setAttribute('role', 'menu');
-    menu.createDiv({ cls: 'bm-sel-export-h', text: '选中文字 → 分享卡' });
 
-    const def = this.plugin.settings?.pngExportAction || 'both';
-    const actions: Array<{ act: 'save' | 'copy' | 'both'; label: string }> = [
-      { act: 'save', label: '保存到 Vault' },
-      { act: 'copy', label: '复制到剪贴板' },
-      { act: 'both', label: '两者都要' },
-    ];
-    actions.forEach((it) => {
-      const btn = menu.createEl('button', {
-        cls: 'bm-sel-export-item', text: it.label + (it.act === def ? ' · 默认' : ''),
-        attr: { type: 'button', role: 'menuitem' },
-      });
-      btn.addEventListener('click', () => {
-        this.closeSelectionExportMenu();
-        void this.exportSelection(text, it.act);
-      });
+    const run = (act: 'save' | 'copy' | 'both'): void => {
+      this.closeSelectionExportMenu();
+      void this.exportSelection(text, act, this._selPaper);
+    };
+
+    // 一行：描述文案 → 取色按钮 → 剪贴板动作
+    menu.createDiv({ cls: 'bm-sel-export-h', text: '导出分享卡' });
+
+    const picker = menu.createEl('input', {
+      cls: 'bm-sel-export-color',
+      attr: { type: 'color', value: this._selPaper, title: '选择分享卡纸色', 'aria-label': '选择分享卡纸色' },
     });
+    picker.addEventListener('input', () => { this._selPaper = picker.value; });
 
-    this.containerEl.appendChild(menu);
+    const copyBtn = menu.createEl('button', {
+      cls: 'bm-sel-export-item', text: '剪贴板',
+      attr: { type: 'button', role: 'menuitem', title: '生成分享卡并复制到剪贴板' },
+    });
+    copyBtn.addEventListener('click', () => run('copy'));
+
+    document.body.appendChild(menu);
     const r = menu.getBoundingClientRect();
     menu.style.left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8)) + 'px';
     menu.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + 'px';
@@ -924,7 +931,7 @@ export class BambooReaderView extends ItemView {
   }
 
   /** 生成固定风格宣纸分享卡，按动作写盘/复制 */
-  private async exportSelection(text: string, action: 'save' | 'copy' | 'both'): Promise<void> {
+  private async exportSelection(text: string, action: 'save' | 'copy' | 'both', paperColor?: string): Promise<void> {
     try {
       // 页脚文案归博客模块自己的设置（moduleData.blog），不在插件级 PNG 设置里
       const blogCfg = this.plugin.settings?.moduleData?.[BLOG_MODULE_ID] as {
@@ -933,6 +940,7 @@ export class BambooReaderView extends ItemView {
       let punctChanges = 0;
       const png = await renderSelectionPng(text, this.getArticleTitle(), {
         footer: blogCfg?.shareCardFooter ?? '竹林修仙传 · 读书札记',
+        paperColor: paperColor ?? DEFAULT_PAPER,
         dateEnabled: blogCfg?.shareCardDateEnabled ?? true,
         dateFormat: blogCfg?.shareCardDateFormat ?? 'YYYY年M月D日 HH:mm',
         onPunctNormalized: (n) => { punctChanges = n; },

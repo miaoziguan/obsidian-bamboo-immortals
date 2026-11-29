@@ -67,3 +67,23 @@ describe('normalizeMixedPunctuation：混合与提示', () => {
     expect(normalizeMixedPunctuation('').text).toBe('');
   });
 });
+
+describe('normalizeMixedPunctuation：开闭引号配对（随机测试回归）', () => {
+  it('中文语境的 ASCII 双引号成对转中文引号', () => {
+    const t = '有人告诉你 Obsidian 是"属于你的第二大脑"。你写了三天笔记，觉得一切都很好。';
+    const out = normalizeMixedPunctuation(t).text;
+    expect(out).toContain('“属于你的第二大脑”');
+    expect([...out].filter((c) => c === '"').length).toBe(0);
+  });
+
+  it('段内已有中文引号时，后续 ASCII 引号仍正确配对', () => {
+    const t = '他写“静”，然后说"动"。';
+    const out = normalizeMixedPunctuation(t).text;
+    expect(out).toBe('他写“静”，然后说“动”。');
+  });
+
+  it('西文引文引号保持不变', () => {
+    const t = '他引用 "The Zen of Python" 中的原则。';
+    expect(normalizeMixedPunctuation(t).text).toBe(t);
+  });
+});

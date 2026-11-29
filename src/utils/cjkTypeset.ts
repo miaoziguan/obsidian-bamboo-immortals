@@ -235,12 +235,13 @@ export function typesetParagraph(ctx: CanvasRenderingContext2D, text: string, ma
 
   // ── 第四遍：所有行的行尾禁则兜底 ──
   // 断行与借字都可能把开引号留在行尾；ASCII " / ' 无法判开闭，一律挪到下一行首。
+  // 末行例外：末行左对齐，闭引号留在末尾是合法的；若新建一行只放引号会成孤字行。
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
+    if (i === lines.length - 1) continue; // 末行不动
     while (ln.length > 1 && (NO_LINE_END.has(tailOf(ln[ln.length - 1])) || /['"]$/.test(ln[ln.length - 1]))) {
       const atom = ln.pop() as string;
       if (i + 1 < lines.length) lines[i + 1].unshift(atom);
-      else lines.splice(i + 1, 0, [atom]); // 末行：新建一行承载该字符
     }
   }
 
@@ -276,24 +277,53 @@ export function drawTypesetLine(
     return pen - x;
   }
 
-  /* 两端对齐用「整行自动缩放」而非「往字距里塞像素」：
-     scale = 行宽 / 自然宽度。字形等比放大，字距比例保持不变，
-     不会出现「冒 号、引 号 换 成 全 角」那种大洞。
-     单字断行 + 行宽取整下，scale 通常在 1.0~1.08（含半角字符的行），
-     字形变化肉眼几乎不可见；压缩时 scale<1 同理。
-     flexInfo 的优先级分配仍保留给未来的精细排版，但绘制端改走 scale。 */
-  const scale = lineWidth / info.natural;
-  ctx.save();
-  ctx.translate(x, 0);
-  ctx.scale(scale, 1);
-  let pen = 0;
+  /* 两端对齐：把 extra 均分到汉字间隙，【绝不缩放字形】。
+     曾用 ctx.scale(scale,1) 拉宽整行，含半角字符的行 scale 达 1.14，
+     字形被横向拉伸变扁、字间距相对变窄，视觉上就是「文字被压缩」。
+     单字断行 + 行宽取整下 extra 最多约 1 字宽，均分到十几个汉字间隙
+     每处仅 3~4px，字距均匀且字形不变形。 */
+  const gaps: number[] = [];
+  for (let i = 0; i < atoms.length - 1; i++) {
+    // 标点/西文内部间隙 weight=0 不拉伸，只均分给汉字间隙
+    gaps.push(info.stretch[i] && info.stretch[i].weight > 0 ? i : -1);
+  }
+  const live = gaps.filter((i) => i >= 0);
+  const perGap = live.length ? extra / live.length : 0;
+  const adds = new Array<number>(atoms.length - 1).fill(0);
+  for (const i of live) adds[i] = perGap;
+
+  let pen = x;
   for (let i = 0; i < atoms.length; i++) {
     ctx.fillText(atoms[i], pen, y);
-    pen += widths[i];
+    if (i < atoms.length - 1) pen += widths[i] + adds[i];
   }
-  ctx.restore();
-  return pen * scale;
+  return pen - x;
 }
 
-/** 供测试：一行在给定宽度下的自然宽度（用于断言行宽整数倍） */
+/**
+ * 评估当前字号下「两端对齐需要拉伸多少」——用于外层搜索最优字号。
+ * 返回所有非末行的「目标行宽 - 自然宽度」绝对值之和 / 总字数。
+ * 越小表示越接近自然填满，字距调整量越小。
+ */
+export function measureJustifyCost(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): number {
+  const unit = ctx.measureText('字').width;
+  const cols = Math.max(4, Math.floor(maxWidth / unit));
+  const lineWidth = cols * unit;
+  const paras = text.split('\n').filter((p) => p.trim());
+  let cost = 0;
+  let chars = 0;
+  for (const p of paras) {
+    const lines = typesetParagraph(ctx, p, maxWidth);
+    for (let i = 0; i < lines.length; i++) {
+      chars += Array.from(lines[i]).length;
+      // 段末行左对齐，不计入拉伸成本
+      if (i === lines.length - 1) continue;
+      const nat = toAtoms(lines[i]).reduce((s, a) => s + chWidth(ctx, a), 0);
+      cost += Math.abs(lineWidth - nat);
+    }
+  }
+  return chars ? cost / chars : 0;
+}
+
+/** 供测试：禁则常量 */
 export { NO_LINE_START };

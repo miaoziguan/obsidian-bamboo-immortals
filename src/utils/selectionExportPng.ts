@@ -7,14 +7,12 @@
  */
 
 /* ── 极简宣纸设计 token（与 walking share.ts 一致） ── */
-const PAPER = '#fafdfb';
-const INK = '#2b2b28';
-const INK_SOFT = '#5b574e';
-const BAMBOO = '#4a7c59';
+export const DEFAULT_PAPER = '#fafdfb';
 const SERIF = "'PingFang SC','Microsoft YaHei',sans-serif";
 
-import { typesetParagraph, drawTypesetLine, NO_LINE_START } from './cjkTypeset';
+import { typesetParagraph, drawTypesetLine, measureJustifyCost, NO_LINE_START } from './cjkTypeset';
 import { normalizeMixedPunctuation } from './mixedPunctuation';
+import { paletteForPaper } from './contrast';
 
 
 function serif(weight: number, size: number): string {
@@ -36,7 +34,7 @@ function offscreenCanvas(): HTMLCanvasElement {
   return el;
 }
 
-function paintPaperGrain(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+function paintPaperGrain(ctx: CanvasRenderingContext2D, w: number, h: number, grain: string): void {
   const T = 128;
   const tile = offscreenCanvas();
   tile.width = T;
@@ -53,7 +51,7 @@ function paintPaperGrain(ctx: CanvasRenderingContext2D, w: number, h: number): v
     for (let x = 0; x < T; x++) {
       const i = (y * T + x) * 4;
       const fiber = (rnd() * 10 + laid) | 0;
-      d[i] = d[i + 1] = d[i + 2] = 30;          // 墨色颗粒（深于纸底）
+      d[i] = d[i + 1] = d[i + 2] = Number(grain); // 颗粒色随纸色明暗（暗底用白颗粒）
       d[i + 3] = fiber;                          // alpha 0~14 / 255 ≈ 0~5.5%
     }
   }
@@ -141,18 +139,18 @@ export function formatCardDate(date: Date, template: string): string {
 /** 画一条「—— 文案 ——」居中细线行（顶部日期与底部页脚共用，保证样式一致） */
 function drawCenteredRuleLine(
   ctx: CanvasRenderingContext2D, text: string, y: number, size: number, w: number, pad: number,
+  inkSoft: string, rule: string,
 ): void {
-  ctx.fillStyle = INK_SOFT;
   ctx.font = serif(400, size);
   const textW = ctx.measureText(text).width;
   const gap = Math.round(size * 0.9);
   const lineStart = (w - textW) / 2 - gap;
   const lineEnd = (w + textW) / 2 + gap;
   const lineY = y - Math.round(size * 0.34);
-  ctx.fillStyle = 'rgba(91,87,78,0.28)';   // 淡墨，低于文字对比度
+  ctx.fillStyle = rule;   // 淡墨/淡白，低于文字对比度
   if (lineStart > pad) ctx.fillRect(pad, lineY, lineStart - pad, 1);
   if (lineEnd < w - pad) ctx.fillRect(lineEnd, lineY, (w - pad) - lineEnd, 1);
-  ctx.fillStyle = INK_SOFT;
+  ctx.fillStyle = inkSoft;
   ctx.textAlign = 'center';
   ctx.fillText(text, w / 2, y);
   ctx.textAlign = 'left';
@@ -170,6 +168,8 @@ export async function renderSelectionPng(
   sourceTitle: string,
   opts?: {
     width?: number; height?: number; footer?: string;
+    /** 纸张颜色：#RRGGBB，缺省为宣纸白 */
+    paperColor?: string;
     /** 顶部日期：默认显示，格式 YYYY年M月D日 HH:mm；dateEnabled=false 或格式为空则不画 */
     dateEnabled?: boolean; dateFormat?: string; date?: Date;
     /** 归一了 N 处西文标点时回调（供 UI 决定是否提示；N=0 不调用） */
@@ -187,21 +187,36 @@ export async function renderSelectionPng(
   const pad = Math.round(w * 0.09);
   const maxW = w - pad * 2;
 
-  // ── 第一步：离屏测量折行，据此定字号与画布高度 ──
-  // 短选区放大字号（从 0.05 提到 0.06），避免固定大画布里只占中间一小条。
-  const chars = Array.from(text).length;
+  // ── 第一步：离屏测量，搜索让两端对齐拉伸量最小的字号 ──
+  // 不再用「按字数分三档」的粗粒度字号：半角字符会让某些行的自然宽度差近一字宽，
+  // 只能靠拉字距补齐（视觉上字被压缩）。改为在 [w*0.032, w*0.06] 间逐 1px 试字号，
+  // 选「非末行需拉伸总量」最小者，让字距尽量接近自然。
   const probe = offscreenCanvas().getContext('2d');
   if (!probe) throw new Error('canvas 2D 不可用');
-  let qSize = Math.round(chars > 260 ? w * 0.036 : chars > 140 ? w * 0.045 : w * 0.06);
-  probe.font = serif(700, qSize);
-  let lines = layoutLines(probe, text, maxW);
-  // 行数过多时收字号，但保住可读下限（w*0.032）；长文宁可卡片变长也不再压字号，
-  // 否则多段落文本会被挤成密密麻麻一大片（实测信息难读）。
-  if (lines.length > 12) {
-    qSize = Math.max(Math.round(w * 0.032), Math.round(qSize * 12 / lines.length));
-    probe.font = serif(700, qSize);
-    lines = layoutLines(probe, text, maxW);
+  const minSize = Math.round(w * 0.032);
+  const maxSize = Math.round(w * 0.06);
+  let qSize = maxSize;
+  let bestCost = Infinity;
+  let bestLines: string[] = [];
+  for (let size = maxSize; size >= minSize; size--) {
+    probe.font = serif(700, size);
+    const cost = measureJustifyCost(probe, text, maxW);
+    const lines = layoutLines(probe, text, maxW);
+    /* 字号惩罚：小字号天然让每行更接近满宽（cost 更低），搜索会系统性偏向小字，
+       实测 35px 的 cost 仅比 56px 低 0.26，但可读性差得多（密密麻麻）。
+       加 (maxSize-size)/maxSize 的惩罚，让「字距收益」必须与「字号损失」权衡。 */
+    const sizePenalty = (maxSize - size) / maxSize;
+    // 行数上限软约束：超过 12 行加惩罚，避免卡片过长
+    const linePenalty = Math.max(0, lines.length - 12) * 0.5;
+    const score = cost + sizePenalty + linePenalty;
+    if (score < bestCost - 1e-6) {
+      bestCost = score;
+      qSize = size;
+      bestLines = lines;
+    }
   }
+  probe.font = serif(700, qSize);
+  const lines = bestLines.length ? bestLines : layoutLines(probe, text, maxW);
 
   const lineH = Math.round(qSize * 1.62);
   const sourceSize = Math.round(w * 0.026);   // 出处略收小，与正文拉开层级
@@ -225,16 +240,18 @@ export async function renderSelectionPng(
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('canvas 2D 不可用');
 
-  ctx.fillStyle = PAPER;
+  const paper = /^#[0-9a-fA-F]{6}$/.test(opts?.paperColor || '') ? (opts?.paperColor as string) : DEFAULT_PAPER;
+  const palette = paletteForPaper(paper);
+  ctx.fillStyle = paper;
   ctx.fillRect(0, 0, w, h);
-  paintPaperGrain(ctx, w, h);   // 极淡纸纤维，肉眼几乎不可见但纸面不再死板
+  paintPaperGrain(ctx, w, h, palette.grain);   // 极淡纸纤维，颗粒色随纸色明暗
 
   // 顶部日期：与页脚同款「—— 文案 ——」，上下对称；默认开启
   const dateEnabled = opts?.dateEnabled ?? true;
   const dateFormat = (opts?.dateFormat ?? 'YYYY年M月D日 HH:mm').trim();
   if (dateEnabled && dateFormat) {
     const dateText = formatCardDate(opts?.date ?? new Date(), dateFormat);
-    drawCenteredRuleLine(ctx, dateText, Math.round(pad * 0.45 + footerSize), footerSize, w, pad);
+    drawCenteredRuleLine(ctx, dateText, Math.round(pad * 0.45 + footerSize), footerSize, w, pad, palette.inkSoft, palette.rule);
   }
 
   const finalH = lines.length * lineH;
@@ -246,7 +263,7 @@ export async function renderSelectionPng(
   let qy = top + lineH;
 
   for (let i = 0; i < lines.length; i++) {
-    ctx.fillStyle = INK;
+    ctx.fillStyle = palette.ink;
     ctx.font = serif(700, qSize);
     const ln = lines[i];
     // 空串是段间占位：不画字，但推进一行高度，形成段落留白
@@ -262,7 +279,7 @@ export async function renderSelectionPng(
   }
 
   // 出处（竹青小字）紧跟正文，页脚钉在底部
-  ctx.fillStyle = BAMBOO;
+  ctx.fillStyle = palette.bamboo;
   ctx.font = serif(500, sourceSize);
   // 出处视觉锚点：24px 竹青细线 + 文字，让「正文 / 出处 / 页脚」三段有结构而非平铺
   const ruleW = Math.round(sourceSize * 1.6);
@@ -272,7 +289,7 @@ export async function renderSelectionPng(
   const sourceText = source.length > 30 ? source.slice(0, 29) + '…' : source;
   ctx.fillText(sourceText, pad + ruleW + Math.round(sourceSize * 0.7), sourceY);
   const footer = (opts?.footer ?? '竹林修仙传 · 读书札记').trim();
-  if (footer) drawCenteredRuleLine(ctx, footer, footerY, footerSize, w, pad);
+  if (footer) drawCenteredRuleLine(ctx, footer, footerY, footerSize, w, pad, palette.inkSoft, palette.rule);
 
   const url = canvas.toDataURL('image/png');
   const comma = url.indexOf(',');

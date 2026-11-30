@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  relativeLuminance, contrastRatio, ensureContrast, paletteForPaper,
+  relativeLuminance, contrastRatio, ensureContrast, paletteForPaper, prefersLightInk,
 } from '../contrast';
 import { hexToOklch } from '../paperColor';
 
@@ -211,5 +211,26 @@ describe('纯中性灰中间段专用反白', () => {
     for (const paper of ['#b8b8b8','#999999','#a6a6a6']) {
       expect(hexToOklch(paletteForPaper(paper).ink).l).toBeLessThan(50);
     }
+  });
+});
+
+describe('亮暗字决策统一（预览/正文/出处不打架）', () => {
+  it('prefersLightInk 基于黑白对比度，不被固定亮度阈值误判', () => {
+    // #5da17d 亮度 0.293 < 0.35，但黑字 5.4:1 > 白字 3.7:1 → 该用暗字
+    expect(prefersLightInk('#5da17d')).toBe(false);
+    expect(contrastRatio('#000000', '#5da17d')).toBeGreaterThan(contrastRatio('#ffffff', '#5da17d'));
+    expect(prefersLightInk('#1a2b28')).toBe(true);
+  });
+
+  it('中明度高彩度纸（#5da17d）出处不退化成纯黑', () => {
+    const pal = paletteForPaper('#5da17d');
+    expect(pal.bamboo).not.toBe('#000000');
+    expect(contrastRatio(pal.bamboo, '#5da17d')).toBeGreaterThanOrEqual(4.49);
+    expect(contrastRatio(pal.ink, '#5da17d')).toBeGreaterThanOrEqual(4.49);
+  });
+
+  it('ensureContrast 兜底方向与 prefersLightInk 一致', () => {
+    expect(ensureContrast('#8fc9a3', '#808080', 21)).toBe(prefersLightInk('#808080') ? '#ffffff' : '#000000');
+    expect(ensureContrast('#8fc9a3', '#5da17d', 21)).toBe(prefersLightInk('#5da17d') ? '#ffffff' : '#000000');
   });
 });

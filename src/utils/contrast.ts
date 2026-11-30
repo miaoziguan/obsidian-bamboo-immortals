@@ -84,19 +84,29 @@ export function ensureContrast(color: string, bg: string, minRatio = 4.5): strin
   if (contrastRatio(color, bg) >= minRatio) return color;
   const [r, g, b] = hexToRgb(color);
   const [h, s, l] = rgbToHsl(r, g, b);
-  const bgLum = relativeLuminance(bg);
-  const dir = bgLum > 0.35 ? -1 : 1; // 浅底调暗，深底调亮
+  const light = prefersLightInk(bg);
+  const dir = light ? 1 : -1; // 该用亮字就往亮调，该用暗字就往暗调
   for (let i = 1; i <= 40; i++) {
     const l2 = Math.max(0, Math.min(100, l + dir * i * 2.5));
     const [rr, gg, bb] = hslToRgb(h, s, l2);
     const candidate = rgbToHex(rr, gg, bb);
     if (contrastRatio(candidate, bg) >= minRatio) return candidate;
   }
-  // 兜底：极端色相下仍不达标，用纯黑/纯白保证对比度
-  return contrastRatio('#000000', bg) >= minRatio ? '#000000' : '#ffffff';
+  // 兜底：极端色相下仍不达标，统一按 prefersLightInk 选黑/白
+  return light ? '#ffffff' : '#000000';
 }
 
-/** 纸色亮度阈值：低于此值视为暗色纸，切亮色系前景 */
+/**
+ * 统一判断「该用亮字还是暗字」：比较黑字与白字在纸色上的对比度，取高者。
+ * 这比固定亮度阈值更可靠——中明度高彩度纸（如 #5da17d 绿）亮度 0.293 < 0.35
+ * 会被阈值误判为「暗底配亮字」，但实际黑字对比度 5.4:1 远高于白字 3.7:1。
+ * 预览条、正文、出处全部用这一个判断，杜绝三处标准打架。
+ */
+export function prefersLightInk(paper: string): boolean {
+  return contrastRatio('#ffffff', paper) > contrastRatio('#000000', paper);
+}
+
+/** 保留旧导出兼容；语义由 prefersLightInk 决定，此常量仅作历史参考 */
 export const DARK_PAPER_THRESHOLD = 0.35;
 
 export interface CardPalette {
@@ -182,9 +192,9 @@ function deriveInk(
  */
 export function paletteForPaper(paper: string): CardPalette {
   const paperOklch = hexToOklch(paper);
-  const dark = relativeLuminance(paper) < DARK_PAPER_THRESHOLD;
+  const light = prefersLightInk(paper);
 
-  /* 纯中性灰中间段（C≈0 且 L 50~72，如 #8c8c8c/#808080/#737373）专用反白：
+  /* 纯中性灰中间段（C≈0 且 L 48~65，如 #8c8c8c/#808080/#737373/#666666）专用反白：
      这段深炭字对比度天花板低、视觉上「沉闷」；改用近白文字（大字号 AA 3:1 达标），
      有浮雕感、内容凸显。灰底无彩，反白配近白最干净。 */
   const invertedGray = paperOklch.c < PURE_GRAY_CHROMA && paperOklch.l >= 48 && paperOklch.l <= 65;
@@ -203,7 +213,7 @@ export function paletteForPaper(paper: string): CardPalette {
 
   /* 正文：目标彩度 0.075（同色系清晰可辨），对比度 7:1。
      从纸色明度往下/上找「刚好够」的深墨色，不再压成纯黑。 */
-  let ink = deriveInk(paperOklch, paper, 0.075, 7, !dark);
+  let ink = deriveInk(paperOklch, paper, 0.075, 7, !light);
   /* 浅灰区（L≥85）轻盈化：文字对比度 7:1 有富余，往纸色方向提 3 级明度，
      降到约 6.2:1（仍远高于 AA），观感更淡雅不沉闷。中灰/深灰区不动——
      那里对比度已在下限，提亮会糊。 */
@@ -226,9 +236,9 @@ export function paletteForPaper(paper: string): CardPalette {
         c: Math.max(0.03, inkOklch.c * 0.55),
         h: inkOklch.h,
       })
-    : deriveInk(paperOklch, paper, 0.035, 4.5, !dark);
+    : deriveInk(paperOklch, paper, 0.035, 4.5, !light);
   /* 出处：竹青色相，保留品牌语义，对比度 4.5 */
-  const bamboo = ensureContrast(dark ? '#8fc9a3' : '#4a7c59', paper, 4.5);
+  const bamboo = ensureContrast(light ? '#8fc9a3' : '#4a7c59', paper, 4.5);
   /* 横线/纸纹：从正文派生 */
   const inkRgb = hexToRgb(ink);
   return {

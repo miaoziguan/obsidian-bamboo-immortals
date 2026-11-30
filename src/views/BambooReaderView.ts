@@ -5,8 +5,8 @@ import { preprocessMarkdown } from '../utils/markdownPreprocess';
 import { planIframe } from '../utils/iframeNormalize';
 import { base64ToArrayBuffer } from '../utils/base64';
 import { renderSelectionPng, DEFAULT_PAPER } from '../utils/selectionExportPng';
-import { relativeLuminance } from '../utils/contrast';
 import { PAPER_PRESETS, hexToOklch, oklchToHex } from '../utils/paperColor';
+import { paletteForPaper } from '../utils/contrast';
 
 /** EyeDropper 尚未进入 TS lib（Baseline 之外），本地声明渐进增强用 */
 interface EyeDropperLike { open(): Promise<{ sRGBHex: string }>; }
@@ -927,23 +927,24 @@ export class BambooReaderView extends ItemView {
       });
       sw.style.background = p.hex;
       sw.addEventListener('click', () => {
-        applyColor(p.hex, p.name);
+        applyColor(p.hex);
         panel.classList.remove('is-open');
       });
     }
 
     const preview = panel.createDiv({ cls: 'bm-sel-export-preview' });
-    const setPreview = (hex: string, label?: string): void => {
+    const setPreview = (hex: string): void => {
       preview.style.background = hex;
-      preview.style.color = relativeLuminance(hex) < 0.35 ? '#f2efe6' : '#2b2b28';
-      preview.textContent = label ? `${label} · ${hex}` : hex;
+      // 文案本身就是演示：用卡片实际正文色渲染「文字颜色预览」，所见即所得。
+      preview.style.color = paletteForPaper(hex).ink;
+      preview.textContent = '文字颜色预览';
     };
     let syncPicker: (hex: string) => void = () => { /* 视觉取色器创建后覆盖 */ };
-    const applyColor = (hex: string, name?: string): void => {
+    const applyColor = (hex: string): void => {
       setPaper(hex);
       colorBtn.style.background = hex;
-      setPreview(hex, name);
-      syncPicker(hex);   // 同步视觉取色器游标（预设/候选/吸色都调用）
+      setPreview(hex);
+      syncPicker(hex);   // 同步视觉取色器游标（预设/吸色都调用）
     };
     setPreview(this._selPaper);
 

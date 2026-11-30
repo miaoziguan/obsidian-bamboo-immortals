@@ -1720,18 +1720,59 @@ html body .workspace-leaf-content[data-type="bamboo-immortals"] .view-header-tit
 .theme-dark .bamboo-reader-view .bm-reader-body blockquote{background:color-mix(in srgb,var(--bm-bamboo-pale) 8%,transparent);}
 
 /* 选区导出 PNG：右键正文弹出一行菜单（描述文案 → 取色 → 剪贴板） */
-.bm-sel-export-menu{position:fixed;z-index:9998;display:flex;align-items:center;gap:7px;
-  padding:6px 8px;border-radius:9px;border:1px solid var(--background-modifier-border,#e0ddd2);
-  background:var(--background-primary,#fff);box-shadow:0 8px 28px rgba(0,0,0,.18);}
-.bm-sel-export-h{padding-right:7px;border-right:1px solid var(--background-modifier-border,#ececec);
-  color:var(--text-muted,#888);font-size:11.5px;font-weight:600;letter-spacing:.02em;
+.bm-sel-export-menu{position:fixed;z-index:9998;display:flex;flex-direction:column;gap:0;
+  padding:7px 9px;border-radius:10px;
+  border:1px solid var(--background-modifier-border,rgba(128,128,128,.4));
+  background:var(--background-secondary,var(--background-primary,#fff));
+  box-shadow:0 10px 34px rgba(0,0,0,.45),0 2px 8px rgba(0,0,0,.22);}
+.bm-sel-export-h{padding-right:7px;border-right:1px solid var(--background-modifier-border,rgba(128,128,128,.35));
+  color:var(--text-normal,#555);font-size:11.5px;font-weight:600;letter-spacing:.02em;
   white-space:nowrap;line-height:1.4;user-select:none;}
-.bm-sel-export-color{width:19px;height:19px;flex:0 0 19px;padding:0;border:1px solid rgba(0,0,0,.18);border-radius:50%;
+.bm-sel-export-color{width:19px;height:19px;flex:0 0 19px;padding:0;border:0;border-radius:50%;box-shadow:0 0 0 1px rgba(0,0,0,.28),inset 0 0 0 1px rgba(255,255,255,.18);
   background:none;cursor:pointer;overflow:hidden;}
-.bm-sel-export-color::-webkit-color-swatch-wrapper{padding:0;}
-.bm-sel-export-color::-webkit-color-swatch{border:0;border-radius:50%;}
-.bm-sel-export-color::-moz-color-swatch{border:0;border-radius:50%;}
+.bm-sel-export-recents{display:flex;align-items:center;gap:3px;}
+/* 展开态：内联取色面板，不弹系统对话框 */
+.bm-sel-export-main{display:flex;align-items:center;gap:7px;}
+.bm-sel-export-panel{display:none;width:322px;box-sizing:border-box;flex-direction:column;gap:7px;padding:9px 4px 4px;margin-top:7px;
+  border-top:1px solid var(--background-modifier-border,#ececec);}
+.bm-sel-export-panel.is-open{display:flex;}
+.bm-sel-export-label{font-size:10.5px;color:var(--text-normal,#555);font-weight:600;letter-spacing:.06em;}
+.bm-sel-export-preset-row{display:flex;align-items:center;gap:8px;}
+.bm-sel-export-grid{display:grid;grid-template-columns:repeat(8,22px);gap:5px;}
+.bm-sel-export-swatch{width:22px;height:22px;padding:0;border:0;border-radius:50%;cursor:pointer;transition:transform .12s;
+  box-shadow:0 0 0 1px rgba(0,0,0,.28),inset 0 0 0 1px rgba(255,255,255,.18);}
+.bm-sel-export-swatch:hover{transform:scale(1.14);}
+.bm-sel-export-swatch.is-small{width:17px;height:17px;border-radius:50%;}
+.bm-sel-export-pipette{margin-left:auto;width:24px;height:24px;padding:0;border:1px solid var(--background-modifier-border,#ddd);border-radius:50%;
+  background:transparent;color:var(--text-normal,#555);cursor:pointer;font-size:14px;}
+.bm-sel-export-pipette:hover{color:var(--bm-bamboo-deep,#2f5d3f);}
+/* 三条滑条：自定义轨道 + 圆形 thumb，原生 input 透明叠在上层只接收拖拽。
+   不依赖 ::-webkit-slider-thumb 的 CSS 变量（Electron 版本兼容性差）。 */
+.bm-sel-export-slider-row{display:flex;align-items:center;gap:8px;}
+.bm-sel-export-slider-cap{flex:0 0 66px;font-size:10.5px;color:var(--text-normal,#555);font-variant-numeric:tabular-nums;white-space:nowrap;}
+.bm-sel-export-slider-box{position:relative;flex:1;height:16px;display:flex;align-items:center;}
+.bm-sel-export-track{position:absolute;left:0;right:0;top:3px;height:10px;border-radius:5px;border:1px solid rgba(128,128,128,.5);background:#888;}
+.bm-sel-export-thumb{position:absolute;top:50%;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%;
+  border:2px solid #fff;box-shadow:0 0 0 1px rgba(0,0,0,.45);background:#fff;pointer-events:none;}
+.bm-sel-export-preview{padding:5px 8px;border-radius:5px;font-size:11px;font-weight:600;color:#2b2b28;text-align:center;}
 .bm-sel-export-item{padding:5px 9px;border:0;border-radius:5px;white-space:nowrap;
   background:transparent;color:var(--text-normal,#333);font-size:11.5px;cursor:pointer;line-height:1.4;}
 .bm-sel-export-item:hover{background:color-mix(in srgb,var(--bm-bamboo,#4a7c59) 16%,transparent);color:var(--bm-bamboo-deep,#2f5d3f);}
-.bm-sel-export-empty{padding:10px 8px;font-size:11.5px;line-height:1.6;color:var(--text-muted,#999);}
+.bm-sel-export-empty{padding:10px 8px;font-size:11.5px;line-height:1.6;color:var(--text-normal,#555);}
+
+/* Obsidian 深色主题：显式兜底色（不依赖变量在 document.body 上的继承） */
+.theme-dark .bm-sel-export-menu,
+body.theme-dark .bm-sel-export-menu{
+  background:#252526;
+  border-color:#3a3a3c;
+  box-shadow:0 10px 34px rgba(0,0,0,.6),0 2px 8px rgba(0,0,0,.35);
+  color:#e0e0e0;
+}
+.theme-dark .bm-sel-export-h,
+.theme-dark .bm-sel-export-label,
+.theme-dark .bm-sel-export-slider-cap,
+.theme-dark .bm-sel-export-pipette,
+.theme-dark .bm-sel-export-item{color:#e0e0e0;}
+.theme-dark .bm-sel-export-h{border-right-color:#3a3a3c;}
+.theme-dark .bm-sel-export-panel{border-top-color:#3a3a3c;}
+.theme-dark .bm-sel-export-item:hover{background:rgba(124,184,146,.18);color:#a8d8b8;}

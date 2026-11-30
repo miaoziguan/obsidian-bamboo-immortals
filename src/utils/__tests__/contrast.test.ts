@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   relativeLuminance, contrastRatio, ensureContrast, paletteForPaper,
 } from '../contrast';
+import { hexToOklch } from '../paperColor';
 
 const PAPERS: Record<string, string> = {
   '宣纸白': '#fafdfb', '月白': '#e6f0f2', '天青': '#dce8ec', '竹青': '#e4ecdf',
@@ -43,9 +44,21 @@ describe('ensureContrast：保留色相且对比度达标', () => {
 });
 
 describe('paletteForPaper：整套色板', () => {
-  it('浅色纸用墨色颗粒，暗色纸用白色颗粒', () => {
-    expect(paletteForPaper('#fafdfb').grain).toBe('30');
-    expect(paletteForPaper('#1a2b28').grain).toBe('255');
+  it('纸纹颗粒跟随正文色系（非固定黑白）', () => {
+    const light = paletteForPaper('#fafdfb');
+    const dark = paletteForPaper('#1a2b28');
+    expect(Number(light.grain)).toBeLessThan(128);   // 浅底深颗粒
+    expect(Number(dark.grain)).toBeGreaterThan(128); // 深底亮颗粒
+  });
+
+  it('正文与页脚从纸色色相派生（同色系，非中性黑白）', () => {
+    const paperHue = hexToOklch('#e4ecdf').h; // 竹青纸
+    const p = paletteForPaper('#e4ecdf');
+    const inkHue = hexToOklch(p.ink).h;
+    const softHue = hexToOklch(p.inkSoft).h;
+    const diff = (a: number, b: number): number => Math.min(Math.abs(a - b), 360 - Math.abs(a - b));
+    expect(diff(inkHue, paperHue)).toBeLessThan(25);
+    expect(diff(softHue, paperHue)).toBeLessThan(25);
   });
 
   it('7 种预设淡色纸的正文/出处/页脚全部达标', () => {

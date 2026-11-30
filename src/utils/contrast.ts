@@ -1,13 +1,17 @@
 /**
- * 分享卡前景色自适应（WCAG 对比度驱动）。
+ * 分享卡前景色自适应（OKLCH 同色系派生 + WCAG 对比度闸门）。
  *
- * 纸色由用户任意指定（#RRGGBB），前景色必须随之适配：
- *  - 骨架：按 WCAG 相对亮度切「墨色系 / 亮色系」两套色板；
- *  - 严谨：强调色（竹青）保留色相，只调 HSL 明度直到对比度达标（≥4.5:1，AA）；
- *  - 纸纹颗粒跟随前景（暗底用白颗粒，浅底用墨颗粒），否则暗底纹理不可见。
+ * 纸色由用户任意指定（#RRGGBB），整套前景色从纸色的色相派生：
+ *  - 正文/页脚：同色相、彩度略提、明度按对比度目标反解 —— 墨绿纸得深墨绿字，
+ *    胭脂纸得深赭红字，不再是中性黑白配彩色纸；
+ *  - 出处：竹青色相，按纸色明暗调明度，对比度达标；
+ *  - 横线/纸纹：从正文同色派生。
  *
- * 依据：WCAG 2.1 相对亮度公式与对比度定义。
+ * 任何派生色都必须过 WCAG AA（≥4.5:1）；同色相不达标时逐步降彩度趋近中性，
+ *  直到达标。依据：WCAG 2.1 相对亮度与对比度定义。
  */
+
+import { hexToOklch, oklchToHex } from './paperColor';
 
 /** 十六进制 → RGB（0~255） */
 export function hexToRgb(hex: string): [number, number, number] {
@@ -104,20 +108,58 @@ export interface CardPalette {
 }
 
 /**
- * 根据纸色生成整套前景色。
- * 浅色纸：暖墨色板（保持现有视觉）；暗色纸：暖白色板；
- * 出处竹青在任何纸色下都动态调明度保证 ≥4.5:1。
+ * 从纸色派生同色系前景色：固定色相 H，调整明度 L 直到对比度达标。
+ * 彩度 C 先提到下限（让同色系可辨），不达标再逐步降低（趋近中性）直到过闸门。
+ *
+ * @param hue 目标色相（纸色色相）
+ * @param baseChroma 基础彩度
+ * @param minChroma 彩度下限（保证同色系辨识度）
+ * @param bg 纸色
+ * @param targetRatio 对比度目标
+ * @param darker 浅底往暗调、深底往亮调
+ */
+function deriveInk(
+  hue: number, baseChroma: number, minChroma: number, bg: string,
+  targetRatio: number, darker: boolean,
+): string {
+  // 从极端明度往回收：浅底从黑往亮找，深底从白往暗找
+  const startL = darker ? 8 : 96;
+  const step = darker ? 1 : -1;
+  for (let c = Math.max(baseChroma, minChroma); c >= 0; c -= 0.015) {
+    for (let i = 0; i <= 90; i++) {
+      const l = startL + step * i;
+      if (l < 0 || l > 100) break;
+      const candidate = oklchToHex({ l, c, h: hue });
+      if (contrastRatio(candidate, bg) >= targetRatio) return candidate;
+    }
+    if (c === 0) break;
+  }
+  // 数学兜底（中灰等极端背景无法达高对比度）
+  return darker ? '#000000' : '#ffffff';
+}
+
+/**
+ * 根据纸色生成整套同色系前景色。
+ * 正文/页脚从纸色色相派生（不再固定中性黑白）；出处保留竹青语义。
  */
 export function paletteForPaper(paper: string): CardPalette {
+  const { h, c: paperC } = hexToOklch(paper);
   const dark = relativeLuminance(paper) < DARK_PAPER_THRESHOLD;
-  const inkBase = dark ? '#f2efe6' : '#2b2b28';
-  const softBase = dark ? '#c9c4b8' : '#5b574e';
-  const bambooBase = dark ? '#8fc9a3' : '#4a7c59';
+
+  // 正文：同色相、彩度提到至少 0.04（让墨绿/赭红可辨），目标对比度 7（AAA，达不到时 AA 兜底）
+  let ink = deriveInk(h, Math.max(paperC * 1.4, 0.04), 0.04, paper, 7, !dark);
+  if (contrastRatio(ink, paper) < 4.5) ink = deriveInk(h, 0.04, 0.02, paper, 4.5, !dark);
+  // 页脚：同色相、彩度更低、对比度 4.5（比正文柔和）
+  const inkSoft = deriveInk(h, Math.max(paperC * 0.8, 0.02), 0.015, paper, 4.5, !dark);
+  // 出处：竹青色相（暗底用亮竹青），对比度 4.5
+  const bamboo = ensureContrast(dark ? '#8fc9a3' : '#4a7c59', paper, 4.5);
+  // 横线/纸纹：同色系
+  const inkRgb = hexToRgb(ink);
   return {
-    ink: ensureContrast(inkBase, paper, 4.5),        // 正文 AA（中灰背景数学上无法达 7:1）
-    inkSoft: ensureContrast(softBase, paper, 4.5),   // 页脚 AA
-    bamboo: ensureContrast(bambooBase, paper, 4.5),  // 出处 AA，保留竹青色相
-    rule: dark ? 'rgba(242,239,230,0.28)' : 'rgba(91,87,78,0.28)',
-    grain: dark ? '255' : '30',                       // 纸纹颗粒的 RGB 灰度值
+    ink,
+    inkSoft,
+    bamboo,
+    rule: `rgba(${inkRgb[0]},${inkRgb[1]},${inkRgb[2]},0.28)`,
+    grain: String(Math.round((inkRgb[0] + inkRgb[1] + inkRgb[2]) / 3)),
   };
 }

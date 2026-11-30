@@ -5,6 +5,12 @@ import { preprocessMarkdown } from '../utils/markdownPreprocess';
 import { planIframe } from '../utils/iframeNormalize';
 import { base64ToArrayBuffer } from '../utils/base64';
 import { renderSelectionPng, DEFAULT_PAPER } from '../utils/selectionExportPng';
+import { relativeLuminance } from '../utils/contrast';
+import { PAPER_PRESETS, hexToOklch, oklchToHex } from '../utils/paperColor';
+
+/** EyeDropper 尚未进入 TS lib（Baseline 之外），本地声明渐进增强用 */
+interface EyeDropperLike { open(): Promise<{ sRGBHex: string }>; }
+declare global { interface Window { EyeDropper?: new () => EyeDropperLike; } }
 import { shouldNotifyPunct } from '../utils/mixedPunctuation';
 
 export const VIEW_TYPE_BAMBOO_READER = 'bamboo-reader';
@@ -877,41 +883,207 @@ export class BambooReaderView extends ItemView {
   }
 
   /** 弹出导出动作菜单（保存 / 复制 / 两者），默认项取便签 PNG 设置 */
+  /** 弹出导出菜单：收起态一行，展开态内联取色面板（无系统对话框） */
   private showSelectionExportMenu(x: number, y: number, text: string): void {
     this.closeSelectionExportMenu();
-    /* 菜单必须挂在 document.body：position:fixed 若落在 ItemView 容器里，
-       容器的 transform/contain 会让 fixed 相对容器定位，clientX/clientY 就对不上鼠标。
-       挂 body 后 fixed 一定相对视口，坐标与鼠标一致。 */
+    /* 菜单挂 document.body：position:fixed 若落在 ItemView 容器里，
+       容器的 transform/contain 会让 fixed 相对容器定位，clientX/clientY 就对不上鼠标。 */
     const menu = document.body.createDiv({ cls: 'bm-sel-export-menu' });
     menu.setAttribute('role', 'menu');
+
+    const setPaper = (hex: string): void => {
+      if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return;
+      this._selPaper = hex;
+    };
 
     const run = (act: 'save' | 'copy' | 'both'): void => {
       this.closeSelectionExportMenu();
       void this.exportSelection(text, act, this._selPaper);
     };
 
-    // 一行：描述文案 → 取色按钮 → 剪贴板动作
-    menu.createDiv({ cls: 'bm-sel-export-h', text: '导出分享卡' });
-
-    const picker = menu.createEl('input', {
+    // 收起态：描述文案 + 当前色按钮（点击展开）+ 剪贴板动作；调色面板默认折叠
+    const menuBody = menu.createDiv({ cls: 'bm-sel-export-main' });
+    menuBody.createDiv({ cls: 'bm-sel-export-h', text: '导出分享卡' });
+    const colorBtn = menuBody.createEl('button', {
       cls: 'bm-sel-export-color',
-      attr: { type: 'color', value: this._selPaper, title: '选择分享卡纸色', 'aria-label': '选择分享卡纸色' },
+      attr: { type: 'button', role: 'menuitem', title: '选择纸色', 'aria-label': '选择纸色' },
     });
-    picker.addEventListener('input', () => { this._selPaper = picker.value; });
-
-    const copyBtn = menu.createEl('button', {
+    colorBtn.style.background = this._selPaper;
+    const copyBtn = menuBody.createEl('button', {
       cls: 'bm-sel-export-item', text: '剪贴板',
       attr: { type: 'button', role: 'menuitem', title: '生成分享卡并复制到剪贴板' },
     });
     copyBtn.addEventListener('click', () => run('copy'));
 
+    // 展开态：内联取色面板（最近 → 预设 → OKLCH 滑条 → 吸色），默认折叠
+    const panel = menu.createDiv({ cls: 'bm-sel-export-panel' });
+    const presetRow = panel.createDiv({ cls: 'bm-sel-export-preset-row' });
+    presetRow.createDiv({ cls: 'bm-sel-export-label', text: '预设' });
+    const presets = presetRow.createDiv({ cls: 'bm-sel-export-grid' });
+    for (const p of PAPER_PRESETS) {
+      const sw = presets.createEl('button', {
+        cls: 'bm-sel-export-swatch',
+        attr: { type: 'button', title: `${p.name} ${p.hex}`, 'aria-label': p.name },
+      });
+      sw.style.background = p.hex;
+      sw.addEventListener('click', () => {
+        applyColor(p.hex, p.name);
+        panel.classList.remove('is-open');
+      });
+    }
+
+    const preview = panel.createDiv({ cls: 'bm-sel-export-preview' });
+    const setPreview = (hex: string, label?: string): void => {
+      preview.style.background = hex;
+      preview.style.color = relativeLuminance(hex) < 0.35 ? '#f2efe6' : '#2b2b28';
+      preview.textContent = label ? `${label} · ${hex}` : hex;
+    };
+    let syncPicker: (hex: string) => void = () => { /* 视觉取色器创建后覆盖 */ };
+    const applyColor = (hex: string, name?: string): void => {
+      setPaper(hex);
+      colorBtn.style.background = hex;
+      setPreview(hex, name);
+      syncPicker(hex);   // 同步视觉取色器游标（预设/候选/吸色都调用）
+    };
+    setPreview(this._selPaper);
+
+
+    /* 三条数字滑条 + 渐变轨道：每条轨道本身就是它控制功能的视觉说明。
+       色相=彩虹渐变；彩度=灰→艳（随当前 H/L 变）；明度=黑→当前色→白（随 H/C 变）。
+       全范围无锁定：H 0~360 / C 0~0.37 / L 0~100，色域外自动降彩度。 */
+    const MAX_C = 0.37;
+    const cur0 = hexToOklch(this._selPaper);
+    let curH = cur0.h, curC = cur0.c, curL = cur0.l;
+
+    // 纯 div 滑条：自己处理 pointer 拖拽，完全不用原生 range，杜绝双 thumb 残留。
+    interface Slider {
+      box: HTMLElement; cap: HTMLElement; thumb: HTMLElement; track: HTMLElement;
+      value: number; min: number; max: number; scale: number;
+      label: string; onChange: (v: number) => void; onCommit: () => void; render?: () => void;
+    }
+    const sliderList: Slider[] = [];
+    const makeSlider = (
+      label: string, min: number, max: number, value: number, scale: number, cls: string,
+      onChange: (v: number) => void, onCommit: () => void,
+    ): Slider => {
+      const wrap = panel.createDiv({ cls: 'bm-sel-export-slider-row' });
+      const cap = wrap.createDiv({ cls: 'bm-sel-export-slider-cap' });
+      const box = wrap.createDiv({ cls: 'bm-sel-export-slider-box ' + cls });
+      const track = box.createDiv({ cls: 'bm-sel-export-track' });
+      const thumb = box.createDiv({ cls: 'bm-sel-export-thumb' });
+
+      const s: Slider = {
+        box, cap, thumb, track, value, min, max, scale, label, onChange, onCommit,
+      };
+      const fmt = (v: number): string => (scale < 0.01 ? (v * scale).toFixed(3) : String(Math.round(v)));
+      const render = (): void => {
+        cap.textContent = `${label} ${fmt(s.value)}`;
+        thumb.style.left = `${((s.value - min) / (max - min)) * 100}%`;
+      };
+      s.render = render;
+      const applyPointer = (ev: PointerEvent): void => {
+        const r = box.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
+        s.value = min + ratio * (max - min);
+        render();
+        onChange(s.value);
+      };
+      box.addEventListener('pointerdown', (ev) => {
+        box.setPointerCapture(ev.pointerId);
+        applyPointer(ev);
+      });
+      box.addEventListener('pointermove', (ev) => {
+        if (ev.buttons === 0) return;
+        applyPointer(ev);
+      });
+      box.addEventListener('pointerup', () => onCommit());
+      render();
+      sliderList.push(s);
+      return s;
+    };
+
+    // 轨道渐变：色相固定彩虹；彩度/明度随另外两个维度动态重绘
+    const hueStops: string[] = [];
+    for (let i = 0; i <= 12; i++) hueStops.push(oklchToHex({ l: 65, c: 0.18, h: i * 30 }));
+    sliderList[0]?.track.style.background; // 占位：首次 paintGradients 会设全部轨道
+
+    const paintGradients = (): void => {
+      const cStops: string[] = [];
+      for (let i = 0; i <= 5; i++) cStops.push(oklchToHex({ l: curL, c: (i / 5) * MAX_C, h: curH }));
+      sliderList[1].track.style.background = `linear-gradient(to right, ${cStops.join(',')})`;
+      const lStops: string[] = [];
+      for (let i = 0; i <= 5; i++) lStops.push(oklchToHex({ l: (i / 5) * 100, c: curC, h: curH }));
+      sliderList[2].track.style.background = `linear-gradient(to right, ${lStops.join(',')})`;
+      sliderList[0].track.style.background = `linear-gradient(to right, ${hueStops.join(',')})`;
+      sliderList[0].thumb.style.background = oklchToHex({ l: 65, c: 0.18, h: curH });
+      sliderList[1].thumb.style.background = oklchToHex({ l: curL, c: curC, h: curH });
+      sliderList[2].thumb.style.background = oklchToHex({ l: curL, c: curC, h: curH });
+    };
+
+    const updateColorFromSliders = (): void => {
+      curH = sliderList[0].value;
+      curC = sliderList[1].value * (MAX_C / 100);
+      curL = sliderList[2].value;
+      paintGradients();
+      const hex = oklchToHex({ h: curH, c: curC, l: curL });
+      setPreview(hex);
+      colorBtn.style.background = hex;
+    };
+    const commitSlide = (): void => {
+      this._selPaper = oklchToHex({ h: curH, c: curC, l: curL });
+      setPaper(this._selPaper);
+    };
+
+    makeSlider('色相', 0, 360, curH, 1, 'is-hue', updateColorFromSliders, commitSlide);
+    makeSlider('彩度', 0, 100, curC / (MAX_C / 100), MAX_C / 100, 'is-chroma', updateColorFromSliders, commitSlide);
+    makeSlider('明度', 0, 100, curL, 1, 'is-light', updateColorFromSliders, commitSlide);
+    paintGradients();
+    updateColorFromSliders();
+
+    syncPicker = (hex: string): void => {
+      const ok = hexToOklch(hex);
+      curH = ok.h; curC = ok.c; curL = ok.l;
+      sliderList[0].value = curH;
+      sliderList[1].value = curC / (MAX_C / 100);
+      sliderList[2].value = curL;
+      for (const s of sliderList) s.render?.();
+      paintGradients();
+      updateColorFromSliders();
+    };
+
+
+    // EyeDropper 渐进增强：不支持则隐藏（覆盖率仅 30.9%）
+    const EyeDropperCtor = window.EyeDropper;
+    if (EyeDropperCtor) {
+      const pipette = presetRow.createEl('button', {
+        cls: 'bm-sel-export-pipette',
+        attr: { type: 'button', title: '屏幕吸色', 'aria-label': '屏幕吸色' },
+      });
+      setIcon(pipette, 'pipette');
+      pipette.addEventListener('click', async () => {
+        try {
+          const res = await new EyeDropperCtor().open();
+          applyColor(res.sRGBHex);
+            } catch { /* 用户 Esc 取消 */ }
+      });
+    }
+
+    const reposition = (): void => {
+      const r = menu.getBoundingClientRect();
+      menu.style.left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8)) + 'px';
+      // 面板展开变高后向上翻转，避免超出视口底部
+      menu.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + 'px';
+    };
+    colorBtn.addEventListener('click', () => {
+      panel.classList.toggle('is-open');
+      requestAnimationFrame(reposition);
+    });
+
     document.body.appendChild(menu);
-    const r = menu.getBoundingClientRect();
-    menu.style.left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8)) + 'px';
-    menu.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + 'px';
+    reposition();
     this._selExportMenu = menu;
 
-    const onOutside = (ev: MouseEvent) => {
+    const onOutside = (ev: MouseEvent): void => {
       if (this._selExportMenu !== menu) return;
       if (!menu.contains(ev.target as Node)) {
         this.closeSelectionExportMenu();
@@ -919,12 +1091,12 @@ export class BambooReaderView extends ItemView {
         document.removeEventListener('keydown', onKey, true);
       }
     };
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        this.closeSelectionExportMenu();
-        document.removeEventListener('mousedown', onOutside, true);
-        document.removeEventListener('keydown', onKey, true);
-      }
+    const onKey = (ev: KeyboardEvent): void => {
+      if (ev.key !== 'Escape') return;
+      if (panel.classList.contains('is-open')) { panel.classList.remove('is-open'); return; }
+      this.closeSelectionExportMenu();
+      document.removeEventListener('mousedown', onOutside, true);
+      document.removeEventListener('keydown', onKey, true);
     };
     document.addEventListener('mousedown', onOutside, true);
     document.addEventListener('keydown', onKey, true);

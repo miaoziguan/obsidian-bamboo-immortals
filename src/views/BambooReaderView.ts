@@ -1005,7 +1005,6 @@ export class BambooReaderView extends ItemView {
     // 轨道渐变：色相固定彩虹；彩度/明度随另外两个维度动态重绘
     const hueStops: string[] = [];
     for (let i = 0; i <= 12; i++) hueStops.push(oklchToHex({ l: 65, c: 0.18, h: i * 30 }));
-    sliderList[0]?.track.style.background; // 占位：首次 paintGradients 会设全部轨道
 
     const paintGradients = (): void => {
       const cStops: string[] = [];
@@ -1060,11 +1059,13 @@ export class BambooReaderView extends ItemView {
         attr: { type: 'button', title: '屏幕吸色', 'aria-label': '屏幕吸色' },
       });
       setIcon(pipette, 'pipette');
-      pipette.addEventListener('click', async () => {
-        try {
-          const res = await new EyeDropperCtor().open();
-          applyColor(res.sRGBHex);
-            } catch { /* 用户 Esc 取消 */ }
+      pipette.addEventListener('click', () => {
+        void (async () => {
+          try {
+            const res = await new EyeDropperCtor().open();
+            applyColor(res.sRGBHex);
+          } catch { /* 用户 Esc 取消 */ }
+        })();
       });
     }
 
@@ -1076,7 +1077,7 @@ export class BambooReaderView extends ItemView {
     };
     colorBtn.addEventListener('click', () => {
       panel.classList.toggle('is-open');
-      requestAnimationFrame(reposition);
+      window.requestAnimationFrame(reposition);
     });
 
     document.body.appendChild(menu);

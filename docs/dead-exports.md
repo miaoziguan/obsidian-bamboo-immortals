@@ -45,7 +45,7 @@
 | `ALL_MESSAGE_TYPES` | 内部使用(冗余export) | 内部:3 测试:1 |
 | `normalizeUserIdentity` | 仅测试引用 | 内部:0 测试:1 |
 | `DARK_PAPER_THRESHOLD` | 内部使用(冗余export) | 内部:1 测试:0 |
-| `hexToRgb` | 内部使用(冗余export) | 内部:3 测试:0 |
+| `hexToRgb` | 内部使用(冗余export) | 内部:4 测试:0 |
 | `rgbToHex` | 内部使用(冗余export) | 内部:1 测试:0 |
 | `OKLCH_CHROMA` | 内部使用(冗余export) | 内部:1 测试:0 |
 | `oklchToRgbBytes` | 内部使用(冗余export) | 内部:1 测试:0 |

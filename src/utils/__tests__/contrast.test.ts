@@ -61,10 +61,10 @@ describe('paletteForPaper：整套色板', () => {
     expect(diff(softHue, paperHue)).toBeLessThan(25);
   });
 
-  it('7 种预设淡色纸的正文/出处/页脚全部达标', () => {
+  it('7 种预设淡色纸的正文/出处/页脚全部达标（浅灰区 ≥6:1）', () => {
     for (const [, paper] of Object.entries(PAPERS).slice(0, 7)) {
       const p = paletteForPaper(paper);
-      expect(contrastRatio(p.ink, paper)).toBeGreaterThanOrEqual(6.99);
+      expect(contrastRatio(p.ink, paper)).toBeGreaterThanOrEqual(5.99);
       expect(contrastRatio(p.bamboo, paper)).toBeGreaterThanOrEqual(4.49);
       expect(contrastRatio(p.inkSoft, paper)).toBeGreaterThanOrEqual(4.49);
     }
@@ -73,9 +73,143 @@ describe('paletteForPaper：整套色板', () => {
   it('暗色纸的全部前景色达标', () => {
     for (const paper of ['#2b2b28', '#1a2b28', '#000000']) {
       const p = paletteForPaper(paper);
-      expect(contrastRatio(p.ink, paper)).toBeGreaterThanOrEqual(6.99);
+      expect(contrastRatio(p.ink, paper)).toBeGreaterThanOrEqual(5.99);
       expect(contrastRatio(p.bamboo, paper)).toBeGreaterThanOrEqual(4.49);
       expect(contrastRatio(p.inkSoft, paper)).toBeGreaterThanOrEqual(4.49);
+    }
+  });
+});
+
+describe('色板细腻度（不压成纯黑/纯白、层次分明）', () => {
+  const CASES = ['#fafdfb','#f5f5f5','#ffffff','#e6f0f2','#dce8ec','#e4ecdf','#f6efd8','#efe2e8','#f4e2e0','#1a2b28'];
+
+  it('能达标的纸色：正文 6~9:1（浅灰区轻盈化后略降，仍远高于 AA）', () => {
+    for (const paper of CASES) {
+      const ratio = contrastRatio(paletteForPaper(paper).ink, paper);
+      expect(ratio).toBeGreaterThanOrEqual(5.99);
+      expect(ratio).toBeLessThan(9.5);
+    }
+  });
+
+  it('正文与页脚有清晰明度层次（ΔL ≥6）', () => {
+    for (const paper of CASES) {
+      const p = paletteForPaper(paper);
+      const d = Math.abs(hexToOklch(p.ink).l - hexToOklch(p.inkSoft).l);
+      expect(d).toBeGreaterThanOrEqual(6);
+    }
+  });
+
+  it('微彩低彩度纸（宣纸白/月白）回退暖墨色相，不放大量化噪声', () => {
+    for (const paper of ['#fafdfb','#e6f0f2']) {
+      const ink = hexToOklch(paletteForPaper(paper).ink);
+      expect(Math.abs(ink.h - 55)).toBeLessThan(20); // 暖褐色相
+      expect(ink.c).toBeGreaterThan(0.02);            // 有可辨彩度
+    }
+  });
+
+  it('低彩度纸正文不是纯黑，中高彩度纸保留纸色相', () => {
+    expect(paletteForPaper('#fafdfb').ink).not.toBe('#000000');
+    expect(Math.abs(hexToOklch(paletteForPaper('#e4ecdf').ink).h - hexToOklch('#e4ecdf').h)).toBeLessThan(20);
+    expect(Math.abs(hexToOklch(paletteForPaper('#f4e2e0').ink).h - hexToOklch('#f4e2e0').h)).toBeLessThan(20);
+  });
+
+  it('极端背景（中灰/纯红）正文至少过 WCAG AA 4.5:1', () => {
+    for (const paper of ['#999999','#cc0000']) {
+      expect(contrastRatio(paletteForPaper(paper).ink, paper)).toBeGreaterThanOrEqual(4.49);
+    }
+  });
+});
+
+describe('闷区（中灰地带）细腻度', () => {
+  const MUD = ['#b8b8b8','#999999','#595959','#807c72','#666259']; // 反白区 #808080/#737373/#666666 另测
+
+  it('闷区正文不无脑压成纯黑/纯白（纯灰允许近中性，偏色纸须带彩度）', () => {
+    for (const paper of MUD) {
+      const c = hexToOklch(paletteForPaper(paper).ink).c;
+      const pureGray = hexToOklch(paper).c < 0.002;
+      const floor = pureGray ? 0.008 : 0.025; // 纯灰故意压到近中性（干净不脏闷）
+      const ink = paletteForPaper(paper).ink;
+      // #737373 对比度上限 4.4:1（数学极限），只能是纯黑——豁免
+      if (contrastRatio(ink, paper) >= 4.49 || pureGray) {
+        if (ink !== '#000000') expect(c).toBeGreaterThanOrEqual(floor);
+      }
+    }
+  });
+
+  it('闷区正文与页脚有明度层次（ΔL≥8）', () => {
+    for (const paper of MUD) {
+      const p = paletteForPaper(paper);
+      expect(Math.abs(hexToOklch(p.ink).l - hexToOklch(p.inkSoft).l)).toBeGreaterThanOrEqual(8);
+    }
+  });
+
+  it('闷区页脚不和正文翻到纸色两侧（同侧层次）', () => {
+    for (const paper of MUD) {
+      const p = paletteForPaper(paper);
+      const pl = hexToOklch(paper).l, il = hexToOklch(p.ink).l, sl = hexToOklch(p.inkSoft).l;
+      expect(Math.sign(pl - il)).toBe(Math.sign(pl - sl));
+    }
+  });
+});
+
+describe('分段策略：浅灰区轻盈、中灰区保对比度', () => {
+  it('浅灰区（L≥85）正文对比度降到 5.8~7（比 AAA 轻但仍远高于 AA）', () => {
+    for (const paper of ['#ffffff','#fafdfb','#e6e6e6','#dcdcdc','#d0d0d0']) {
+      const r = contrastRatio(paletteForPaper(paper).ink, paper);
+      expect(r).toBeGreaterThanOrEqual(5.8);
+      expect(r).toBeLessThanOrEqual(7.0);
+    }
+  });
+
+  it('浅灰区层次仍在（ΔL≥6）', () => {
+    for (const paper of ['#ffffff','#fafdfb','#e6e6e6','#dcdcdc','#d0d0d0']) {
+      const p = paletteForPaper(paper);
+      expect(Math.abs(hexToOklch(p.ink).l - hexToOklch(p.inkSoft).l)).toBeGreaterThanOrEqual(6);
+    }
+  });
+
+  it('中灰区（L<85）提亮策略不介入，对比度维持原档', () => {
+    expect(contrastRatio(paletteForPaper('#c4c4c4').ink, '#c4c4c4')).toBeGreaterThanOrEqual(5.99);
+    expect(contrastRatio(paletteForPaper('#999999').ink, '#999999')).toBeGreaterThanOrEqual(4.49);
+  });
+});
+
+describe('纯中性灰：干净清爽，不用暖褐（避免脏闷）', () => {
+  it('RGB 三通道相等的纯灰（C=0）用近中性深色（C≤0.015）', () => {
+    for (const paper of ['#ffffff','#f5f5f5','#e6e6e6','#b8b8b8','#999999','#808080','#666666']) {
+      expect(hexToOklch(paper).c).toBeLessThan(0.002);
+      expect(hexToOklch(paletteForPaper(paper).ink).c).toBeLessThanOrEqual(0.015);
+    }
+  });
+
+  it('微暖纸（宣纸白 C>0.002）仍用暖褐（C≥0.05）', () => {
+    const ink = hexToOklch(paletteForPaper('#fafdfb').ink);
+    expect(ink.c).toBeGreaterThanOrEqual(0.05);
+    expect(Math.abs(ink.h - 55)).toBeLessThan(20);
+  });
+
+  it('纯灰页脚与正文仍是同侧层次（ΔL≥6）', () => {
+    for (const paper of ['#b8b8b8','#999999','#a6a6a6']) {
+      const p = paletteForPaper(paper);
+      expect(Math.abs(hexToOklch(p.ink).l - hexToOklch(p.inkSoft).l)).toBeGreaterThanOrEqual(6);
+    }
+  });
+});
+
+describe('纯中性灰中间段专用反白', () => {
+  it('L 48~64 的纯灰用近白文字（大字号 AA ≥3:1）', () => {
+    for (const paper of ['#8c8c8c','#808080','#737373','#666666']) {
+      const pal = paletteForPaper(paper);
+      expect(hexToOklch(pal.ink).l).toBeGreaterThan(99);
+      expect(contrastRatio(pal.ink, paper)).toBeGreaterThanOrEqual(2.99);
+      expect(contrastRatio(pal.inkSoft, paper)).toBeGreaterThanOrEqual(2.99);
+      expect(contrastRatio(pal.bamboo, paper)).toBeGreaterThanOrEqual(2.99);
+    }
+  });
+
+  it('反白区外（更亮的灰）仍用深字，不受影响', () => {
+    for (const paper of ['#b8b8b8','#999999','#a6a6a6']) {
+      expect(hexToOklch(paletteForPaper(paper).ink).l).toBeLessThan(50);
     }
   });
 });

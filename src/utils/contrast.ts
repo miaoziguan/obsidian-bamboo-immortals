@@ -108,34 +108,72 @@ export interface CardPalette {
 }
 
 /**
- * 从纸色派生同色系前景色：固定色相 H，调整明度 L 直到对比度达标。
- * 彩度 C 先提到下限（让同色系可辨），不达标再逐步降低（趋近中性）直到过闸门。
+ * 低彩度纸色的色相是量化噪声（C=0 时 atan2(0,0) 无意义），
+ * 回退到固定的「暖墨」色相 —— 中文纸张传统上配暖褐/墨色，而非把噪声放大 10 倍。
+ * 阈值 0.012：宣纸白(0.004)/纯白(0)/浅灰(0) 回退；月白(0.011) 临界也回退；
+ * 天青(0.014) 及以上保留纸色相。
+ */
+const NEUTRAL_CHROMA_THRESHOLD = 0.012;
+const PURE_GRAY_CHROMA = 0.002;  // C<此值 = 纯中性灰（RGB 三通道相等）
+const WARM_INK_HUE = 55;   // 暖褐（宣纸配墨的传统色相）
+
+/**
+ * 从纸色派生同色系前景色：固定色相 H，从「纸色明度附近」向远离纸色的方向
+ * 逐步调整明度，在**刚好达标**处停下 —— 这样既保证可读，又保留最多纸色特征，
+ * 不会把颜色压成近乎纯黑/纯白。
  *
- * @param hue 目标色相（纸色色相）
- * @param baseChroma 基础彩度
- * @param minChroma 彩度下限（保证同色系辨识度）
- * @param bg 纸色
+ * 彩度策略：以纸色彩度为基准向目标彩度靠拢；低彩度纸回退到暖墨色相，
+ * 避免放大量化噪声。不达标时逐步降彩度趋近中性，直到过闸门。
+ *
+ * @param paperOklch 纸色的 OKLCH
+ * @param targetChroma 目标彩度（同色系辨识度）
  * @param targetRatio 对比度目标
  * @param darker 浅底往暗调、深底往亮调
  */
 function deriveInk(
-  hue: number, baseChroma: number, minChroma: number, bg: string,
-  targetRatio: number, darker: boolean,
+  paperOklch: { l: number; c: number; h: number }, bg: string,
+  targetChroma: number, targetRatio: number, darker: boolean,
 ): string {
-  // 从极端明度往回收：浅底从黑往亮找，深底从白往暗找
-  const startL = darker ? 8 : 96;
-  const step = darker ? 1 : -1;
-  for (let c = Math.max(baseChroma, minChroma); c >= 0; c -= 0.015) {
-    for (let i = 0; i <= 90; i++) {
-      const l = startL + step * i;
-      if (l < 0 || l > 100) break;
-      const candidate = oklchToHex({ l, c, h: hue });
-      if (contrastRatio(candidate, bg) >= targetRatio) return candidate;
+  /* 色相决策分三档：
+     - 纯中性灰（C<0.002，RGB 三通道相等）：灰底无彩，配暖褐字会「脏闷」——
+       改用中性深色（彩度压到 0.01），干净清爽、内容凸显；
+     - 微彩低彩度纸（宣纸白等）：暖墨色相 55°；
+     - 中高彩度纸：保留纸色相。 */
+  const pureGray = paperOklch.c < PURE_GRAY_CHROMA;
+  const hue = pureGray ? 90 : (paperOklch.c < NEUTRAL_CHROMA_THRESHOLD ? WARM_INK_HUE : paperOklch.h);
+  /* 目标彩度：纯中性灰用 0.01（近中性），其余保底 0.035 以维持同色系调性。 */
+  const minC = pureGray ? 0.008 : 0.035;
+  const baseC = pureGray ? 0.01 : Math.max(paperOklch.c, targetChroma, 0.035);
+  const MIN_C = minC;
+  const startL = Math.max(2, Math.min(98, paperOklch.l));
+  const directions = darker ? [-1, 1] : [1, -1];
+
+  // 第一轮：在彩度 ≥ MIN_C 的色域内找达标色（允许目标降到 AA 4.5）
+  for (const target of [targetRatio, 4.5]) {
+    for (const step of directions) {
+      for (let c = baseC; c >= MIN_C; c -= 0.006) {
+        for (let i = 0; i <= 100; i++) {
+          const l = startL + step * i;
+          if (l < 2 || l > 98) break;
+          const candidate = oklchToHex({ l, c, h: hue });
+          if (contrastRatio(candidate, bg) >= target) return candidate;
+        }
+      }
     }
-    if (c === 0) break;
   }
-  // 数学兜底（中灰等极端背景无法达高对比度）
-  return darker ? '#000000' : '#ffffff';
+  // 第二轮兜底：彩度域内都达不到 AA（极窄色域），降彩度找最高对比度
+  let best = darker ? '#000000' : '#ffffff';
+  let bestRatio = 0;
+  for (const step of directions) {
+    for (let i = 0; i <= 100; i++) {
+      const l = startL + step * i;
+      if (l < 2 || l > 98) break;
+      const candidate = oklchToHex({ l, c: 0, h: hue });
+      const ratio = contrastRatio(candidate, bg);
+      if (ratio > bestRatio) { bestRatio = ratio; best = candidate; }
+    }
+  }
+  return best;
 }
 
 /**
@@ -143,17 +181,55 @@ function deriveInk(
  * 正文/页脚从纸色色相派生（不再固定中性黑白）；出处保留竹青语义。
  */
 export function paletteForPaper(paper: string): CardPalette {
-  const { h, c: paperC } = hexToOklch(paper);
+  const paperOklch = hexToOklch(paper);
   const dark = relativeLuminance(paper) < DARK_PAPER_THRESHOLD;
 
-  // 正文：同色相、彩度提到至少 0.04（让墨绿/赭红可辨），目标对比度 7（AAA，达不到时 AA 兜底）
-  let ink = deriveInk(h, Math.max(paperC * 1.4, 0.04), 0.04, paper, 7, !dark);
-  if (contrastRatio(ink, paper) < 4.5) ink = deriveInk(h, 0.04, 0.02, paper, 4.5, !dark);
-  // 页脚：同色相、彩度更低、对比度 4.5（比正文柔和）
-  const inkSoft = deriveInk(h, Math.max(paperC * 0.8, 0.02), 0.015, paper, 4.5, !dark);
-  // 出处：竹青色相（暗底用亮竹青），对比度 4.5
+  /* 纯中性灰中间段（C≈0 且 L 50~72，如 #8c8c8c/#808080/#737373）专用反白：
+     这段深炭字对比度天花板低、视觉上「沉闷」；改用近白文字（大字号 AA 3:1 达标），
+     有浮雕感、内容凸显。灰底无彩，反白配近白最干净。 */
+  const invertedGray = paperOklch.c < PURE_GRAY_CHROMA && paperOklch.l >= 48 && paperOklch.l <= 65;
+  if (invertedGray) {
+    // 纯白：在 L≈65 的灰上仍有 3.36:1（大字号 AA ≥3:1）；微暖白会掉到 3.08 太险
+    const ink = '#ffffff';
+    const inkSoft = '#ffffff';                                  // 页脚同纯白（边界灰上必须满对比度）
+    const bamboo = oklchToHex({ l: 98, c: 0.04, h: 150 });     // 出处亮竹青
+    const inkRgb = hexToRgb(ink);
+    return {
+      ink, inkSoft, bamboo,
+      rule: `rgba(${inkRgb[0]},${inkRgb[1]},${inkRgb[2]},0.28)`,
+      grain: String(Math.round((inkRgb[0] + inkRgb[1] + inkRgb[2]) / 3)),
+    };
+  }
+
+  /* 正文：目标彩度 0.075（同色系清晰可辨），对比度 7:1。
+     从纸色明度往下/上找「刚好够」的深墨色，不再压成纯黑。 */
+  let ink = deriveInk(paperOklch, paper, 0.075, 7, !dark);
+  /* 浅灰区（L≥85）轻盈化：文字对比度 7:1 有富余，往纸色方向提 3 级明度，
+     降到约 6.2:1（仍远高于 AA），观感更淡雅不沉闷。中灰/深灰区不动——
+     那里对比度已在下限，提亮会糊。 */
+  if (paperOklch.l >= 85) {
+    const io = hexToOklch(ink);
+    const lifted = oklchToHex({ l: io.l + 3, c: io.c, h: io.h });
+    if (contrastRatio(lifted, paper) >= 4.5) ink = lifted;
+  }
+  /* 页脚：同色相、彩度减半。
+     常规纸：独立搜索到 4.5:1，比正文浅、形成层次。
+     闷区（中灰 L 52~72，对比度天花板低，独立搜索会让正文页脚撞成同色或翻到另一侧）：
+     直接从正文派生 —— 明度往纸色方向提 11 级、彩度减半、保持色相。
+     这样层次可控、同色系一致，且不会「头重脚轻」。 */
+  const isMuddy = paperOklch.l >= 44 && paperOklch.l <= 72;
+  const inkOklch = hexToOklch(ink);
+  const inkSoft = isMuddy
+    ? oklchToHex({
+        // 往纸色方向提 11 级（页脚比正文更接近纸色），保证层次且不翻到另一侧
+        l: inkOklch.l + (paperOklch.l > inkOklch.l ? 11 : -11),
+        c: Math.max(0.03, inkOklch.c * 0.55),
+        h: inkOklch.h,
+      })
+    : deriveInk(paperOklch, paper, 0.035, 4.5, !dark);
+  /* 出处：竹青色相，保留品牌语义，对比度 4.5 */
   const bamboo = ensureContrast(dark ? '#8fc9a3' : '#4a7c59', paper, 4.5);
-  // 横线/纸纹：同色系
+  /* 横线/纸纹：从正文派生 */
   const inkRgb = hexToRgb(ink);
   return {
     ink,

@@ -978,9 +978,9 @@ export class BambooReaderView extends ItemView {
     const preview = panel.createDiv({ cls: 'bm-sel-export-preview' });
     const setPreview = (hex: string): void => {
       preview.style.background = hex;
-      // 文案本身就是演示：用卡片实际正文色渲染「文字颜色预览」，所见即所得。
+      // 文案本身就是演示：横条是纸色，文字用卡片实际正文色渲染，所见即所得。
       preview.style.color = paletteForPaper(hex).ink;
-      preview.textContent = '文字颜色预览';
+      preview.textContent = '纸色与文字颜色预览';
     };
     let syncPicker: (hex: string) => void = () => { /* 视觉取色器创建后覆盖 */ };
     const applyColor = (hex: string): void => {

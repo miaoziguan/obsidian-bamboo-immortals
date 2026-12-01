@@ -1,4 +1,7 @@
-import { ItemView, WorkspaceLeaf, MarkdownRenderer, Component, TFile, TFolder, normalizePath, setIcon, Notice } from 'obsidian';
+import {
+  ItemView, WorkspaceLeaf, MarkdownRenderer, MarkdownView, Component, TFile, TFolder,
+  normalizePath, setIcon, Notice,
+} from 'obsidian';
 import type BambooReviewPlugin from '../../main';
 import { diffLocalDays } from '../utils/dateUtils';
 import { preprocessMarkdown } from '../utils/markdownPreprocess';
@@ -1418,9 +1421,15 @@ export class BambooReaderView extends ItemView {
 
   private async openInObsidian(): Promise<void> {
     const file = this.app.vault.getAbstractFileByPath(this._path);
-    if (file instanceof TFile) {
-      const leaf = this.app.workspace.getLeaf('tab');
-      await leaf.openFile(file);
+    if (!(file instanceof TFile)) return;
+    // 已经打开同名笔记时直接带到前台，避免反复点击产生重复标签。
+    const existing = this.app.workspace.getLeavesOfType('markdown')
+      .find((leaf) => leaf.view instanceof MarkdownView && leaf.view.file?.path === file.path);
+    if (existing) {
+      await this.app.workspace.revealLeaf(existing);
+      return;
     }
+    const leaf = this.app.workspace.getLeaf('tab');
+    await leaf.openFile(file);
   }
 }

@@ -163,9 +163,9 @@ export class BambooReaderView extends ItemView {
 
   private _contentEl: HTMLElement | null = null;
   private _bodyEl: HTMLElement | null = null;
-  /** 上次选中的分享卡纸色（会话内记忆，不写设置） */
+  /** 分享卡纸色：实例字段负责即时预览，初值来自持久化设置 */
   private _selPaper = DEFAULT_PAPER; // #RRGGBB
-  /** 上次选中的分享卡纸纹（会话内记忆，不写设置） */
+  /** 分享卡纸纹：实例字段负责即时预览，初值来自持久化设置 */
   private _selTexture: PaperTexture = 'xuan';
   /** 兜底观察器：MarkdownRenderer 分段插入 HTML 块时，用于后续补做 iframe 归一化 */
   private _iframeMo: MutationObserver | null = null;
@@ -195,6 +195,13 @@ export class BambooReaderView extends ItemView {
   constructor(leaf: WorkspaceLeaf, plugin: BambooReviewPlugin) {
     super(leaf);
     this.plugin = plugin;
+    const savedPaper = plugin.settings.shareCardPaperColor;
+    if (typeof savedPaper === 'string' && /^#[0-9a-fA-F]{6}$/.test(savedPaper)) this._selPaper = savedPaper;
+    const savedTexture = plugin.settings.shareCardTexture as string;
+    if (savedTexture === 'bamboo') this._selTexture = 'dot'; // 旧版竹纸设置迁移到点阵纸
+    else if (savedTexture === 'none' || savedTexture === 'xuan' || savedTexture === 'grid' || savedTexture === 'dot') {
+      this._selTexture = savedTexture as PaperTexture;
+    }
   }
 
   getViewType(): string {
@@ -897,6 +904,8 @@ export class BambooReaderView extends ItemView {
     const setPaper = (hex: string): void => {
       if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return;
       this._selPaper = hex;
+      this.plugin.settings.shareCardPaperColor = hex;
+      void this.plugin.saveSettings();
     };
 
     const run = (act: 'save' | 'copy' | 'both'): void => {
@@ -935,7 +944,7 @@ export class BambooReaderView extends ItemView {
     const textureRow = texturePanel.createDiv({ cls: 'bm-sel-export-preset-row' });
     textureRow.createDiv({ cls: 'bm-sel-export-label', text: '纸纹' });
     const textureBtns: HTMLButtonElement[] = [];
-    for (const kind of ['xuan', 'washi', 'bamboo'] as PaperTexture[]) {
+    for (const kind of ['xuan', 'grid', 'dot'] as PaperTexture[]) {
       const tb = textureRow.createEl('button', {
         cls: 'bm-sel-export-texture' + (this._selTexture === kind ? ' is-active' : ''),
         text: PAPER_TEXTURE_LABELS[kind],
@@ -943,6 +952,8 @@ export class BambooReaderView extends ItemView {
       });
       tb.addEventListener('click', () => {
         this._selTexture = kind;
+        this.plugin.settings.shareCardTexture = kind;
+        void this.plugin.saveSettings();
         for (const other of textureBtns) other.classList.remove('is-active');
         tb.classList.add('is-active');
       });
@@ -1153,8 +1164,8 @@ export class BambooReaderView extends ItemView {
       let punctChanges = 0;
       const png = await renderSelectionPng(text, this.getArticleTitle(), {
         footer: blogCfg?.shareCardFooter ?? '竹林修仙传 · 读书札记',
-        paperColor: paperColor ?? DEFAULT_PAPER,
-        texture: texture ?? 'xuan',
+        paperColor: paperColor ?? this.plugin.settings.shareCardPaperColor ?? DEFAULT_PAPER,
+        texture: texture ?? this.plugin.settings.shareCardTexture ?? 'xuan',
         dateEnabled: blogCfg?.shareCardDateEnabled ?? true,
         dateFormat: blogCfg?.shareCardDateFormat ?? 'YYYY年M月D日 HH:mm',
         onPunctNormalized: (n) => { punctChanges = n; },

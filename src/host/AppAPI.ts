@@ -447,7 +447,14 @@ export class AppAPI {
       getModuleData: (id) => (self.settings.moduleData?.[id] ?? null),
       setModuleData: async (id, data) => {
         if (!self.settings.moduleData) self.settings.moduleData = {};
-        self.settings.moduleData[id] = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
+        const prev = self.settings.moduleData[id] ?? {};
+        const next = { ...(data && typeof data === 'object' ? data : {}) } as Record<string, unknown>;
+        // 分享卡的页脚/日期设置归 blog 模块管理，但模块可能只保存了部分字段；
+        // 这三项若被局部保存抹掉，导出时就会静默回默认，故单独保留。
+        for (const key of ['shareCardFooter', 'shareCardDateEnabled', 'shareCardDateFormat']) {
+          if (!(key in next) && key in prev) next[key] = prev[key];
+        }
+        self.settings.moduleData[id] = next;
         await self.saveSettings();
       },
       normalizeVaultPath: (p) => normalizePath(p),

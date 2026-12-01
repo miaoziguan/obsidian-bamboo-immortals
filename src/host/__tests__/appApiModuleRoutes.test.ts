@@ -127,6 +127,26 @@ describe('module:* 特征测试（迁移到 handlers/moduleHandlers.ts 前锁定
         expect((res.payload as Record<string, unknown>).data).toBeNull();
     });
 
+    it('module:saveData —— 局部保存不抹掉分享卡页脚/日期设置', async () => {
+        await send('module:saveData', {
+            id: 'blog',
+            data: {
+                profile: '已有资料',
+                shareCardFooter: '竹林修仙传 · 读书札记',
+                shareCardDateEnabled: false,
+                shareCardDateFormat: 'YYYY年M月D日',
+            },
+        });
+        await send('module:saveData', { id: 'blog', data: { profile: '只改了资料' } });
+        const blog = (ctx.settings.moduleData as Record<string, Record<string, unknown>>).blog;
+        expect(blog).toEqual({
+            profile: '只改了资料',
+            shareCardFooter: '竹林修仙传 · 读书札记',
+            shareCardDateEnabled: false,
+            shareCardDateFormat: 'YYYY年M月D日',
+        });
+    });
+
     it('module:writeFile —— 自动逐级建目录并写入；缺 path/content 报错', async () => {
         const res = await send('module:writeFile', { path: 'blog/a/b/c.md', content: 'hi' });
         expect((res.payload as Record<string, unknown>).ok).toBe(true);

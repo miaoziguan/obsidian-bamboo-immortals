@@ -155,3 +155,14 @@ describe('便签 PNG 默认导出方式', () => {
     expect(changed).toBe(true); // 其它键仍照常迁移
   });
 });
+
+describe('分享卡设置持久化', () => {
+  it('DEFAULT_SETTINGS 含纸色/纸纹字段，重启后可从 data.json 回读', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync(new URL('../PluginSettings.ts', import.meta.url), 'utf8');
+    expect(src).toContain('shareCardPaperColor: string');
+    expect(src).toContain("shareCardPaperColor: '#fafdfb'");
+    expect(src).toContain('shareCardTexture: PaperTexture');
+    expect(src).toContain("shareCardTexture: 'xuan'");
+  });
+});

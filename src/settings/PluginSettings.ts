@@ -5,6 +5,7 @@ import type BambooReviewPlugin from '../../main';
 import { ThemeBridge } from '../bridge/ThemeBridge';
 import { arrayBufferToBase64 } from '../utils/base64';
 import { encodeBackup, decodeBackup } from '../license/backupCode';
+import type { PaperTexture } from '../utils/paperTexture';
 
 /** Obsidian 插件运行时注入的主窗口 document（非 iframe 内的 document） */
 declare const activeDocument: Document;
@@ -149,6 +150,10 @@ export interface BambooReviewSettings {
   noteExportFolder: string;
   /** 便签导出为 PNG 图片的落库目录（Vault 相对路径，默认 便签；与 Markdown 导出目录独立） */
   pngExportFolder: string;
+  /** 分享卡上次使用的纸色（#RRGGBB）；通过阅读视图右键菜单写入并持久化 */
+  shareCardPaperColor: string;
+  /** 分享卡上次使用的纸纹；通过阅读视图右键菜单写入并持久化 */
+  shareCardTexture: PaperTexture;
   /** 便签 PNG 导出按钮的默认动作：菜单里标注「默认」的一项，长按/右键按钮可直接执行。
    *  'save' 仅落盘 | 'copy' 仅复制剪贴板 | 'both' 落盘并复制（默认，与旧行为一致） */
   pngExportAction: 'save' | 'copy' | 'both';
@@ -196,6 +201,8 @@ export const DEFAULT_SETTINGS: BambooReviewSettings = {
   noteExportFolder: '便签',
   writeExportFolder: 'MD可视化写作',
   pngExportFolder: '便签',
+  shareCardPaperColor: '#fafdfb',
+  shareCardTexture: 'xuan',
   pngExportAction: 'both',
 };
 

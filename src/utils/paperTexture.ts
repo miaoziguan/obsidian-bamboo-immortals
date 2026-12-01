@@ -6,11 +6,15 @@
  *   tooth（细颗粒）、fleck（草筋/料块）。
  * 单纯多尺度噪点只会得到电子噪点；纤维必须有方向、ridged 剖面、域扭曲。
  *
- * 三种纹理：宣纸（草筋+洇色）、和纸（ridged 交织纤维）、竹纸（帘纹主导）。
+ * 三种纹理：宣纸（草筋+洇色）、网格纸（清晰可见的稿纸网格）、点阵纸（规则圆点阵）。
  * 全部可播种——同一内容多次导出纹理一致。
  */
 
-export type PaperTexture = 'none' | 'xuan' | 'washi' | 'bamboo';
+export type PaperTexture = 'none' | 'xuan' | 'grid' | 'dot';
+
+/** 网格线峰值强度（供渲染侧按纸色补偿网格色，必须与下方 tile 生成保持一致） */
+export const GRID_MAJOR_SHADE = 0.094;
+export const GRID_MINOR_SHADE = 0.055;
 
 /** 可播种 PRNG（mulberry32） */
 function mulberry32(seed: number): () => number {
@@ -70,11 +74,91 @@ function fbm(x: number, y: number, oct = 4): number {
   return s;
 }
 
+/** 网格纸双图层：大格/细格独立 alpha 遮罩 + 纸浆底噪，combined 保持旧 textureTile 行为 */
+export interface GridTileData {
+  combined: Int8Array;
+  major: Uint8Array;
+  minor: Uint8Array;
+  noise: Int8Array;
+}
+
+function gridLineWeight(v: number, pitch: number): number {
+  const d = Math.abs(v / pitch - Math.round(v / pitch)) * pitch;
+  return d < 1.1 ? 1 - d / 1.1 : 0;
+}
+
+/** 生成网格纸的可分别着色图层；线条笔直、格距 size/3 与 size/6，tile 首尾无缝。 */
+export function gridTileData(size = 128): GridTileData {
+  const combined = new Int8Array(size * size);
+  const major = new Uint8Array(size * size);
+  const minor = new Uint8Array(size * size);
+  const noise = new Int8Array(size * size);
+  const rnd = mulberry32(20261128);
+  const clampByte = (v: number): number => Math.max(-127, Math.min(127, Math.round(v)));
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const nx = x / size, ny = y / size;
+      const majorW = Math.max(gridLineWeight(x, size / 3), gridLineWeight(y, size / 3));
+      const minorW = Math.max(gridLineWeight(x, size / 6), gridLineWeight(y, size / 6));
+      const minorOnlyW = minorW * (1 - majorW);
+      const crossing = Math.max(gridLineWeight(x, size / 3), gridLineWeight(x, size / 6))
+        * Math.max(gridLineWeight(y, size / 3), gridLineWeight(y, size / 6));
+      const n = rnd() * 0.006 + (fbm(nx * 3 + 20, ny * 3 + 20, 3) - 0.5) * 0.012;
+      const line = Math.max(majorW, minorW * (GRID_MINOR_SHADE / GRID_MAJOR_SHADE)) * GRID_MAJOR_SHADE
+        + crossing * 0.022;
+      const i = y * size + x;
+      combined[i] = clampByte((n - line) * 255);
+      major[i] = Math.min(255, Math.round(Math.min(1, majorW + crossing * 0.25) * 255));
+      minor[i] = Math.min(255, Math.round(Math.min(1, minorOnlyW + crossing * (1 - majorW) * 0.35) * 255));
+      noise[i] = clampByte(n * 255);
+    }
+  }
+  return { combined, major, minor, noise };
+}
+
+/** 点阵纸双图层：大点/小点独立 alpha 遮罩，combined 保持旧 textureTile 行为 */
+export interface DotTileData {
+  combined: Int8Array;
+  major: Uint8Array;
+  minor: Uint8Array;
+  noise: Int8Array;
+}
+
+/** 规则点阵：大点间距 size/3、小点间距 size/6，圆点抗锯齿且 tile 首尾无缝。 */
+export function dotTileData(size = 128, radiusScale = 1): DotTileData {
+  const combined = new Int8Array(size * size);
+  const major = new Uint8Array(size * size);
+  const minor = new Uint8Array(size * size);
+  const noise = new Int8Array(size * size);
+  const rnd = mulberry32(20261129);
+  const clampByte = (v: number): number => Math.max(-127, Math.min(127, Math.round(v)));
+  const distToCenter = (v: number, pitch: number): number =>
+    Math.abs(v / pitch - Math.round(v / pitch)) * pitch;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const nx = x / size, ny = y / size;
+      const dMaj = Math.hypot(distToCenter(x, size / 3), distToCenter(y, size / 3));
+      const dMin = Math.hypot(distToCenter(x, size / 6), distToCenter(y, size / 6));
+      const majorW = Math.max(0, 1 - dMaj / (2.4 * radiusScale));
+      const minorW = Math.max(0, 1 - dMin / (1.6 * radiusScale)) * (1 - majorW);
+      const n = rnd() * 0.005 + (fbm(nx * 3 + 20, ny * 3 + 20, 3) - 0.5) * 0.010;
+      const i = y * size + x;
+      combined[i] = clampByte((n - majorW * GRID_MAJOR_SHADE - minorW * GRID_MINOR_SHADE) * 255);
+      major[i] = Math.round(majorW * 255);
+      minor[i] = Math.round(minorW * 255);
+      noise[i] = clampByte(n * 255);
+    }
+  }
+  return { combined, major, minor, noise };
+}
+
 /** 生成纹理 tile 的灰度调制图（返回 0~255 的明暗偏移，-128=最暗） */
 export function textureTile(kind: PaperTexture, size = 128): Int8Array | null {
   if (kind === 'none') return null;
   const out = new Int8Array(size * size);
   const rnd = mulberry32(20261128);
+  const gridData = kind === 'grid' ? gridTileData(size) : null;
+  const dotData = kind === 'dot' ? dotTileData(size) : null;
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const nx = x / size, ny = y / size;
@@ -83,28 +167,15 @@ export function textureTile(kind: PaperTexture, size = 128): Int8Array | null {
         // 宣纸：低频洇色（×3）+ 细纤维 + 极稀疏草筋
         const form = (noise2(nx * 4 + 10, ny * 4 + 10) - 0.5) * 0.075;
         shade += form + rnd() * 0.018;
-        // 细纤维：ridged 交织，比和纸更轻，给宣纸「纸」的纤维感而不只是云斑
+        // 细纤维：ridged 交织，比网格纸更轻，给宣纸「纸」的纤维感而不只是云斑
         const fib = ridged(noise2(nx * 38 + 3, ny * 3 + 3)) + ridged(noise2(nx * 3 + 9, ny * 42 + 9));
         shade -= fib * 0.025;
         const slow = noise2(nx * 12 + 30, ny * 12 + 30);
         if (slow > 0.93 || rnd() < 0.0008) shade += 0.05 + rnd() * 0.035;
-      } else if (kind === 'washi') {
-        // 和纸：ridged 交织纤维 + 极轻域扭曲（不加旋转方向场，避免漩涡）
-        const wx = nx + 0.004 * noise2(nx * 8 + 7, ny * 8 + 7);
-        const wy = ny + 0.004 * noise2(nx * 8 + 13, ny * 8 + 13);
-        const fibA = ridged(noise2(wx * 1.9, wy * 54));
-        const fibB = ridged(noise2(wx * 44, wy * 2.3));
-        shade -= (fibA + fibB * 0.9) * 0.045;
-        shade -= ridged(noise2(wx * 5.1 + 3, wy * 146 + 3)) * 0.012;
-        shade += (fbm(nx * 3 + 20, ny * 3 + 20, 3) - 0.5) * 0.03;
-      } else if (kind === 'bamboo') {
-        // 竹纸：16根/tile 帘纹 + 相位抖动 + 短密纤维
-        const px = size / 16;
-        const phase = noise2(nx * 30 + 2, ny * 30 + 2) * 0.8;
-        const laid = Math.pow(Math.max(0, Math.sin((x / px + phase) * Math.PI * 2)), 16);
-        shade -= laid * 0.06;
-        shade -= ridged(noise2(nx * 30 + 1, ny * 8 + 1)) * 0.03;
-        shade += rnd() * 0.012;
+      } else if (kind === 'grid' && gridData) {
+        shade = gridData.combined[y * size + x] / 255;
+      } else if (kind === 'dot' && dotData) {
+        shade = dotData.combined[y * size + x] / 255;
       }
       out[y * size + x] = Math.max(-127, Math.min(127, Math.round(shade * 255)));
     }
@@ -113,5 +184,5 @@ export function textureTile(kind: PaperTexture, size = 128): Int8Array | null {
 }
 
 export const PAPER_TEXTURE_LABELS: Record<PaperTexture, string> = {
-  none: '无纹理', xuan: '宣纸', washi: '和纸', bamboo: '竹纸',
+  none: '无纹理', xuan: '宣纸', grid: '网格纸', dot: '点阵纸',
 };

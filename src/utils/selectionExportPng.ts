@@ -12,8 +12,14 @@ const SERIF = "'PingFang SC','Microsoft YaHei',sans-serif";
 
 import { typesetParagraph, drawTypesetLine, measureJustifyCost, NO_LINE_START } from './cjkTypeset';
 import { normalizeMixedPunctuation } from './mixedPunctuation';
-import { paletteForPaper } from './contrast';
-import { textureTile, type PaperTexture } from './paperTexture';
+import {
+  dotStyleForPaper, gridStyleForPaper, hexToRgb, paletteForPaper, type CardPalette,
+} from './contrast';
+import {
+  GRID_MAJOR_SHADE, GRID_MINOR_SHADE, dotTileData, gridTileData, textureTile, type PaperTexture,
+} from './paperTexture';
+
+const GRAIN_ALPHA = 0.85;
 
 
 function serif(weight: number, size: number): string {
@@ -58,10 +64,63 @@ function paintPaperGrain(
   const pattern = ctx.createPattern(tile, 'repeat');
   if (!pattern) return;
   ctx.save();
-  ctx.globalAlpha = 0.85;
+  ctx.globalAlpha = GRAIN_ALPHA;
   ctx.fillStyle = pattern;
   ctx.fillRect(0, 0, w, h);
   ctx.restore();
+}
+
+/** 将一条 alpha 遮罩以指定墨色平铺；mask[i] 已是 0~255 的 alpha 权重。 */
+function paintGridMask(
+  ctx: CanvasRenderingContext2D, w: number, h: number,
+  mask: Uint8Array | Int8Array, ink: string, alphaScale: number, absolute = false,
+): void {
+  const T = 128;
+  const tile = offscreenCanvas();
+  tile.width = T; tile.height = T;
+  const tctx = tile.getContext('2d');
+  if (!tctx) return;
+  const img = tctx.createImageData(T, T);
+  const d = img.data;
+  const rgb = hexToRgb(ink);
+  for (let i = 0; i < T * T; i++) {
+    const raw = mask[i];
+    d[i * 4] = rgb[0]; d[i * 4 + 1] = rgb[1]; d[i * 4 + 2] = rgb[2];
+    d[i * 4 + 3] = Math.min(255, Math.round((absolute ? Math.abs(raw) : raw) * alphaScale));
+  }
+  tctx.putImageData(img, 0, 0);
+  const pattern = ctx.createPattern(tile, 'repeat');
+  if (!pattern) return;
+  ctx.save();
+  ctx.fillStyle = pattern;
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
+}
+
+/** 网格纸：大格/细格分别着色，近黑纸自动提高 alpha；底噪沿用正文派生颗粒色。 */
+function paintGrid(
+  ctx: CanvasRenderingContext2D, w: number, h: number, paper: string, palette: CardPalette,
+): void {
+  const layers = gridTileData();
+  const style = gridStyleForPaper(
+    paper, palette, GRID_MAJOR_SHADE * GRAIN_ALPHA, GRID_MINOR_SHADE * GRAIN_ALPHA,
+  );
+  paintGridMask(ctx, w, h, layers.noise, palette.grain, GRAIN_ALPHA, true);
+  paintGridMask(ctx, w, h, layers.minor, style.minorInk, GRID_MINOR_SHADE * GRAIN_ALPHA * style.alphaScale);
+  paintGridMask(ctx, w, h, layers.major, style.majorInk, GRID_MAJOR_SHADE * GRAIN_ALPHA * style.alphaScale);
+}
+
+/** 点阵纸：独立自适应墨色/透明度/点径，圆点面积小但阈值不再借用网格纸。 */
+function paintDotGrid(
+  ctx: CanvasRenderingContext2D, w: number, h: number, paper: string, palette: CardPalette,
+): void {
+  const style = dotStyleForPaper(
+    paper, palette, GRID_MAJOR_SHADE * GRAIN_ALPHA, GRID_MINOR_SHADE * GRAIN_ALPHA,
+  );
+  const layers = dotTileData(128, style.radiusScale);
+  paintGridMask(ctx, w, h, layers.noise, palette.grain, GRAIN_ALPHA, true);
+  paintGridMask(ctx, w, h, layers.minor, style.minorInk, GRID_MINOR_SHADE * GRAIN_ALPHA * style.alphaScale);
+  paintGridMask(ctx, w, h, layers.major, style.majorInk, GRID_MAJOR_SHADE * GRAIN_ALPHA * style.alphaScale);
 }
 
 /**
@@ -169,7 +228,7 @@ export async function renderSelectionPng(
     width?: number; height?: number; footer?: string;
     /** 纸张颜色：#RRGGBB，缺省为宣纸白 */
     paperColor?: string;
-    /** 纸张纹理：宣纸/和纸/竹纸/无纹理，缺省宣纸 */
+    /** 纸张纹理：宣纸/网格纸/点阵纸/无纹理，缺省宣纸 */
     texture?: PaperTexture;
     /** 顶部日期：默认显示，格式 YYYY年M月D日 HH:mm；dateEnabled=false 或格式为空则不画 */
     dateEnabled?: boolean; dateFormat?: string; date?: Date;
@@ -243,9 +302,13 @@ export async function renderSelectionPng(
 
   const paper = /^#[0-9a-fA-F]{6}$/.test(opts?.paperColor || '') ? (opts?.paperColor as string) : DEFAULT_PAPER;
   const palette = paletteForPaper(paper);
+  const texture = opts?.texture ?? 'xuan';
   ctx.fillStyle = paper;
   ctx.fillRect(0, 0, w, h);
-  paintPaperGrain(ctx, w, h, palette.grain, opts?.texture ?? 'xuan'); // 纸纹随纸色明暗
+  // 网格纸/点阵纸走双图层自适应渲染；宣纸仍沿用正文派生的颗粒色
+  if (texture === 'grid') paintGrid(ctx, w, h, paper, palette);
+  else if (texture === 'dot') paintDotGrid(ctx, w, h, paper, palette);
+  else paintPaperGrain(ctx, w, h, palette.grain, texture);
 
   // 顶部日期：与页脚同款「—— 文案 ——」，上下对称；默认开启
   const dateEnabled = opts?.dateEnabled ?? true;

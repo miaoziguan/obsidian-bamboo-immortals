@@ -286,3 +286,199 @@ export function paletteForPaper(paper: string): CardPalette {
     grain: String(Math.round((inkRgb[0] + inkRgb[1] + inkRgb[2]) / 3)),
   };
 }
+
+/** sRGB(0~255) → CIE Lab（D65），用于网格线可见度的感知度量 */
+function srgbToLab(rgb: [number, number, number]): [number, number, number] {
+  const lin = rgb.map((v) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  const x = (0.4124564 * lin[0] + 0.3575761 * lin[1] + 0.1804375 * lin[2]) / 0.95047;
+  const y = 0.2126729 * lin[0] + 0.7151522 * lin[1] + 0.0721750 * lin[2];
+  const z = (0.0193339 * lin[0] + 0.1191920 * lin[1] + 0.9503041 * lin[2]) / 1.08883;
+  const f = (t: number): number => (t > 0.008856451679 ? Math.cbrt(t) : 7.787037037 * t + 16 / 116);
+  return [116 * f(y) - 16, 500 * (f(x) - f(y)), 200 * (f(y) - f(z))];
+}
+
+/** CIEDE2000 色差，比 RGB 距离更贴近“能不能一眼看见” */
+function deltaE00(a: [number, number, number], b: [number, number, number]): number {
+  const [L1, a1, b1] = srgbToLab(a);
+  const [L2, a2, b2] = srgbToLab(b);
+  const C1 = Math.hypot(a1, b1), C2 = Math.hypot(a2, b2);
+  const Cbar = (C1 + C2) / 2;
+  const G = 0.5 * (1 - Math.sqrt(Cbar ** 7 / (Cbar ** 7 + 25 ** 7)));
+  const a1p = a1 * (1 + G), a2p = a2 * (1 + G);
+  const C1p = Math.hypot(a1p, b1), C2p = Math.hypot(a2p, b2);
+  const deg = (rad: number): number => (rad * 180) / Math.PI;
+  const h1p = C1p === 0 ? 0 : (deg(Math.atan2(b1, a1p)) + 360) % 360;
+  const h2p = C2p === 0 ? 0 : (deg(Math.atan2(b2, a2p)) + 360) % 360;
+  const dLp = L2 - L1, dCp = C2p - C1p;
+  let dhp = 0;
+  if (C1p * C2p !== 0) {
+    const diff = h2p - h1p;
+    dhp = Math.abs(diff) <= 180 ? diff : (diff > 180 ? diff - 360 : diff + 360);
+  }
+  const dHp = 2 * Math.sqrt(C1p * C2p) * Math.sin((dhp * Math.PI) / 360);
+  const Lbp = (L1 + L2) / 2, Cbp = (C1p + C2p) / 2;
+  let hbp = 0;
+  if (C1p * C2p !== 0) {
+    const sum = h1p + h2p;
+    hbp = Math.abs(h1p - h2p) <= 180 ? sum / 2 : (sum < 360 ? (sum + 360) / 2 : (sum - 360) / 2);
+  }
+  const rad = (d: number): number => (d * Math.PI) / 180;
+  const T = 1 - 0.17 * Math.cos(rad(hbp - 30)) + 0.24 * Math.cos(rad(2 * hbp))
+    + 0.32 * Math.cos(rad(3 * hbp + 6)) - 0.20 * Math.cos(rad(4 * hbp - 63));
+  const dTheta = 30 * Math.exp(-(((hbp - 275) / 25) ** 2));
+  const Rc = 2 * Math.sqrt(Cbp ** 7 / (Cbp ** 7 + 25 ** 7));
+  const Sl = 1 + (0.015 * (Lbp - 50) ** 2) / Math.sqrt(20 + (Lbp - 50) ** 2);
+  const Sc = 1 + 0.045 * Cbp;
+  const Sh = 1 + 0.015 * Cbp * T;
+  const Rt = -Math.sin(rad(2 * dTheta)) * Rc;
+  const termL = dLp / Sl, termC = dCp / Sc, termH = dHp / Sh;
+  return Math.sqrt(termL ** 2 + termC ** 2 + termH ** 2 + Rt * termC * termH);
+}
+
+export interface GridStyle {
+  majorInk: string;
+  minorInk: string;
+  alphaScale: number;
+}
+
+const GRID_MAX_ALPHA_SCALE = 2.6;
+const GRID_MAX_TEXT_RATIO = 0.12;
+
+function rgbLuminance(rgb: [number, number, number]): number {
+  const lin = rgb.map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+}
+
+function blendRgb(
+  paper: [number, number, number], ink: [number, number, number], alpha: number,
+): [number, number, number] {
+  return [
+    Math.round(paper[0] * (1 - alpha) + ink[0] * alpha),
+    Math.round(paper[1] * (1 - alpha) + ink[1] * alpha),
+    Math.round(paper[2] * (1 - alpha) + ink[2] * alpha),
+  ];
+}
+
+/**
+ * 网格专用样式：按纸色明度决定明线/暗线，用 OKLCH 低彩同色系派生墨色，
+ * 再按「相对亮度差 + ΔE00」反解最小 alphaScale。大格/细格分别着色，
+ * 近黑纸不再被灰阶上限卡住；上限 GRID_MAX_TEXT_RATIO 防止网格抢正文。
+ */
+export function gridStyleForPaper(
+  paper: string, palette: CardPalette, majorAlpha: number, minorAlpha: number,
+): GridStyle {
+  const paperRgb = hexToRgb(paper);
+  const paperY = rgbLuminance(paperRgb);
+  const ok = hexToOklch(paper);
+  const lightLine = ok.l < 40;
+  const hue = ok.c < 0.012 ? 55 : ok.h;
+  const lineC = lightLine ? 0.012 : Math.min(0.035, Math.max(0.012, ok.c * 0.25));
+  const lineL = lightLine
+    ? Math.min(98, ok.l + (ok.l < 15 ? 85 : 60))
+    : Math.max(6, ok.l - 55);
+  const minorL = lightLine ? Math.max(55, lineL - 25) : Math.min(95, lineL + 25);
+  const majorInk = oklchToHex({ l: lineL, c: lineC, h: hue });
+  const minorInk = oklchToHex({ l: minorL, c: lineC * 0.7, h: hue });
+  const majorRgb = hexToRgb(majorInk), minorRgb = hexToRgb(minorInk);
+  const textDE = deltaE00(paperRgb, hexToRgb(palette.ink));
+  // 浅纸沿用已认可的宣纸白强度；暗纸只补偿到「一眼可见」，不追到表格感。
+  const targetDY = paperY < 0.08 ? 0.012 : (paperY < 0.35 ? 0.028 : 0.10);
+  const targetMinorDY = targetDY * 0.38;
+  const targetDE = paperY < 0.08 ? 4.0 : (paperY < 0.35 ? 3.2 : 2.4);
+  const targetMinorDE = targetDE * 0.42;
+
+  let fallback: GridStyle | null = null;
+  let fallbackScore = -Infinity;
+  for (let i = 0; i <= 16; i++) {
+    const scale = 1 + i * 0.1;
+    if (scale > GRID_MAX_ALPHA_SCALE + 1e-6) break;
+    const majorLine = blendRgb(paperRgb, majorRgb, majorAlpha * scale);
+    const minorLine = blendRgb(paperRgb, minorRgb, minorAlpha * scale);
+    const majorDY = Math.abs(rgbLuminance(majorLine) - paperY);
+    const minorDY = Math.abs(rgbLuminance(minorLine) - paperY);
+    const majorDE = deltaE00(paperRgb, majorLine);
+    const minorDE = deltaE00(paperRgb, minorLine);
+    const ratio = majorDE / Math.max(1, textDE);
+    const score = Math.min(
+      majorDY / targetDY, minorDY / targetMinorDY,
+      majorDE / targetDE, minorDE / targetMinorDE,
+    );
+    if (ratio <= GRID_MAX_TEXT_RATIO && score > fallbackScore) {
+      fallbackScore = score;
+      fallback = { majorInk, minorInk, alphaScale: scale };
+    }
+    if (ratio <= GRID_MAX_TEXT_RATIO && score >= 1) return { majorInk, minorInk, alphaScale: scale };
+  }
+  return fallback ?? { majorInk, minorInk, alphaScale: 1 };
+}
+
+export interface DotStyle {
+  majorInk: string;
+  minorInk: string;
+  alphaScale: number;
+  radiusScale: number;
+}
+
+const DOT_MAX_ALPHA_SCALE = 2.8;
+const DOT_MAX_TEXT_RATIO = 0.14;
+
+/**
+ * 点阵专用样式：圆点面积小、视觉积分弱于连续线，不能复用网格阈值。
+ * 按纸色明度反解大点/小点墨色、alpha 与点径放大系数；暗底允许适度放大圆点。
+ */
+export function dotStyleForPaper(
+  paper: string, palette: CardPalette, majorAlpha: number, minorAlpha: number,
+): DotStyle {
+  const paperRgb = hexToRgb(paper);
+  const paperY = rgbLuminance(paperRgb);
+  const ok = hexToOklch(paper);
+  const lightDot = ok.l < 40;
+  const hue = ok.c < 0.012 ? 55 : ok.h;
+  const dotC = lightDot ? 0.015 : Math.min(0.03, Math.max(0.01, ok.c * 0.2));
+  const dotL = lightDot
+    ? Math.min(98, ok.l + (ok.l < 15 ? 88 : 62))
+    : Math.max(4, ok.l - 60);
+  const minorL = lightDot ? Math.max(52, dotL - 28) : Math.min(92, dotL + 28);
+  const majorInk = oklchToHex({ l: dotL, c: dotC, h: hue });
+  const minorInk = oklchToHex({ l: minorL, c: dotC * 0.65, h: hue });
+  const majorRgb = hexToRgb(majorInk), minorRgb = hexToRgb(minorInk);
+  const textDE = deltaE00(paperRgb, hexToRgb(palette.ink));
+  const radiusScale = paperY < 0.08 ? 1.18 : (paperY < 0.35 ? 1.08 : 1);
+  // 圆点占比小：同样的 ΔY/ΔE 下要比网格更明显，才不会在暗底变成“看不见的芝麻”。
+  const targetDY = paperY < 0.08 ? 0.020 : (paperY < 0.35 ? 0.042 : 0.115);
+  const targetMinorDY = targetDY * 0.45;
+  const targetDE = paperY < 0.08 ? 5.0 : (paperY < 0.35 ? 4.0 : 2.8);
+  const targetMinorDE = targetDE * 0.45;
+
+  let fallback: DotStyle | null = null;
+  let fallbackScore = -Infinity;
+  for (let i = 0; i <= 18; i++) {
+    const scale = 1 + i * 0.1;
+    if (scale > DOT_MAX_ALPHA_SCALE + 1e-6) break;
+    const majorDot = blendRgb(paperRgb, majorRgb, majorAlpha * scale);
+    const minorDot = blendRgb(paperRgb, minorRgb, minorAlpha * scale);
+    const majorDY = Math.abs(rgbLuminance(majorDot) - paperY);
+    const minorDY = Math.abs(rgbLuminance(minorDot) - paperY);
+    const majorDE = deltaE00(paperRgb, majorDot);
+    const minorDE = deltaE00(paperRgb, minorDot);
+    const ratio = majorDE / Math.max(1, textDE);
+    const score = Math.min(
+      majorDY / targetDY, minorDY / targetMinorDY,
+      majorDE / targetDE, minorDE / targetMinorDE,
+    );
+    if (ratio <= DOT_MAX_TEXT_RATIO && score > fallbackScore) {
+      fallbackScore = score;
+      fallback = { majorInk, minorInk, alphaScale: scale, radiusScale };
+    }
+    if (ratio <= DOT_MAX_TEXT_RATIO && score >= 1) {
+      return { majorInk, minorInk, alphaScale: scale, radiusScale };
+    }
+  }
+  return fallback ?? { majorInk, minorInk, alphaScale: 1, radiusScale };
+}

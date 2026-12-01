@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
-  relativeLuminance, contrastRatio, ensureContrast, paletteForPaper, prefersLightInk,
+  dotStyleForPaper, gridStyleForPaper, relativeLuminance, contrastRatio, ensureContrast,
+  paletteForPaper, prefersLightInk,
 } from '../contrast';
+import { GRID_MAJOR_SHADE, GRID_MINOR_SHADE } from '../paperTexture';
 import { hexToOklch, oklchToHex } from '../paperColor';
 
 const PAPERS: Record<string, string> = {
@@ -48,6 +50,36 @@ describe('paletteForPaper：整套色板', () => {
     const dark = paletteForPaper('#1a2b28');
     expect(Number(light.grain)).toBeLessThan(128);   // 浅底深颗粒
     expect(Number(dark.grain)).toBeGreaterThan(128); // 深底亮颗粒
+  });
+
+  it('网格样式按明度自适应，近黑纸提高 alpha', () => {
+    const majorAlpha = GRID_MAJOR_SHADE * 0.85;
+    const minorAlpha = GRID_MINOR_SHADE * 0.85;
+    const styleOf = (paper: string) => gridStyleForPaper(paper, paletteForPaper(paper), majorAlpha, minorAlpha);
+    // 基准纸色无需加码
+    expect(styleOf('#fafdfb').alphaScale).toBe(1);
+    // 近黑纸：亮线 + 更高透明度
+    const black = styleOf('#000000');
+    expect(hexToOklch(black.majorInk).l).toBeGreaterThan(70);
+    expect(black.alphaScale).toBeGreaterThan(1.3);
+    // 高彩中明度纸：暗线拉开边界，大格/细格分开着色
+    const blue = styleOf('#0000ff');
+    expect(hexToOklch(blue.majorInk).l).toBeLessThan(20);
+    expect(blue.minorInk).not.toBe(blue.majorInk);
+  });
+
+  it('点阵样式独立适配：暗底放大点径并提高透明度', () => {
+    const majorAlpha = GRID_MAJOR_SHADE * 0.85;
+    const minorAlpha = GRID_MINOR_SHADE * 0.85;
+    const dotOf = (paper: string) => dotStyleForPaper(paper, paletteForPaper(paper), majorAlpha, minorAlpha);
+    const base = dotOf('#fafdfb');
+    expect(base.radiusScale).toBe(1);
+    const black = dotOf('#000000');
+    expect(black.radiusScale).toBeGreaterThan(1);
+    expect(black.alphaScale).toBeGreaterThan(1.3);
+    const blue = dotOf('#0000ff');
+    expect(hexToOklch(blue.majorInk).l).toBeLessThan(20);
+    expect(blue.minorInk).not.toBe(blue.majorInk);
   });
 
   it('正文与页脚从纸色色相派生（同色系，非中性黑白）', () => {

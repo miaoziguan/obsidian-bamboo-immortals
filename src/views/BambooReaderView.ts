@@ -197,10 +197,10 @@ export class BambooReaderView extends ItemView {
     this.plugin = plugin;
     const savedPaper = plugin.settings.shareCardPaperColor;
     if (typeof savedPaper === 'string' && /^#[0-9a-fA-F]{6}$/.test(savedPaper)) this._selPaper = savedPaper;
-    const savedTexture = plugin.settings.shareCardTexture as string;
+    const savedTexture: string = plugin.settings.shareCardTexture;
     if (savedTexture === 'bamboo') this._selTexture = 'dot'; // 旧版竹纸设置迁移到点阵纸
     else if (savedTexture === 'none' || savedTexture === 'xuan' || savedTexture === 'grid' || savedTexture === 'dot') {
-      this._selTexture = savedTexture as PaperTexture;
+      this._selTexture = savedTexture;
     }
   }
 

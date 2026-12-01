@@ -46,9 +46,9 @@
 | `normalizeUserIdentity` | 仅测试引用 | 内部:0 测试:1 |
 | `DARK_PAPER_THRESHOLD` | 零引用 | 内部:0 测试:0 |
 | `hexToRgb` | 内部使用(冗余export) | 内部:4 测试:0 |
-| `prefersLightInk` | 内部使用(冗余export) | 内部:4 测试:1 |
+| `prefersLightInk` | 内部使用(冗余export) | 内部:3 测试:1 |
 | `relativeLuminance` | 内部使用(冗余export) | 内部:1 测试:1 |
-| `rgbToHex` | 内部使用(冗余export) | 内部:1 测试:0 |
+| `rgbToHex` | 零引用 | 内部:0 测试:0 |
 | `OKLCH_CHROMA` | 内部使用(冗余export) | 内部:1 测试:0 |
 | `oklchToRgbBytes` | 内部使用(冗余export) | 内部:1 测试:0 |
 | `paperFromHueLightness` | 仅测试引用 | 内部:0 测试:1 |

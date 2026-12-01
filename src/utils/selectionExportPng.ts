@@ -13,6 +13,7 @@ const SERIF = "'PingFang SC','Microsoft YaHei',sans-serif";
 import { typesetParagraph, drawTypesetLine, measureJustifyCost, NO_LINE_START } from './cjkTypeset';
 import { normalizeMixedPunctuation } from './mixedPunctuation';
 import { paletteForPaper } from './contrast';
+import { textureTile, type PaperTexture } from './paperTexture';
 
 
 function serif(weight: number, size: number): string {
@@ -34,32 +35,30 @@ function offscreenCanvas(): HTMLCanvasElement {
   return el;
 }
 
-function paintPaperGrain(ctx: CanvasRenderingContext2D, w: number, h: number, grain: string): void {
+function paintPaperGrain(
+  ctx: CanvasRenderingContext2D, w: number, h: number, grain: string, kind: PaperTexture = 'xuan',
+): void {
+  const tileData = textureTile(kind);
+  if (!tileData) return; // none
   const T = 128;
   const tile = offscreenCanvas();
-  tile.width = T;
-  tile.height = T;
+  tile.width = T; tile.height = T;
   const tctx = tile.getContext('2d');
   if (!tctx) return;
   const img = tctx.createImageData(T, T);
   const d = img.data;
-  let seed = 20261128;                           // 固定种子：同一张卡每次导出纹理一致
-  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-  for (let y = 0; y < T; y++) {
-    // 帘纹：每 4px 一条极淡横丝
-    const laid = (y % 4 === 0) ? 4 : 0;
-    for (let x = 0; x < T; x++) {
-      const i = (y * T + x) * 4;
-      const fiber = (rnd() * 10 + laid) | 0;
-      d[i] = d[i + 1] = d[i + 2] = Number(grain); // 颗粒色随纸色明暗（暗底用白颗粒）
-      d[i + 3] = fiber;                          // alpha 0~14 / 255 ≈ 0~5.5%
-    }
+  const g = Number(grain);
+  for (let i = 0; i < T * T; i++) {
+    // shade>0 = 往 grain 方向偏移；alpha 取绝对值控制强度
+    const shade = tileData[i];
+    d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = g;
+    d[i * 4 + 3] = Math.min(255, Math.abs(shade));
   }
   tctx.putImageData(img, 0, 0);
   const pattern = ctx.createPattern(tile, 'repeat');
   if (!pattern) return;
   ctx.save();
-  ctx.globalAlpha = 0.55;                        // 再压一档：最终约 0~3%
+  ctx.globalAlpha = 0.85;
   ctx.fillStyle = pattern;
   ctx.fillRect(0, 0, w, h);
   ctx.restore();
@@ -170,6 +169,8 @@ export async function renderSelectionPng(
     width?: number; height?: number; footer?: string;
     /** 纸张颜色：#RRGGBB，缺省为宣纸白 */
     paperColor?: string;
+    /** 纸张纹理：宣纸/和纸/竹纸/无纹理，缺省宣纸 */
+    texture?: PaperTexture;
     /** 顶部日期：默认显示，格式 YYYY年M月D日 HH:mm；dateEnabled=false 或格式为空则不画 */
     dateEnabled?: boolean; dateFormat?: string; date?: Date;
     /** 归一了 N 处西文标点时回调（供 UI 决定是否提示；N=0 不调用） */
@@ -244,7 +245,7 @@ export async function renderSelectionPng(
   const palette = paletteForPaper(paper);
   ctx.fillStyle = paper;
   ctx.fillRect(0, 0, w, h);
-  paintPaperGrain(ctx, w, h, palette.grain);   // 极淡纸纤维，颗粒色随纸色明暗
+  paintPaperGrain(ctx, w, h, palette.grain, opts?.texture ?? 'xuan'); // 纸纹随纸色明暗
 
   // 顶部日期：与页脚同款「—— 文案 ——」，上下对称；默认开启
   const dateEnabled = opts?.dateEnabled ?? true;

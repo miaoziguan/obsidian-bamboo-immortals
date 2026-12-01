@@ -7,6 +7,7 @@ import { base64ToArrayBuffer } from '../utils/base64';
 import { renderSelectionPng, DEFAULT_PAPER } from '../utils/selectionExportPng';
 import { PAPER_PRESETS, hexToOklch, oklchToHex } from '../utils/paperColor';
 import { paletteForPaper } from '../utils/contrast';
+import { PAPER_TEXTURE_LABELS, type PaperTexture } from '../utils/paperTexture';
 
 /** EyeDropper 尚未进入 TS lib（Baseline 之外），本地声明渐进增强用 */
 interface EyeDropperLike { open(): Promise<{ sRGBHex: string }>; }
@@ -164,6 +165,8 @@ export class BambooReaderView extends ItemView {
   private _bodyEl: HTMLElement | null = null;
   /** 上次选中的分享卡纸色（会话内记忆，不写设置） */
   private _selPaper = DEFAULT_PAPER; // #RRGGBB
+  /** 上次选中的分享卡纸纹（会话内记忆，不写设置） */
+  private _selTexture: PaperTexture = 'xuan';
   /** 兜底观察器：MarkdownRenderer 分段插入 HTML 块时，用于后续补做 iframe 归一化 */
   private _iframeMo: MutationObserver | null = null;
   private _index: IndexEntry[] | null = null;
@@ -898,25 +901,54 @@ export class BambooReaderView extends ItemView {
 
     const run = (act: 'save' | 'copy' | 'both'): void => {
       this.closeSelectionExportMenu();
-      void this.exportSelection(text, act, this._selPaper);
+      void this.exportSelection(text, act, this._selPaper, this._selTexture);
     };
 
-    // 收起态：描述文案 + 当前色按钮（点击展开）+ 剪贴板动作；调色面板默认折叠
+    // 收起态三段式：标题区 │ 设置区（纸色/纸纹同形态胶囊）│ 动作区
     const menuBody = menu.createDiv({ cls: 'bm-sel-export-main' });
-    menuBody.createDiv({ cls: 'bm-sel-export-h', text: '导出分享卡' });
-    const colorBtn = menuBody.createEl('button', {
-      cls: 'bm-sel-export-color',
+    menuBody.createDiv({ cls: 'bm-sel-export-h', text: '分享卡' });
+    const settingsZone = menuBody.createDiv({ cls: 'bm-sel-export-zone' });
+    const colorBtn = settingsZone.createEl('button', {
+      cls: 'bm-sel-export-setting-btn',
       attr: { type: 'button', role: 'menuitem', title: '选择纸色', 'aria-label': '选择纸色' },
     });
-    colorBtn.style.background = this._selPaper;
-    const copyBtn = menuBody.createEl('button', {
-      cls: 'bm-sel-export-item', text: '剪贴板',
-      attr: { type: 'button', role: 'menuitem', title: '生成分享卡并复制到剪贴板' },
+    const colorDot = colorBtn.createSpan({ cls: 'bm-sel-export-color' });
+    colorDot.style.background = this._selPaper;
+    colorBtn.createSpan({ text: '纸色' });
+    const textureBtn = settingsZone.createEl('button', {
+      cls: 'bm-sel-export-setting-btn',
+      attr: { type: 'button', role: 'menuitem', title: '选择纸纹', 'aria-label': '选择纸纹' },
+    });
+    setIcon(textureBtn, 'layers');
+    textureBtn.createSpan({ text: '纸纹' });
+    const actionZone = menuBody.createDiv({ cls: 'bm-sel-export-zone is-action' });
+    const copyBtn = actionZone.createEl('button', {
+      cls: 'bm-sel-export-item', text: '导入剪贴板',
+      attr: { type: 'button', role: 'menuitem', title: '生成分享卡并导入剪贴板，可直接粘贴' },
     });
     copyBtn.addEventListener('click', () => run('copy'));
 
     // 展开态：内联取色面板（最近 → 预设 → OKLCH 滑条 → 吸色），默认折叠
     const panel = menu.createDiv({ cls: 'bm-sel-export-panel' });
+    // 纸纹独立小面板（与取色面板互斥）——收起态「纸纹」按钮直接展开，精准命中
+    const texturePanel = menu.createDiv({ cls: 'bm-sel-export-panel bm-sel-export-texture-panel' });
+    const textureRow = texturePanel.createDiv({ cls: 'bm-sel-export-preset-row' });
+    textureRow.createDiv({ cls: 'bm-sel-export-label', text: '纸纹' });
+    const textureBtns: HTMLButtonElement[] = [];
+    for (const kind of ['xuan', 'washi', 'bamboo'] as PaperTexture[]) {
+      const tb = textureRow.createEl('button', {
+        cls: 'bm-sel-export-texture' + (this._selTexture === kind ? ' is-active' : ''),
+        text: PAPER_TEXTURE_LABELS[kind],
+        attr: { type: 'button', 'aria-label': PAPER_TEXTURE_LABELS[kind] },
+      });
+      tb.addEventListener('click', () => {
+        this._selTexture = kind;
+        for (const other of textureBtns) other.classList.remove('is-active');
+        tb.classList.add('is-active');
+      });
+      textureBtns.push(tb);
+    }
+
     const presetRow = panel.createDiv({ cls: 'bm-sel-export-preset-row' });
     presetRow.createDiv({ cls: 'bm-sel-export-label', text: '预设' });
     const presets = presetRow.createDiv({ cls: 'bm-sel-export-grid' });
@@ -942,7 +974,7 @@ export class BambooReaderView extends ItemView {
     let syncPicker: (hex: string) => void = () => { /* 视觉取色器创建后覆盖 */ };
     const applyColor = (hex: string): void => {
       setPaper(hex);
-      colorBtn.style.background = hex;
+      colorDot.style.background = hex;
       setPreview(hex);
       syncPicker(hex);   // 同步视觉取色器游标（预设/吸色都调用）
     };
@@ -1027,7 +1059,7 @@ export class BambooReaderView extends ItemView {
       paintGradients();
       const hex = oklchToHex({ h: curH, c: curC, l: curL });
       setPreview(hex);
-      colorBtn.style.background = hex;
+      colorDot.style.background = hex;
     };
     const commitSlide = (): void => {
       this._selPaper = oklchToHex({ h: curH, c: curC, l: curL });
@@ -1077,7 +1109,13 @@ export class BambooReaderView extends ItemView {
       menu.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + 'px';
     };
     colorBtn.addEventListener('click', () => {
+      texturePanel.classList.remove('is-open');
       panel.classList.toggle('is-open');
+      window.requestAnimationFrame(reposition);
+    });
+    textureBtn.addEventListener('click', () => {
+      panel.classList.remove('is-open');
+      texturePanel.classList.toggle('is-open');
       window.requestAnimationFrame(reposition);
     });
 
@@ -1096,6 +1134,7 @@ export class BambooReaderView extends ItemView {
     const onKey = (ev: KeyboardEvent): void => {
       if (ev.key !== 'Escape') return;
       if (panel.classList.contains('is-open')) { panel.classList.remove('is-open'); return; }
+      if (texturePanel.classList.contains('is-open')) { texturePanel.classList.remove('is-open'); return; }
       this.closeSelectionExportMenu();
       document.removeEventListener('mousedown', onOutside, true);
       document.removeEventListener('keydown', onKey, true);
@@ -1105,7 +1144,7 @@ export class BambooReaderView extends ItemView {
   }
 
   /** 生成固定风格宣纸分享卡，按动作写盘/复制 */
-  private async exportSelection(text: string, action: 'save' | 'copy' | 'both', paperColor?: string): Promise<void> {
+  private async exportSelection(text: string, action: 'save' | 'copy' | 'both', paperColor?: string, texture?: PaperTexture): Promise<void> {
     try {
       // 页脚文案归博客模块自己的设置（moduleData.blog），不在插件级 PNG 设置里
       const blogCfg = this.plugin.settings?.moduleData?.[BLOG_MODULE_ID] as {
@@ -1115,6 +1154,7 @@ export class BambooReaderView extends ItemView {
       const png = await renderSelectionPng(text, this.getArticleTitle(), {
         footer: blogCfg?.shareCardFooter ?? '竹林修仙传 · 读书札记',
         paperColor: paperColor ?? DEFAULT_PAPER,
+        texture: texture ?? 'xuan',
         dateEnabled: blogCfg?.shareCardDateEnabled ?? true,
         dateFormat: blogCfg?.shareCardDateFormat ?? 'YYYY年M月D日 HH:mm',
         onPunctNormalized: (n) => { punctChanges = n; },

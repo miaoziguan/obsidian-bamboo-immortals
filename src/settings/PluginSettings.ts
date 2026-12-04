@@ -1,5 +1,6 @@
 import { App, PluginSettingTab, Setting, Notice, Modal, SettingPage, SettingDefinitionItem } from 'obsidian';
 import { normalizeDirInput, migrateDataDir, bindFolderMigration } from './folderMigration';
+import { bindFolderSuggest, withFolderHint } from './folderSuggest';
 import { EXPORT_FOLDER_DEFAULTS } from './settingsDefaults';
 import type BambooReviewPlugin from '../../main';
 import { ThemeBridge } from '../bridge/ThemeBridge';
@@ -785,39 +786,46 @@ class ResourcePage extends SettingPage {
 
     new Setting(containerEl)
       .setName('主题动效文件夹')
-      .setDesc('Vault 根目录下存放主题动效 .js 文件的文件夹（修改后需重启插件）')
-      .addText((text) =>
+      .setDesc(withFolderHint('Vault 根目录下存放主题动效 .js 文件的文件夹（修改后需重启插件）'))
+      .addText((text) => {
         text
           .setPlaceholder('竹林动效主题')
           .setValue(this.plugin.settings.themePath)
           .onChange((value) => {
-            const old = this.plugin.settings.themePath || '竹林动效主题';
-            const next = normalizeDirInput(value, '竹林动效主题');
-            this.plugin.settings.themePath = next;
+            this.plugin.settings.themePath = normalizeDirInput(value, '竹林动效主题');
             scheduleSaveSettings(this.plugin);
-            // 主题 .js 是用户资产：换目录时把旧目录里的主题一并搬过去（复制式，不删旧档）。
-            // 否则旧目录不在 _rescanThemes 的扫描候选里，已装主题会"凭空消失"。
-            if (next !== old) {
-              void migrateDataDir(this.plugin.app, old, next).catch(() => { /* 迁移失败不阻断设置保存 */ });
-            }
-          })
-      );
+          });
+        bindFolderSuggest(this.plugin.app, text);
+        // 主题 .js 是用户资产：换目录时把旧目录里的主题一并搬过去（复制式，不删旧档）。
+        // 否则旧目录不在 _rescanThemes 的扫描候选里，已装主题会"凭空消失"。
+        // 迁移必须等提交（失焦/回车）：逐键迁移会把输入中间态当成目标目录，
+        // 创建 B / Ba 之类前缀目录，且异步链式依赖会让后续目录全部漏建（mboo 被吞）。
+        bindFolderMigration(
+          text,
+          () => this.plugin.settings.themePath || '竹林动效主题',
+          (oldVal, newVal) => migrateDataDir(this.plugin.app, oldVal, newVal)
+        );
+        return text;
+      });
 
     // === 白噪音 ===
     new Setting(containerEl).setName('白噪音').setHeading();
 
     new Setting(containerEl)
       .setName('白噪音文件夹')
-      .setDesc('Vault 根目录下的相对路径，指定后仅扫描该文件夹内的音频文件。留空则扫描整个库（修改后需重启插件）')
-      .addText((text) =>
+      .setDesc(withFolderHint('Vault 根目录下的相对路径，指定后仅扫描该文件夹内的音频文件。留空则扫描整个库（修改后需重启插件）'))
+      .addText((text) => {
         text
           .setPlaceholder('白噪音 或留空扫描全库')
           .setValue(this.plugin.settings.noisePath)
           .onChange((value) => {
             this.plugin.settings.noisePath = normalizeDirInput(value, '');
             scheduleSaveSettings(this.plugin);
-          })
-      );
+          });
+        // 白噪音只做扫描过滤、不迁移，因此逐键写内存值无害；仍给出同样的提交提示。
+        bindFolderSuggest(this.plugin.app, text);
+        return text;
+      });
   }
 }
 
@@ -836,7 +844,7 @@ class DataPage extends SettingPage {
     // 数据存储目录（根）：迁移时递归整树复制（含子目录）
     new Setting(containerEl)
       .setName('数据存储目录')
-      .setDesc('竹林修仙传全部数据（日记/目标/画中卷/设置/收支等）存放的 Vault 相对路径。留空或保持默认「bamboo-review」即存于库根 bamboo-review/；修改后自动把现有数据（含子目录）复制到新目录，重启插件生效。')
+      .setDesc(withFolderHint('竹林修仙传全部数据（日记/目标/画中卷/设置/收支等）存放的 Vault 相对路径。留空或保持默认「bamboo-review」即存于库根 bamboo-review/；修改后自动把现有数据（含子目录）复制到新目录，重启插件生效。'))
       .addText((text) => {
         text
           .setPlaceholder('bamboo-review')
@@ -845,6 +853,7 @@ class DataPage extends SettingPage {
             this.plugin.settings.dataPath = normalizeDirInput(value, 'bamboo-review');
             scheduleSaveSettings(this.plugin);
           });
+        bindFolderSuggest(this.plugin.app, text);
         bindFolderMigration(
           text,
           () => this.plugin.settings.dataPath || 'bamboo-review',
@@ -866,7 +875,7 @@ class DataPage extends SettingPage {
     for (const it of storeFolders) {
       new Setting(containerEl)
         .setName(it.name)
-        .setDesc(it.desc)
+        .setDesc(withFolderHint(it.desc))
         .addText((text) => {
           text
             .setPlaceholder(it.def)
@@ -875,6 +884,7 @@ class DataPage extends SettingPage {
               this.plugin.settings[it.key] = normalizeDirInput(value, it.def);
               scheduleSaveSettings(this.plugin);
             });
+          bindFolderSuggest(this.plugin.app, text);
           bindFolderMigration(
             text,
             () => this.plugin.settings[it.key] || it.def,
@@ -911,8 +921,8 @@ class ExportPage extends SettingPage {
     for (const it of items) {
       new Setting(containerEl)
         .setName(it.name)
-        .setDesc(it.desc)
-        .addText((text) =>
+        .setDesc(withFolderHint(it.desc))
+        .addText((text) => {
           text
             .setPlaceholder(it.placeholder)
             .setValue(this.plugin.settings[it.key] || EXPORT_FOLDER_DEFAULTS[it.key])
@@ -921,15 +931,17 @@ class ExportPage extends SettingPage {
               if (norm.includes('..')) return; // 禁止路径遍历，忽略非法输入
               this.plugin.settings[it.key] = norm || EXPORT_FOLDER_DEFAULTS[it.key];
               scheduleSaveSettings(this.plugin);
-            })
-        );
+            });
+          bindFolderSuggest(this.plugin.app, text);
+          return text;
+        });
     }
 
     new Setting(containerEl).setName('便签 PNG 导出').setHeading();
     new Setting(containerEl)
       .setName('便签图片导出目录')
-      .setDesc('便签导出为 PNG 图片的落库位置（Vault 相对路径，如 画中卷/便签图片 或 便签）。与上面的 Markdown 目录相互独立；仅在「导出到指定位置」时生效。')
-      .addText((text) =>
+      .setDesc(withFolderHint('便签导出为 PNG 图片的落库位置（Vault 相对路径，如 画中卷/便签图片 或 便签）。与上面的 Markdown 目录相互独立；仅在「导出到指定位置」时生效。'))
+      .addText((text) => {
         text
           .setPlaceholder('如 便签')
           .setValue(this.plugin.settings.pngExportFolder || EXPORT_FOLDER_DEFAULTS.pngExportFolder)
@@ -938,8 +950,10 @@ class ExportPage extends SettingPage {
             if (norm.includes('..')) return; // 禁止路径遍历，忽略非法输入
             this.plugin.settings.pngExportFolder = norm || EXPORT_FOLDER_DEFAULTS.pngExportFolder;
             scheduleSaveSettings(this.plugin);
-          })
-        );
+          });
+        bindFolderSuggest(this.plugin.app, text);
+        return text;
+      });
 
     new Setting(containerEl)
       .setName('默认导出方式')

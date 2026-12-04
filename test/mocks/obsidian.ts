@@ -167,12 +167,109 @@ export class Notice {
 /** App 类型桩（值导入场景下仅占位） */
 export class App {}
 
+/**
+ * 最小设置控件桩：仅供设置页测试驱动真实 ResourcePage 的 onChange / blur / Enter 链路。
+ * inputEl 提供 addEventListener/blur/dispatch，正好满足 bindFolderMigration 的契约。
+ */
+export class TextComponent {
+  value = '';
+  inputEl: any;
+  constructor() {
+    const listeners: Record<string, Array<(e?: any) => void>> = {};
+    const dispatch = (type: string, e?: any) => (listeners[type] || []).forEach((fn) => fn(e));
+    const self = this;
+    this.inputEl = {
+      get value() { return self.value; },
+      set value(v: string) { self.value = v; },
+      addEventListener: (type: string, fn: (e?: any) => void) => {
+        (listeners[type] ||= []).push(fn);
+      },
+      blur: () => dispatch('blur'),
+      dispatch: dispatch,
+      dispatchEvent: (evt: { type: string }) => dispatch(evt.type, evt),
+    };
+  }
+  setPlaceholder(_placeholder: string) { return this; }
+  setValue(v: string) { this.value = v; return this; }
+  onChange(fn: (value: string) => void) {
+    this.inputEl.addEventListener('input', () => fn(this.value));
+    return this;
+  }
+  /** 测试辅助：模拟用户逐键输入（Obsidian 每键触发一次 input 事件） */
+  simulateInput(v: string) { this.value = v; this.inputEl.dispatchEvent({ type: 'input' }); }
+}
+
+/** 文件夹建议桩：记录实例，供测试验证目录框都已绑定并驱动选中回调 */
+export class AbstractInputSuggest<T> {
+  static created: AbstractInputSuggest<any>[] = [];
+  /** 仅用于保留泛型参数（真实类 typing 需要） */
+  readonly suggestType?: T;
+  inputEl: any;
+  constructor(_app: any, inputEl: any) {
+    this.inputEl = inputEl;
+    AbstractInputSuggest.created.push(this);
+  }
+  setValue(v: string) { this.inputEl.value = v; }
+  getValue(): string { return this.inputEl.value; }
+  close() {}
+}
+
+export class TFolder {
+  path: string;
+  constructor(path = '') { this.path = path; }
+  isRoot(): boolean { return this.path === ''; }
+}
+
+/** 最小 Setting 桩：记录实例与名字，测试据此取到「主题动效文件夹」的输入框 */
+export class Setting {
+  static created: Setting[] = [];
+  name = '';
+  desc = '';
+  text?: TextComponent;
+  constructor(_containerEl?: any) { Setting.created.push(this); }
+  setName(name: string) { this.name = name; return this; }
+  setDesc(desc: string) { this.desc = desc; return this; }
+  setHeading() { return this; }
+  addText(cb: (text: TextComponent) => void) {
+    this.text = new TextComponent();
+    cb(this.text);
+    return this;
+  }
+  addToggle(cb: (t: any) => void) {
+    cb({ setValue() { return this; }, onChange() { return this; } });
+    return this;
+  }
+  addButton(cb: (b: any) => void) {
+    cb({ setButtonText() { return this; }, onClick() { return this; } });
+    return this;
+  }
+  addDropdown(cb: (d: any) => void) {
+    cb({ addOption() { return this; }, setValue() { return this; }, onChange() { return this; } });
+    return this;
+  }
+  then(fn: (s: Setting) => void) { fn(this); return this; }
+}
+
+export class SettingPage {
+  title = '';
+  containerEl: any = {
+    addClass() {}, empty() {}, createEl() { return {}; }, createDiv() { return {}; },
+  };
+  display(): void {}
+}
+
+export class PluginSettingTab {
+  constructor(_app: any, _plugin: any) {}
+  hide(): void {}
+}
+
 /** 构造一个挂载了 MemoryAdapter 的伪 App */
 export function createMockApp() {
   const adapter = new MemoryAdapter();
   const app = {
     vault: {
       adapter,
+      getAllLoadedFiles: () => [],
       getAbstractFileByPath: () => null,
       process: async (file: unknown, fn: (data: string) => string) => {
         const p = (file as any)?.path ?? (file as string);

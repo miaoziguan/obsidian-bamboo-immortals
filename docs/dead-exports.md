@@ -25,7 +25,7 @@
 > 扫描：webapp JS(排除 tests) + src TS(排除 __tests__) + 根 main.ts（插件入口）；排除 TS type/interface/declare。
 > 判定：生产代码零消费者（标识符 + 引号内字符串键）即记为死导出。非单词名($/$$)用专用边界。
 
-**零消费者运行时导出合计：84**
+**零消费者运行时导出合计：86**
 
 | 导出名 | 状态 | 内部/测试引用 |
 |---|---|---|
@@ -44,6 +44,8 @@
 | `isValidAudioUrl` | 内部使用(冗余export) | 内部:1 测试:1 |
 | `ALL_MESSAGE_TYPES` | 内部使用(冗余export) | 内部:3 测试:1 |
 | `normalizeUserIdentity` | 仅测试引用 | 内部:0 测试:1 |
+| `FOLDER_COMMIT_HINT` | 内部使用(冗余export) | 内部:2 测试:1 |
+| `FolderInputSuggest` | 内部使用(冗余export) | 内部:1 测试:1 |
 | `DARK_PAPER_THRESHOLD` | 零引用 | 内部:0 测试:0 |
 | `prefersLightInk` | 内部使用(冗余export) | 内部:3 测试:1 |
 | `relativeLuminance` | 内部使用(冗余export) | 内部:1 测试:1 |

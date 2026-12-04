@@ -45,7 +45,7 @@
 | `ALL_MESSAGE_TYPES` | 内部使用(冗余export) | 内部:3 测试:1 |
 | `normalizeUserIdentity` | 仅测试引用 | 内部:0 测试:1 |
 | `FOLDER_COMMIT_HINT` | 内部使用(冗余export) | 内部:2 测试:1 |
-| `FolderInputSuggest` | 内部使用(冗余export) | 内部:1 测试:1 |
+| `FolderInputSuggest` | 内部使用(冗余export) | 内部:1 测试:2 |
 | `DARK_PAPER_THRESHOLD` | 零引用 | 内部:0 测试:0 |
 | `prefersLightInk` | 内部使用(冗余export) | 内部:3 测试:1 |
 | `relativeLuminance` | 内部使用(冗余export) | 内部:1 测试:1 |

@@ -107,6 +107,31 @@ describe('migrateDataDir：递归复制（数据安全）', () => {
     const { app } = makeApp();
     await expect(migrateDataDir(app, 'nope', 'whatever')).resolves.toBeUndefined();
   });
+
+  it('merge=true：目标已存在时只补缺失文件，同名文件保留目标侧', async () => {
+    const { app, adapter } = makeApp();
+    await adapter.put('src/new.js', 'from-source');
+    await adapter.put('src/same.js', 'source-version');
+    await adapter.put('dst/keep.js', 'target-version');
+    await adapter.put('dst/same.js', 'target-version');
+
+    await migrateDataDir(app, 'src', 'dst', { merge: true });
+
+    expect(await adapter.read('dst/new.js')).toBe('from-source');
+    expect(await adapter.read('dst/keep.js')).toBe('target-version');
+    expect(await adapter.read('dst/same.js')).toBe('target-version');
+  });
+
+  it('merge=true：目标目录位于源目录内时不自嵌套递归', async () => {
+    const { app, adapter } = makeApp();
+    await adapter.put('themes/a.js', 'a');
+    await adapter.put('themes/new/b.js', 'b');
+
+    await migrateDataDir(app, 'themes', 'themes/new', { merge: true });
+
+    expect(await adapter.read('themes/new/a.js')).toBe('a');
+    expect(await adapter.exists('themes/new/new/b.js')).toBe(false);
+  });
 });
 
 describe('normalizeDirInput：路径安全', () => {

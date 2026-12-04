@@ -66,6 +66,8 @@ export interface HostContext {
     // ---- 外部主题 / 调色 ----
     /** 取已装载外部主题代码（未找到返回 undefined） */
     getThemeCode(name: string): string | undefined;
+    /** 缓存未命中时按当前 themePath 从磁盘回退读取（多视图并存时其他视图的缓存可能陈旧） */
+    loadThemeCode(name: string): Promise<string | undefined>;
     /** 阅读视图（宿主自有 BambooReaderView）调色：始终跟随滑块 */
     applyReaderPalette(hue: number, lightnessOffset: number, saturation: number): void;
     /** 调色是否写回 Obsidian 原生界面（settings.syncPaletteToObsidian） */

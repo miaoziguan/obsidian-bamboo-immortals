@@ -1,6 +1,6 @@
 import { App, PluginSettingTab, Setting, Notice, Modal, SettingPage, SettingDefinitionItem } from 'obsidian';
-import { normalizeDirInput, migrateDataDir, bindFolderMigration } from './folderMigration';
-import { bindFolderSuggest, withFolderHint } from './folderSuggest';
+import { normalizeDirInput, isSafeDirInput, migrateDataDir, bindFolderMigration } from './folderMigration';
+import { bindFolderSuggest, withFolderHint, NOISE_FOLDER_HINT } from './folderSuggest';
 import { EXPORT_FOLDER_DEFAULTS } from './settingsDefaults';
 import type BambooReviewPlugin from '../../main';
 import { ThemeBridge } from '../bridge/ThemeBridge';
@@ -259,8 +259,11 @@ export class PluginSettings extends PluginSettingTab {
     this.plugin = plugin;
   }
 
-  /** 关闭设置面板前补一次落盘：避免最后一次输入还没到防抖窗口就被丢弃 */
+  /** 关闭设置面板前补一次落盘 + 目录提交：避免最后一次输入既没落盘也没迁移 */
   hide(): void {
+    // Esc 关面板时焦点可能仍在目录输入框，主动 blur 让 bindFolderMigration 的提交跑完。
+    const active = activeDocument.activeElement as HTMLElement | null;
+    if (active && typeof active.blur === 'function') active.blur();
     flushSaveSettings(this.plugin);
     super.hide();
   }
@@ -792,19 +795,26 @@ class ResourcePage extends SettingPage {
           .setPlaceholder('竹林动效主题')
           .setValue(this.plugin.settings.themePath)
           .onChange((value) => {
+            // 非法路径不能静默回退成默认目录（DOM 与设置不一致，blur 还会误迁移到默认目录）。
+            if (!isSafeDirInput(value)) {
+              new Notice('主题动效文件夹路径不合法（不能含 .. 或指向库根），已保留原值');
+              text.setValue(this.plugin.settings.themePath || '竹林动效主题');
+              return;
+            }
             this.plugin.settings.themePath = normalizeDirInput(value, '竹林动效主题');
             scheduleSaveSettings(this.plugin);
           });
-        bindFolderSuggest(this.plugin.app, text);
         // 主题 .js 是用户资产：换目录时把旧目录里的主题一并搬过去（复制式，不删旧档）。
         // 否则旧目录不在 _rescanThemes 的扫描候选里，已装主题会"凭空消失"。
-        // 迁移必须等提交（失焦/回车）：逐键迁移会把输入中间态当成目标目录，
+        // 迁移必须等提交（失焦/回车/选中建议）：逐键迁移会把输入中间态当成目标目录，
         // 创建 B / Ba 之类前缀目录，且异步链式依赖会让后续目录全部漏建（mboo 被吞）。
-        bindFolderMigration(
+        // 建议框只提示已存在的目录，故用 merge=true 只补缺失文件；同名文件保留目标侧。
+        const commitMigration = bindFolderMigration(
           text,
           () => this.plugin.settings.themePath || '竹林动效主题',
-          (oldVal, newVal) => migrateDataDir(this.plugin.app, oldVal, newVal)
+          (oldVal, newVal) => migrateDataDir(this.plugin.app, oldVal, newVal, { merge: true })
         );
+        bindFolderSuggest(this.plugin.app, text, commitMigration);
         return text;
       });
 
@@ -813,17 +823,24 @@ class ResourcePage extends SettingPage {
 
     new Setting(containerEl)
       .setName('白噪音文件夹')
-      .setDesc(withFolderHint('Vault 根目录下的相对路径，指定后仅扫描该文件夹内的音频文件。留空则扫描整个库（修改后需重启插件）'))
+      .setDesc(`Vault 根目录下的相对路径，指定后仅扫描该文件夹（含子文件夹）内的音频文件。留空则扫描整个库。${NOISE_FOLDER_HINT}`)
       .addText((text) => {
         text
           .setPlaceholder('白噪音 或留空扫描全库')
           .setValue(this.plugin.settings.noisePath)
           .onChange((value) => {
+            // 非法路径不能静默回退成「扫描全库」（会意外把整个库都扫一遍），明确提示并保留原值。
+            if (!isSafeDirInput(value)) {
+              new Notice('白噪音文件夹路径不合法（不能含 .. 或指向库根），已保留原值');
+              text.setValue(this.plugin.settings.noisePath);
+              return;
+            }
             this.plugin.settings.noisePath = normalizeDirInput(value, '');
             scheduleSaveSettings(this.plugin);
           });
-        // 白噪音只做扫描过滤、不迁移，因此逐键写内存值无害；仍给出同样的提交提示。
+        // 白噪音只做扫描过滤、不迁移：逐键写设置即可，提示语与迁移类目录不同。
         bindFolderSuggest(this.plugin.app, text);
+        text.inputEl.title = NOISE_FOLDER_HINT;
         return text;
       });
   }
@@ -853,12 +870,12 @@ class DataPage extends SettingPage {
             this.plugin.settings.dataPath = normalizeDirInput(value, 'bamboo-review');
             scheduleSaveSettings(this.plugin);
           });
-        bindFolderSuggest(this.plugin.app, text);
-        bindFolderMigration(
+        const commitMigration = bindFolderMigration(
           text,
           () => this.plugin.settings.dataPath || 'bamboo-review',
           (oldVal, newVal) => migrateDataDir(this.plugin.app, oldVal, newVal)
         );
+        bindFolderSuggest(this.plugin.app, text, commitMigration);
         return text;
       });
 
@@ -884,8 +901,7 @@ class DataPage extends SettingPage {
               this.plugin.settings[it.key] = normalizeDirInput(value, it.def);
               scheduleSaveSettings(this.plugin);
             });
-          bindFolderSuggest(this.plugin.app, text);
-          bindFolderMigration(
+          const commitMigration = bindFolderMigration(
             text,
             () => this.plugin.settings[it.key] || it.def,
             (oldVal, newVal) => {
@@ -893,6 +909,7 @@ class DataPage extends SettingPage {
               return migrateDataDir(this.plugin.app, `${base}/${oldVal}`, `${base}/${newVal}`);
             }
           );
+          bindFolderSuggest(this.plugin.app, text, commitMigration);
           return text;
         });
     }

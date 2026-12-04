@@ -146,4 +146,18 @@ describe('AppAPI 音频读取', () => {
     expect((captured!.payload as any).files).toEqual([]); // 已开始 list，但被 disposed 中止
     expect(listSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('指定 noisePath 时递归扫描子目录，且与 webapp 白名单一致（排除 .wma）', async () => {
+    (api as any).noisePath = 'sounds';
+    await adapter.mkdir('sounds');
+    await adapter.mkdir('sounds/sub');
+    await adapter.write('sounds/top.mp3', 'x');
+    await adapter.write('sounds/sub/deep.wav', 'y');
+    await adapter.write('sounds/old.wma', 'z');
+
+    captured = null;
+    await (api as any).handleMessage('app:listVaultAudioFiles', 'scan3', {});
+    const paths = ((captured!.payload as any).files as Array<{ path: string }>).map((f) => f.path);
+    expect(paths).toEqual(['sounds/sub/deep.wav', 'sounds/top.mp3']);
+  });
 });

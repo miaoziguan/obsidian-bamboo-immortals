@@ -1,6 +1,7 @@
 /** 支持的音频文件扩展名（完整列表） */
 export const ALLOWED_AUDIO_EXTENSIONS = [
-  '.mp3', '.wav', '.ogg', '.flac', '.aac', '.m4a', '.wma', '.webm', '.opus',
+  // 与 webapp 的 whiteNoiseManager._checkAudioFormat 保持一致（浏览器大多也播不了 wma）。
+  '.mp3', '.wav', '.ogg', '.flac', '.aac', '.m4a', '.webm', '.opus',
 ];
 
 /**
@@ -18,7 +19,6 @@ export const MIME_TYPES: Record<string, string> = {
   '.flac': 'audio/flac',
   '.aac':  'audio/aac',
   '.m4a':  'audio/mp4',
-  '.wma':  'audio/x-ms-wma',
   '.webm': 'audio/webm',
   '.opus': 'audio/opus',
 };

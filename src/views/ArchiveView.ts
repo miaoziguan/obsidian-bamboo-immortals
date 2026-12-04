@@ -165,30 +165,40 @@ export class ArchiveView extends ItemView {
     const themes: Array<{ name: string; code: string }> = [];
     const adapter = this.app.vault.adapter;
 
-    try {
-      const themeDirName = this.settings.themePath || '竹林动效主题';
-      let themeDirFiles: string[];
-      try {
-        themeDirFiles = (await adapter.list(themeDirName)).files;
-      } catch {
-        return themes;
-      }
+    // 与 DailyReviewView / AppAPI._rescanThemes 保持同一套候选目录：
+    // 只扫 themePath 会在错值/迁移未完成时让归档页主题全空，而日报页却能回退加载。
+    const candidates: string[] = [];
+    if (this.settings.themePath) candidates.push(this.settings.themePath);
+    candidates.push('竹林动效主题', '竹林复盘主题');
 
-      for (const entry of themeDirFiles) {
-        if (!entry.endsWith('.js')) continue;
-        // 见 DailyReviewView.scanCustomThemes 的同源修复说明：
-        // adapter.list 返回完整路径，需归一化为「完整路径读取 + basename 作 name」。
-        const fileName = entry.includes('/') ? (entry.split('/').pop() || entry) : entry;
-        const filePath = entry.includes('/') ? entry : `${themeDirName}/${entry}`;
+    try {
+      for (const themeDirName of candidates) {
+        let themeDirFiles: string[];
         try {
-          const code: string = await adapter.read(filePath);
-          if (!code.includes('__bamboo_theme_')) {
-            continue;
-          }
-          themes.push({ name: fileName.replace(/\.js$/, ''), code });
+          themeDirFiles = (await adapter.list(themeDirName)).files;
         } catch {
-          // 读取失败跳过该主题
+          continue; // 该候选目录不存在，尝试下一个
         }
+
+        let found = false;
+        for (const entry of themeDirFiles) {
+          if (!entry.endsWith('.js')) continue;
+          // 见 DailyReviewView.scanCustomThemes 的同源修复说明：
+          // adapter.list 返回完整路径，需归一化为「完整路径读取 + basename 作 name」。
+          const fileName = entry.includes('/') ? (entry.split('/').pop() || entry) : entry;
+          const filePath = entry.includes('/') ? entry : `${themeDirName}/${entry}`;
+          try {
+            const code: string = await adapter.read(filePath);
+            if (!code.includes('__bamboo_theme_')) {
+              continue;
+            }
+            themes.push({ name: fileName.replace(/\.js$/, ''), code });
+            found = true;
+          } catch {
+            // 读取失败跳过该主题
+          }
+        }
+        if (found) break; // 首个成功候选即采用，避免覆盖
       }
     } catch {
       // 扫描自定义主题出错时返回已收集的主题

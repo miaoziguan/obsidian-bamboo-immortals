@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AbstractInputSuggest, Setting, TFolder, TextComponent, createMockApp } from '../../../test/mocks/obsidian';
-import { FolderInputSuggest, bindFolderSuggest, withFolderHint, FOLDER_COMMIT_HINT } from '../folderSuggest';
+import { FolderInputSuggest, bindFolderSuggest, withFolderHint, FOLDER_COMMIT_HINT, NOISE_FOLDER_HINT } from '../folderSuggest';
 import { PluginSettings } from '../PluginSettings';
 
 /**
@@ -57,6 +57,26 @@ describe('FolderInputSuggest：只提示已有文件夹，选中即一次写入'
     expect(changes).toEqual(['00. Assets/Bamboo']);
   });
 
+  it('选中建议后显式触发迁移提交（不依赖 blur）', () => {
+    const app = appWithFolders(['00. Assets/Bamboo']);
+    const text = new TextComponent();
+    const onSelected = vi.fn();
+    bindFolderSuggest(app as any, text as any, onSelected);
+    const suggest = AbstractInputSuggest.created[AbstractInputSuggest.created.length - 1] as unknown as FolderInputSuggest;
+    suggest.selectSuggestion(new TFolder('00. Assets/Bamboo') as any, {} as any);
+    expect(onSelected).toHaveBeenCalledTimes(1);
+  });
+
+  it('建议弹层的 mousedown 被阻止，避免提前 blur 提交输入中间态', () => {
+    const app = appWithFolders(['00. Assets/Bamboo']);
+    const text = new TextComponent();
+    bindFolderSuggest(app as any, text as any);
+    const suggest = AbstractInputSuggest.created[AbstractInputSuggest.created.length - 1] as unknown as FolderInputSuggest;
+    const preventDefault = vi.fn();
+    ((suggest as any).suggestEl as any).dispatch('mousedown', { preventDefault });
+    expect(preventDefault).toHaveBeenCalled();
+  });
+
   it('绑定同时把提交提示写进输入框 title', () => {
     const text = new TextComponent();
     bindFolderSuggest(appWithFolders([]) as any, text as any);
@@ -98,7 +118,9 @@ describe('设置面板：所有目录输入框都带选择器与提示', () => {
       expect(AbstractInputSuggest.created).toContainEqual(
         expect.objectContaining({ inputEl: s.text.inputEl })
       );
-      expect(s.desc).toContain(FOLDER_COMMIT_HINT);
+      const hint = s.name === '白噪音文件夹' ? NOISE_FOLDER_HINT : FOLDER_COMMIT_HINT;
+      expect(s.desc).toContain(hint);
+      expect((s.text.inputEl as any).title).toBe(hint);
     }
   });
 });

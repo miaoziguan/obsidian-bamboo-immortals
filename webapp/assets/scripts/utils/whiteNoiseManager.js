@@ -779,9 +779,14 @@ export const WhiteNoiseManager = {
 
     // 扫描库内音频文件并弹出选择器
     async _pickVaultFile() {
-        const files = await this._requestVaultFileList();
-        if (!files || files.length === 0) {
-            Toast.showToast('库内未找到音频文件，请先将 MP3/WAV 等文件放入库中', 'info');
+        // 宿主读取上限 50MB：提前过滤，避免用户选中后添加才失败。
+        const MAX_FILE_BYTES = 50 * 1024 * 1024;
+        const scanned = await this._requestVaultFileList();
+        const files = (scanned || []).filter(f => !f.size || f.size <= MAX_FILE_BYTES);
+        if (!files.length) {
+            Toast.showToast(scanned && scanned.length
+                ? '库内音频均超过 50MB，请换用更小的文件'
+                : '库内未找到音频文件，请先将 MP3/WAV 等文件放入库中', 'info');
             return '';
         }
         return new Promise((resolve) => {
@@ -806,7 +811,7 @@ export const WhiteNoiseManager = {
             overlay.innerHTML = `
                 <div class="wnfp-vf-panel">
                     <div class="wnfp-vf-header">
-                        <span>选择库内音频文件 (${files.length})</span>
+                        <span>选择库内音频文件 (${files.length})${scanned.length > files.length ? ' · 已隐藏超过 50MB 的文件' : ''}</span>
                         <button class="wnfp-vf-close">&times;</button>
                     </div>
                     <div class="wnfp-vf-body">

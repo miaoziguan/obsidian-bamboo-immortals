@@ -371,6 +371,30 @@ export class AppAPI {
       switchObsidianTheme: (targetIsDark) => self._switchObsidianTheme(targetIsDark),
       syncThemeFollow: () => self.themeBridge.pushTheme(self.settings.followObsidianTheme),
       getThemeCode: (name) => self.customThemeCodeMap.get(name),
+      // 多视图并存时，其他视图的 AppAPI 缓存不会随「主题安装」广播更新（广播只到 webapp 清单）。
+      // 缓存未命中就按当前 themePath（含历史候选目录）从磁盘回读，避免 THEME_NOT_FOUND。
+      loadThemeCode: async (name) => {
+        const safe = assertSafeAssetId(name, '主题名');
+        const dirs = [...new Set([
+          self.settings.themePath || '竹林动效主题',
+          '竹林动效主题',
+          '竹林复盘主题',
+        ])];
+        for (const dir of dirs) {
+          try {
+            const code = await self.vaultAdapter.read(normalizePath(`${dir}/${safe}.js`));
+            if (!code.includes('__bamboo_theme_')) continue;
+            self.customThemeCodeMap.set(name, code);
+            if (!self.customThemeManifests.some((m) => m.name === name)) {
+              self.customThemeManifests.push({ name });
+            }
+            return code;
+          } catch {
+            /* 该候选目录没有此主题，继续下一个 */
+          }
+        }
+        return undefined;
+      },
       applyReaderPalette: (hue, lightnessOffset, saturation) => {
         ThemeBridge.applyReaderPalette(hue, lightnessOffset, saturation);
       },
@@ -1456,32 +1480,11 @@ export class AppAPI {
     // 视图已 detach 后提前终止（#L14）
     if (this.disposed) return results;
 
-    if (this.noisePath) {
-      try {
-        const list = await adapter.list(this.noisePath);
-        if (this.disposed) return results;
-        for (const file of list.files) {
-          if (file.startsWith('.')) continue;
-          const ext = file.substring(file.lastIndexOf('.')).toLowerCase();
-          if (ALLOWED_AUDIO_EXTENSIONS.includes(ext)) {
-            try {
-              // adapter.list 返回的是相对 vault 根的绝对路径（已包含 noisePath），无需再次拼接
-              const stat = await adapter.stat(file);
-              const name = file.substring(file.lastIndexOf('/') + 1);
-              results.push({ path: file, name, size: stat?.size ?? 0, ext });
-            } catch { /* skip */ }
-          }
-        }
-      } catch { /* skip */ }
-      results.sort((a, b) => a.path.localeCompare(b.path));
-      return results;
-    }
-
-    // 全库扫描（detach 后 this.disposed 置 true，提前终止避免无谓耗时）
-    if (this.disposed) return results;
+    // 指定目录与全库共用同一套递归扫描，差别只在起始目录：
+    // 原实现指定目录时只扫 list.files，子文件夹里的音频永远不可见。
+    const skipSet = new Set([...SKIP_DIRS, ...(this.configDir ? [this.configDir] : [])]);
     const scanDir = async (relativeDir: string, depth: number): Promise<void> => {
-      if (depth > maxDepth) return;
-      if (this.disposed) return;
+      if (depth > maxDepth || this.disposed) return;
       let list;
       try {
         list = await adapter.list(relativeDir);
@@ -1490,29 +1493,32 @@ export class AppAPI {
       }
 
       for (const folder of list.folders) {
-        if (folder.startsWith('.')) continue;
-        const skipSet = new Set([...SKIP_DIRS, ...(this.configDir ? [this.configDir] : [])]);
-        if (skipSet.has(folder)) continue;
-        // adapter.list 返回的 folders 已是相对 vault 根的绝对路径，直接递归
-        await scanDir(folder, depth + 1);
+        // 真实 adapter.list 给完整 vault 相对路径；部分测试桩只给目录名，两种都兼容。
+        const folderPath = folder.includes('/') || !relativeDir
+          ? folder
+          : `${relativeDir}/${folder}`;
+        const name = folderPath.split('/').pop() || folderPath;
+        if (name.startsWith('.') || skipSet.has(folderPath)) continue;
+        await scanDir(folderPath, depth + 1);
         if (this.disposed) return;
       }
 
       for (const file of list.files) {
-        if (file.startsWith('.')) continue;
-        const ext = file.substring(file.lastIndexOf('.')).toLowerCase();
+        if (this.disposed) return;
+        const name = file.split('/').pop() || file;
+        if (name.startsWith('.')) continue;
+        const ext = name.substring(name.lastIndexOf('.')).toLowerCase();
         if (ALLOWED_AUDIO_EXTENSIONS.includes(ext)) {
           try {
             // adapter.list 返回的 files 已是相对 vault 根的绝对路径，直接使用
             const stat = await adapter.stat(file);
-            const name = file.substring(file.lastIndexOf('/') + 1);
             results.push({ path: file, name, size: stat?.size ?? 0, ext });
           } catch { /* skip */ }
         }
       }
     };
 
-    await scanDir('', 0);
+    await scanDir(this.noisePath || '', 0);
     results.sort((a, b) => a.path.localeCompare(b.path));
     return results;
   }

@@ -9,6 +9,7 @@ import { PROTOCOL_VERSION } from '../protocol';
  */
 describe('AppAPI 消息路由与来源校验', () => {
   let api: AppAPI;
+  let adapter: ReturnType<typeof createMockApp>['adapter'];
   type Resp = { id: string; payload?: unknown; error?: string };
   let captured: Resp | null;
   let iframeContentWindow: { postMessage: (msg: Resp) => void };
@@ -28,6 +29,7 @@ describe('AppAPI 消息路由与来源校验', () => {
     });
     vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
     const mock = createMockApp();
+    adapter = mock.adapter;
     captured = null;
     iframeContentWindow = {
       postMessage: (msg: Resp) => {
@@ -119,6 +121,13 @@ describe('AppAPI 消息路由与来源校验', () => {
     api.setCustomThemes([{ name: 't', code: 'x' }]);
     await send(iframeContentWindow, { type: 'theme:load', id: 'xMiss', payload: { name: 'nope' } });
     expect(captured!.error).toBe('THEME_NOT_FOUND');
+  });
+
+  it('theme:load 缓存未命中时按当前 themePath 从磁盘回读', async () => {
+    await adapter.write('竹林动效主题/newtheme.js', '__bamboo_theme__fresh');
+    await send(iframeContentWindow, { type: 'theme:load', id: 'xDisk', payload: { name: 'newtheme' } });
+    expect(captured!.error).toBeUndefined();
+    expect((captured!.payload as any).code).toBe('__bamboo_theme__fresh');
   });
 
   // ---- 阶段3 · 契约化：版本协商 ----

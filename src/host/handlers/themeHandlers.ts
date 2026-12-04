@@ -10,6 +10,7 @@ export type ThemeHost = Pick<HostContext,
     | 'respond'
     | 'respondError'
     | 'getThemeCode'
+    | 'loadThemeCode'
     | 'applyReaderPalette'
     | 'shouldSyncPaletteToObsidian'
     | 'applyPaletteToObsidian'
@@ -21,7 +22,7 @@ export type ThemeHost = Pick<HostContext,
 /** 按名取已装载外部主题代码（清单先行、代码懒加载，避免全量跨进程下发） */
 const handleThemeLoad: RouteHandler<ThemeHost> = async (ctx, id, payload) => {
     const name = (payload as { name?: string } | undefined)?.name;
-    const code = name ? ctx.getThemeCode(name) : undefined;
+    const code = name ? (ctx.getThemeCode(name) ?? await ctx.loadThemeCode(name)) : undefined;
     if (code !== undefined) {
         ctx.respond(id, { ok: true, code });
     } else {

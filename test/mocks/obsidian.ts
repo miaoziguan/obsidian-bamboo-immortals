@@ -205,12 +205,22 @@ export class AbstractInputSuggest<T> {
   /** 仅用于保留泛型参数（真实类 typing 需要） */
   readonly suggestType?: T;
   inputEl: any;
+  /** 对应真实 PopoverSuggest.suggestEl，供建议弹层 mousedown 守卫绑事件 */
+  suggestEl: any;
   constructor(_app: any, inputEl: any) {
     this.inputEl = inputEl;
+    const listeners: Record<string, Array<(e?: any) => void>> = {};
+    this.suggestEl = {
+      addEventListener: (type: string, fn: (e?: any) => void) => {
+        (listeners[type] ||= []).push(fn);
+      },
+      dispatch: (type: string, e?: any) => (listeners[type] || []).forEach((fn) => fn(e)),
+    };
     AbstractInputSuggest.created.push(this);
   }
   setValue(v: string) { this.inputEl.value = v; }
   getValue(): string { return this.inputEl.value; }
+  open() {}
   close() {}
 }
 

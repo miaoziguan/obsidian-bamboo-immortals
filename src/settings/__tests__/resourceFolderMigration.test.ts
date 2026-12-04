@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createMockApp, Setting } from '../../../test/mocks/obsidian';
+import { AbstractInputSuggest, TFolder, createMockApp, Setting } from '../../../test/mocks/obsidian';
+import { FolderInputSuggest } from '../folderSuggest';
 import { PluginSettings } from '../PluginSettings';
 
 /**
@@ -28,6 +29,7 @@ const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0
 describe('主题动效文件夹：逐键输入不建目录，提交才迁移', () => {
   beforeEach(() => {
     (Setting as any).created.length = 0;
+    (AbstractInputSuggest as any).created.length = 0;
     // scheduleSaveSettings 走 window.setTimeout；node 测试环境不需要真落盘
     vi.stubGlobal('window', { setTimeout: () => 1, clearTimeout: () => {} });
   });
@@ -87,5 +89,62 @@ describe('主题动效文件夹：逐键输入不建目录，提交才迁移', (
     text.inputEl.blur();
     await tick();
     expect(mkdirSpy).not.toHaveBeenCalled();
+  });
+
+  it('选中文件夹建议时直接提交最终路径，不产生输入中间态目录', async () => {
+    const { app, adapter } = createMockApp();
+    await adapter.mkdir('竹林动效主题');
+    await adapter.write('竹林动效主题/old.js', '__bamboo_theme__');
+    const plugin = { app, settings: { themePath: '竹林动效主题', noisePath: '' }, saveSettings: vi.fn() };
+    const text = renderThemeInput(app, plugin);
+    const suggest = AbstractInputSuggest.created.find((s: any) => s.inputEl === text.inputEl) as unknown as FolderInputSuggest;
+
+    // 建议弹层的 mousedown 必须阻止默认行为，否则 Obsidian 会先 blur 输入框并误提交中间态。
+    const preventDefault = vi.fn();
+    ((suggest as any).suggestEl as any).dispatch('mousedown', { preventDefault });
+    expect(preventDefault).toHaveBeenCalled();
+
+    text.simulateInput('00. Assets/Bamb');
+    suggest.selectSuggestion(new TFolder('00. Assets/Bamboo') as any, {} as any);
+    await tick();
+
+    expect(plugin.settings.themePath).toBe('00. Assets/Bamboo');
+    expect(await adapter.exists('00. Assets/Bamb')).toBe(false);
+    expect(await adapter.exists('00. Assets/Bamboo/old.js')).toBe(true);
+  });
+
+  it('建议弹层打开时按 Enter：先选中完整路径再提交，不迁移中间态', async () => {
+    const { app, adapter } = createMockApp();
+    await adapter.mkdir('竹林动效主题');
+    await adapter.write('竹林动效主题/old.js', '__bamboo_theme__');
+    const plugin = { app, settings: { themePath: '竹林动效主题', noisePath: '' }, saveSettings: vi.fn() };
+    const text = renderThemeInput(app, plugin);
+    const suggest = AbstractInputSuggest.created.find((s: any) => s.inputEl === text.inputEl) as unknown as FolderInputSuggest;
+
+    text.simulateInput('00. Assets/Bamb');
+    text.inputEl.dispatch('keydown', { key: 'Enter', preventDefault() {} });
+    suggest.selectSuggestion(new TFolder('00. Assets/Bamboo') as any, {} as any); // Obsidian 的同次 keydown 处理
+    await tick();
+
+    expect(plugin.settings.themePath).toBe('00. Assets/Bamboo');
+    expect(await adapter.exists('00. Assets/Bamb')).toBe(false);
+    expect(await adapter.exists('00. Assets/Bamboo/old.js')).toBe(true);
+  });
+
+  it('建议框只会选已存在的目录：合并复制时同名文件保留目标侧', async () => {
+    const { app, adapter } = createMockApp();
+    await adapter.mkdir('竹林动效主题');
+    await adapter.write('竹林动效主题/old.js', '__bamboo_theme__');
+    await adapter.mkdir('00. Assets/Bamboo');
+    await adapter.write('00. Assets/Bamboo/keep.js', 'target-version');
+    const plugin = { app, settings: { themePath: '竹林动效主题', noisePath: '' }, saveSettings: vi.fn() };
+    const text = renderThemeInput(app, plugin);
+
+    text.simulateInput('00. Assets/Bamboo');
+    text.inputEl.blur();
+    await tick();
+
+    expect(await adapter.read('00. Assets/Bamboo/keep.js')).toBe('target-version');
+    expect(await adapter.read('00. Assets/Bamboo/old.js')).toBe('__bamboo_theme__');
   });
 });

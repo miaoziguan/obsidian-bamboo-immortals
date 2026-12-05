@@ -276,3 +276,47 @@ describe('ThemeBridge.reapplyOnThemeChange', () => {
     expect(setProperty).not.toHaveBeenCalled();
   });
 });
+
+describe('pushTheme：只推明暗 + 应用内调色', () => {
+  it('未传 palette 时只带 isDark，不含色相/色温（强调色跟随已移除）', () => {
+    const postMessage = vi.fn();
+    vi.stubGlobal('activeDocument', {
+      body: { classList: { contains: (c: string) => c === 'theme-dark' }, style: {} },
+      querySelectorAll: () => [],
+    });
+    const bridge = new ThemeBridge();
+    bridge.attachIframe({ contentWindow: { postMessage } } as any);
+    try {
+      bridge.pushTheme();
+      const msg = postMessage.mock.calls[0][0];
+      expect(msg.type).toBe('theme:changed');
+      expect(msg.payload.isDark).toBe(true);
+      expect(msg.payload.hue).toBeUndefined();
+      expect(msg.payload.bg).toBeUndefined();
+      expect(msg.payload.textNormal).toBeUndefined();
+    } finally {
+      bridge.detachIframe();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('传入 palette 时原样下发色相/明度/饱和度（应用内调色不受影响）', () => {
+    const postMessage = vi.fn();
+    vi.stubGlobal('activeDocument', {
+      body: { classList: { contains: () => false }, style: {} },
+      querySelectorAll: () => [],
+    });
+    const bridge = new ThemeBridge();
+    bridge.attachIframe({ contentWindow: { postMessage } } as any);
+    try {
+      bridge.pushTheme(undefined, { hue: 200, lightnessOffset: 5, saturation: 90 });
+      const msg = postMessage.mock.calls[0][0];
+      expect(msg.payload.hue).toBe(200);
+      expect(msg.payload.lightnessOffset).toBe(5);
+      expect(msg.payload.saturation).toBe(90);
+    } finally {
+      bridge.detachIframe();
+      vi.unstubAllGlobals();
+    }
+  });
+});

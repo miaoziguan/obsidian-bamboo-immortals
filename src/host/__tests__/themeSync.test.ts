@@ -7,7 +7,7 @@ import { AppAPI } from '../AppAPI';
  *
  * 该 handler 在用户于设置中重新开启「同步主题」时被 webapp 调用
  * （settingsModal.toggleSyncTheme），宿主应：
- *   1. 用当前 settings.followObsidianTheme 触发 themeBridge.pushTheme；
+ *   1. 触发 themeBridge.pushTheme（仅明暗跟随）；
  *   2. 回传 { ok: true }。
  * 同时验证非 iframe 来源的消息被来源校验拦截。
  */
@@ -50,17 +50,10 @@ describe('AppAPI app:theme:sync 处理', () => {
     expect(captured!.error).toBeUndefined();
   });
 
-  it('调用 themeBridge.pushTheme 且使用 settings.followObsidianTheme=true', async () => {
-    (api as any).settings = { followObsidianTheme: true };
+  it('app:theme:sync 触发 pushTheme（只推明暗，不再带配色跟随参数）', async () => {
     await send({ type: 'app:theme:sync', id: 'ts2', payload: {} });
     expect(pushThemeSpy).toHaveBeenCalledTimes(1);
-    expect(pushThemeSpy).toHaveBeenCalledWith(true);
-  });
-
-  it('followObsidianTheme=false 时同样把 false 传入 pushTheme', async () => {
-    (api as any).settings = { followObsidianTheme: false };
-    await send({ type: 'app:theme:sync', id: 'ts3', payload: {} });
-    expect(pushThemeSpy).toHaveBeenCalledWith(false);
+    expect(pushThemeSpy).toHaveBeenCalledWith();
   });
 
   it('来源非 iframe 的 app:theme:sync 被静默忽略（不响应、不推主题）', async () => {

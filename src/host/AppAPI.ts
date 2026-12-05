@@ -369,7 +369,7 @@ export class AppAPI {
       scanVaultAudioFiles: () => self.scanVaultAudioFiles(),
       isObsidianDark: () => activeDocument.body.classList.contains('theme-dark'),
       switchObsidianTheme: (targetIsDark) => self._switchObsidianTheme(targetIsDark),
-      syncThemeFollow: () => self.themeBridge.pushTheme(self.settings.followObsidianTheme),
+      syncThemeFollow: () => self.themeBridge.pushTheme(),
       getThemeCode: (name) => self.customThemeCodeMap.get(name),
       // 多视图并存时，其他视图的 AppAPI 缓存不会随「主题安装」广播更新（广播只到 webapp 清单）。
       // 缓存未命中就按当前 themePath（含历史候选目录）从磁盘回读，避免 THEME_NOT_FOUND。
@@ -696,7 +696,7 @@ export class AppAPI {
     // iframe 一旦绑定即主动推一次当前主题，确保画中卷/归档等独立视图首屏即跟随。
     // 带上 currentPalette（主视图已同步的手动调色），使独立视图首屏即跟随色相/明度，
     // 而非停在默认竹青绿（此前仅推 isDark，用户在显示设置调的色相/明度首屏不生效）。
-    this.themeBridge.pushTheme(this.settings.followObsidianTheme, undefined, this.themeBridge.currentPalette ?? undefined);
+    this.themeBridge.pushTheme(undefined, this.themeBridge.currentPalette ?? undefined);
   }
 
   /** 解绑并停止监听。
@@ -769,10 +769,9 @@ export class AppAPI {
     } catch { /* iframe 已不可达则跳过 */ }
   }
 
-  /** Obsidian 主题变化时触发（由 DailyReviewView 的 css-change 事件调用） */
-  onThemeChanged(followObsidianTheme: boolean): void {
-    this.settings.followObsidianTheme = followObsidianTheme;
-    this.themeBridge.pushTheme(followObsidianTheme);
+  /** Obsidian 明暗变化时触发（由各视图的 css-change 事件调用） */
+  onThemeChanged(): void {
+    this.themeBridge.pushTheme();
     // 若开「将调色同步到 Obsidian」，随 Obsidian 明暗重算行内调色变量，
     // 避免旧模式算出的颜色残留覆盖新主题（applyPalette 写的是行内样式，优先级高于主题 CSS）。
     if (this.settings.syncPaletteToObsidian) {
@@ -780,7 +779,6 @@ export class AppAPI {
         activeDocument.body.classList.contains('theme-dark')
       );
     }
-    void this.saveSettings(); // 与 saveSectionConfig/saveCustomNoises 一致，持久化主题跟随开关
   }
 
   /** 向本视图的 webapp 推送一条单向消息（无 id、不期待响应）。用于「已揭示」等宿主主动通知。 */
@@ -1240,7 +1238,7 @@ export class AppAPI {
             '升级后首次使用请重开面板或重载视图以重新握手。',
         );
       }
-      this.themeBridge.pushTheme(this.settings.followObsidianTheme);
+      this.themeBridge.pushTheme();
       this.respond(id, {
         ok: true,
         // 门控：webapp 启动即知激活状态，未激活时显示全屏激活遮罩

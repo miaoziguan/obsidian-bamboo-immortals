@@ -39,7 +39,7 @@ describe('protocol.js 协议单一事实源', () => {
       'app:aiImproveGoal',
       'storage:readDay', 'storage:writeDay', 'storage:clearAll',
       'storage:getCustomTemplates', 'storage:putCustomTemplate', 'storage:deleteCustomTemplate',
-      'theme:changed', 'theme:followDisabled', 'theme:syncPaletteEnabled',
+      'theme:changed', 'theme:syncPaletteEnabled',
       'nav:prevDay', 'nav:nextDay', 'nav:today',
       'action:openStats', 'action:openSettings',
       // 关闭视图前的落盘通知（防丢数据）：未登记会被 parseAppMessage 静默丢弃

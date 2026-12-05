@@ -61,7 +61,7 @@ const handleToggleObsidianTheme: RouteHandler<AudioThemeHost> = async (ctx, id, 
     ctx.respond(id, { ok: true, isDark: r.isDark });
 };
 
-/** 重新开启主题跟随（webapp → Obsidian） */
+/** 重新推送当前明暗主题（webapp 开启「自动跟随 Obsidian 明暗」时调用） */
 const handleThemeSync: RouteHandler<AudioThemeHost> = async (ctx, id) => {
     ctx.syncThemeFollow();
     ctx.respond(id, { ok: true });

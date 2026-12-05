@@ -770,21 +770,16 @@ export const DisplayManager = {
         }
     },
 
-    /* 用户手动设定的色相（用于关闭主题联动后恢复），默认竹青绿 */
-    _userHue: 120,
-
     /**
      * 应用色相
      * @param {number} hue 色相值 0–360
-     * @param {boolean} [fromTheme=false] 是否来自 Obsidian 主题联动。
-     *        为 true 时跳过回写 Obsidian（防止死循环），且不覆盖用户手动色记录
+     * @param {boolean} [fromTheme=false] 是否来自宿主推送（画中卷等精简视图）。
+     *        为 true 时跳过回写 Obsidian（防止 iframe→Obsidian→iframe 死循环）
      */
     _applyHue(hue, fromTheme = false) {
         const root = getCssVarRoot();
         if (!root) return;
 
-        // 记录用户手动色相，供关闭联动后恢复
-        if (!fromTheme) this._userHue = hue;
         // 记录当前生效色相，供广播（_maybeSyncPalette）与明度联动读取，避免每次 input 都 getComputedStyle
         this._currentHue = hue;
 
@@ -814,24 +809,6 @@ export const DisplayManager = {
     },
 
     /**
-     * 恢复用户手动设定的色相（关闭「跟随 Obsidian 主题配色」时调用）
-     * 优先用内存记录，缺失时回退持久化设置，再回退默认竹青绿
-     */
-    async _restoreUserHue() {
-        let hue = this._userHue;
-        if (hue === null || hue === undefined || isNaN(hue)) {
-            try {
-                const saved = await storageManager.getSetting('displayHue');
-                hue = (saved !== null && saved !== undefined) ? Number(saved) : this.DEFAULT_HUE;
-            } catch (e) {
-                hue = this.DEFAULT_HUE;
-            }
-        }
-        if (isNaN(hue) || hue < this.HUE_MIN || hue > this.HUE_MAX) hue = this.DEFAULT_HUE;
-        this._applyHue(hue, false);
-    },
-
-    /**
      * 暗色模式切换时重新计算所有前景色变量
      * 由 store.setDarkMode 在 class 变更后调用
      */
@@ -845,89 +822,9 @@ export const DisplayManager = {
         const currentHue = (hueRaw !== '' && !isNaN(hueRaw)) ? Number(hueRaw) : this.DEFAULT_HUE;
         this._applyHue(currentHue, true);
 
-        // 修复：_applyObsidianBg 内联的 --card-bg/--card-glass 优先级高于 :host(.dark) CSS，
-        // 模式切换时必须移除内联覆盖，让 CSS 变量层级的明暗切换生效。
-        // 无论是否开启「跟随 Obsidian 主题配色」，暗色模式下都移除内联 --card-bg/--card-glass，
-        // 否则遗留的白底内联变量会盖过 CSS 暗色值（导致手动切暗色后卡片仍白底）。
-        // 移除后若 Obsidian 侧重新推送主题 bg，bridge.js 会再次调用 _applyObsidianBg 覆盖。
+        // 模式切换时移除遗留的内联卡片底色覆盖，让 CSS 变量层级的明暗切换生效。
         root.style.removeProperty('--card-bg');
         root.style.removeProperty('--card-glass');
-    },
-
-    /**
-     * 用 Obsidian 侧边栏背景色温（"r, g, b"）覆盖插件卡片底色
-     * 保留原有的两层透明度：--card-bg 较透（0.60），--card-glass 更实（0.84）
-     * @param {string} rgb "r, g, b" 三元组
-     * @param {boolean} [fromTheme=false] 来自主题联动时为 true（不回写 Obsidian）
-     */
-    _applyObsidianBg(rgb, fromTheme = false) {
-        const root = getCssVarRoot();
-        if (!root) return;
-        if (!rgb) return;
-
-        root.style.setProperty('--obsidian-sidebar-rgb', rgb);
-
-        // 暗色模式下，跟随 Obsidian 的主题色也应压暗为暗色卡片底，
-        // 否则内联浅色 --card-bg 会盖过 :host(.dark) 的暗色变量（冷启动首帧白卡）。
-        const isDark = root.classList.contains('dark') ||
-            document.documentElement.classList.contains('dark') ||
-            document.body.classList.contains('dark');
-        if (isDark) {
-            // 在 Obsidian 侧栏色基础上压暗（亮度 ~12%），保持与 Obsidian 同源但适配暗色
-            root.style.setProperty('--card-bg', `rgba(${rgb}, 0.18)`);
-            root.style.setProperty('--card-glass', `rgba(${rgb}, 0.32)`);
-        } else {
-            root.style.setProperty('--card-bg', `rgba(${rgb}, 0.60)`);
-            root.style.setProperty('--card-glass', `rgba(${rgb}, 0.84)`);
-        }
-    },
-
-    /**
-     * 恢复卡片底色（关闭「跟随 Obsidian 主题配色」时调用）
-     * 移除内联覆盖，回退到 variables.css 的明暗模式默认卡片底色
-     */
-    _restoreUserBg() {
-        const root = getCssVarRoot();
-        if (!root) return;
-        root.style.removeProperty('--obsidian-sidebar-rgb');
-        root.style.removeProperty('--card-bg');
-        root.style.removeProperty('--card-glass');
-    },
-
-    /**
-     * 用 Obsidian 文字色温覆盖插件文字色变量
-     * - 主文字 --text-normal → --ink-dark / --ink-medium（主/次强调）
-     * - 弱化文字 --text-muted → --ink-light / --ink-pale（辅助/弱化）
-     * 暗色模式下插件原文字带 --accent-hue 绿调，覆盖后即贴近 Obsidian 中性文字色温
-     * @param {string} [normalRgb] "r, g, b" 主文字三元组
-     * @param {string} [mutedRgb] "r, g, b" 弱化文字三元组
-     * @param {boolean} [fromTheme=false] 来自主题联动时为 true（不回写 Obsidian）
-     */
-    _applyObsidianText(normalRgb, mutedRgb, fromTheme = false) {
-        const root = getCssVarRoot();
-        if (!root) return;
-
-        if (normalRgb) {
-            root.style.setProperty('--ink-dark', `rgb(${normalRgb})`);
-            root.style.setProperty('--ink-medium', `rgb(${normalRgb})`);
-        }
-        if (mutedRgb) {
-            root.style.setProperty('--ink-light', `rgb(${mutedRgb})`);
-            root.style.setProperty('--ink-pale', `rgb(${mutedRgb})`);
-        }
-    },
-
-    /**
-     * 恢复文字色（关闭「跟随 Obsidian 主题配色」时调用）
-     * 移除内联覆盖，回退到 variables.css 的明暗模式默认文字色
-     */
-    _restoreUserText() {
-        const root = getCssVarRoot();
-        if (!root) return;
-        root.style.removeProperty('--ink-dark');
-        root.style.removeProperty('--ink-medium');
-        root.style.removeProperty('--ink-light');
-        root.style.removeProperty('--ink-pale');
     },
 
     _syncHueUI(hue) {

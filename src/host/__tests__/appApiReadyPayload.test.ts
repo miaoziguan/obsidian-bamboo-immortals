@@ -34,7 +34,7 @@ function makeApi() {
     const mock = createMockApp();
     const settings = {
         dataPath: 'bamboo-review',
-        followObsidianTheme: false,
+        syncPaletteToObsidian: false,
         noiseItems: [{ name: 'rain', path: 'a.mp3' }],
     } as Record<string, unknown>;
 

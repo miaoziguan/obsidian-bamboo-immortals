@@ -15,7 +15,7 @@ declare const activeDocument: Document;
  * 向所有已打开的复盘 iframe（主复盘/画中卷/归档共用 .bamboo-review-frame class）广播消息。
  *
  * 修复：原先用 querySelector 只取 DOM 中第一个 frame，多视图同时打开时其余视图
- * 收不到设置变更（theme:changed / theme:followDisabled / theme:syncPaletteEnabled），
+ * 收不到设置变更（theme:syncPaletteEnabled），
  * 需重开视图才生效；theme:syncPaletteEnabled 还会导致其余视图内部的
  * syncPaletteToObsidian 标志停留在旧值。改用 querySelectorAll 全量广播。
  * 各视图的 webapp 接收端（bridge.js）对主视图/精简视图分支均有 typeof 防御，广播安全。
@@ -87,8 +87,6 @@ export interface BambooReviewSettings {
   moduleData?: Record<string, Record<string, unknown>>;
   /** 是否将 webapp 调色同步到 Obsidian 原生界面 */
   syncPaletteToObsidian: boolean;
-  /** 是否让插件配色跟随 Obsidian 主题（读取 --interactive-accent 反推色相） */
-  followObsidianTheme: boolean;
   /** 是否启用 AI 自然语言规划（笔记 → 目标卡片） */
   aiEnabled: boolean;
   /** AI 服务 API Key（Bearer 鉴权） */
@@ -173,7 +171,6 @@ export const DEFAULT_SETTINGS: BambooReviewSettings = {
   modulePath: '',
   moduleData: {},
   syncPaletteToObsidian: false,
-  followObsidianTheme: true,
   aiEnabled: false,
   aiApiKey: '',
   aiBaseUrl: 'https://api.deepseek.com/v1',
@@ -621,56 +618,6 @@ class AppearancePage extends SettingPage {
 
     // === 调色联动 ===
     new Setting(containerEl).setName('调色联动').setHeading();
-
-    new Setting(containerEl)
-      .setName('跟随 Obsidian 主题配色')
-      .setDesc('打开后，插件整体配色会跟随当前 Obsidian 主题的强调色（--interactive-accent）。切换 Bamboo China 的竹影 / 墨夜 / 胭脂 / 青绿等意境时，插件配色随之联动')
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.followObsidianTheme)
-          .onChange(async (value) => {
-            this.plugin.settings.followObsidianTheme = value;
-            scheduleSaveSettings(this.plugin);
-            if (value) {
-              // 立即推送当前主题强调色反推的色相 + 侧边栏背景色温 + 文字色温
-              const accent = getComputedStyle(activeDocument.body)
-                .getPropertyValue('--interactive-accent')
-                .trim();
-              const hue = ThemeBridge.rgbToHue(accent);
-              const sidebar = getComputedStyle(activeDocument.body)
-                .getPropertyValue('--background-secondary')
-                .trim();
-              const bg = ThemeBridge.rgbToRgbString(sidebar);
-              const textNormal = getComputedStyle(activeDocument.body)
-                .getPropertyValue('--text-normal')
-                .trim();
-              const textNormalRgb = ThemeBridge.rgbToRgbString(textNormal);
-              const textMuted = getComputedStyle(activeDocument.body)
-                .getPropertyValue('--text-muted')
-                .trim();
-              const textMutedRgb = ThemeBridge.rgbToRgbString(textMuted);
-              const payload: { isDark: boolean; hue?: number; bg?: string; textNormal?: string; textMuted?: string } = {
-                isDark: activeDocument.body.classList.contains('theme-dark'),
-              };
-              if (hue !== null) payload.hue = hue;
-              if (bg !== null) payload.bg = bg;
-              if (textNormalRgb !== null) payload.textNormal = textNormalRgb;
-              if (textMutedRgb !== null) payload.textMuted = textMutedRgb;
-              broadcastToReviewFrames({
-                type: 'theme:changed',
-                id: 'settings_' + Date.now(),
-                payload,
-              });
-            } else {
-              // 关闭联动 → 通知所有 iframe 恢复用户手动调色
-              broadcastToReviewFrames({
-                type: 'theme:followDisabled',
-                id: 'settings_' + Date.now(),
-                payload: {},
-              });
-            }
-          })
-      );
 
     new Setting(containerEl)
       .setName('将调色同步到 Obsidian')

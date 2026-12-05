@@ -60,7 +60,7 @@ export interface HostContext {
     isObsidianDark(): boolean;
     /** 切换 Obsidian 基础明暗主题；不支持时返回 { ok:false, error } */
     switchObsidianTheme(targetIsDark: boolean): { ok: boolean; isDark?: boolean; error?: string };
-    /** 重新开启主题跟随（webapp → Obsidian） */
+    /** 重新推送当前明暗主题到各视图（webapp 开启「自动跟随 Obsidian 明暗」时调用） */
     syncThemeFollow(): void;
 
     // ---- 外部主题 / 调色 ----

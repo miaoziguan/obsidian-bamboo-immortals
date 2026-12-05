@@ -1,6 +1,6 @@
 
 /**
- * ThemeBridge - 监听 Obsidian 主题变化，推送到 iframe
+ * ThemeBridge - 监听 Obsidian 明暗变化，推送到 iframe
  *              + 反向：接收 webapp 调色值，注入 Obsidian 原生界面
  */
 export class ThemeBridge {
@@ -17,7 +17,7 @@ export class ThemeBridge {
     private _paletteLeading = false;
     /** 主题解析缓存签名：相同签名复用已解析 payload，跳过重复 getComputedStyle 解析（UI Audit 4.5.3）*/
     private _themeCacheKey: string | null = null;
-    private _themeCachePayload: { isDark: boolean; hue?: number; bg?: string; textNormal?: string; textMuted?: string } | null = null;
+    private _themeCachePayload: { isDark: boolean; hue?: number; lightnessOffset?: number; saturation?: number } | null = null;
 
     /** 存储注入的 CSS 变量键名，用于 restoreDefaults 清理 */
     private static readonly INJECTED_VARS = [
@@ -311,18 +311,19 @@ export class ThemeBridge {
   }
 
   /**
-   * 向 iframe 推送当前主题状态
-   * @param followObsidianTheme 为 true 时，附带从 Obsidian 主题
-   *        --interactive-accent 反推的意境色相 hue，驱动插件整盘配色联动
+   * 向 iframe 推送当前主题状态（仅明暗 + 应用内调色）。
+   *
+   * 「跟随 Obsidian 强调色/色温」已移除：跨 iframe（主视图 / 画中卷 / 归档 / 模块）
+   * 与模块沙箱的适配成本高、收益低，且曾多次引发配色回退类缺陷。
+   * 当前语义：isDark 跟随 Obsidian 明暗；hue/明度/饱和度只来自应用内调色（palette）。
+   *
    * @param forceIsDark 若传入 boolean，强制使用指定的明暗（用于应用内切换主题时，
    *        广播给所有视图，不依赖 Obsidian 当前主题状态）
    * @param palette 应用内调色（悬浮菜单色相/明度滑块的当前值）。传入时会随
    *        theme:changed 一并发给 iframe，使画中卷等「无 DisplayManager」的
-   *        独立 iframe 视图也能跟随主视图配色。优先级高于 followObsidianTheme
-   *        反推出的色相——用户手动调色应盖过主题推算值。
+   *        独立 iframe 视图也能跟随主视图配色。
    */
   pushTheme(
-    followObsidianTheme = false,
     forceIsDark?: boolean,
     palette?: { hue: number; lightnessOffset: number; saturation?: number }
   ): void {
@@ -337,60 +338,23 @@ export class ThemeBridge {
       .forEach((f) => targets.add(f));
     if (targets.size === 0) return;
 
-    type ThemePayload = { isDark: boolean; hue?: number; lightnessOffset?: number; saturation?: number; bg?: string; textNormal?: string; textMuted?: string };
+    type ThemePayload = { isDark: boolean; hue?: number; lightnessOffset?: number; saturation?: number };
 
     // 一次性读取 getComputedStyle，复用同一对象读取全部变量（原实现重复调用 4 次）
-    const cs = getComputedStyle(activeDocument.body);
     const isDark = typeof forceIsDark === 'boolean' ? forceIsDark : this.isDarkMode();
-    const accent = cs.getPropertyValue('--interactive-accent').trim();
-    const sidebar = cs.getPropertyValue('--background-secondary').trim();
-    const textNormalRaw = cs.getPropertyValue('--text-normal').trim();
-    const textMutedRaw = cs.getPropertyValue('--text-muted').trim();
 
-    // 签名缓存：主题未变时跳过 rgbToHue / contrastRatio / ensureContrastRgb 等重解析（UI Audit 4.5.3）
-    // 调色值必须纳入签名：否则用户只改色相/明度时会命中旧缓存，新值根本不会下发。
-    // 饱和度必须纳入签名：否则用户只改饱和度时会命中旧缓存，新值根本不会下发。
+    // 签名缓存：调色值必须纳入签名，否则用户只改色相/明度/饱和度时会命中旧缓存，新值不下发。
     const paletteKey = palette ? `${palette.hue}|${palette.lightnessOffset}|${palette.saturation ?? ''}` : '';
-    const signature = `${isDark}|${followObsidianTheme}|${accent}|${sidebar}|${textNormalRaw}|${textMutedRaw}|${paletteKey}`;
+    const signature = `${isDark}|${paletteKey}`;
 
     let payload: ThemePayload;
     if (signature === this._themeCacheKey && this._themeCachePayload) {
       payload = this._themeCachePayload;
     } else {
       payload = { isDark };
-      if (followObsidianTheme) {
-        // 仅当应用内调色未显式提供色相时，才从 Obsidian 主题反推色相；
-        // 否则下方会用 palette.hue 覆盖，此处 rgbToHue 纯属浪费计算（UI Audit 4.5.3）。
-        if (!(palette && Number.isFinite(palette.hue))) {
-          const hue = ThemeBridge.rgbToHue(accent);
-          if (hue !== null) payload.hue = hue;
-        }
-
-        // 侧边栏背景色：驱动插件卡片底色贴近 Obsidian 色温
-        const bg = ThemeBridge.rgbToRgbString(sidebar);
-        if (bg !== null) payload.bg = bg;
-
-        // 文字色：驱动插件文字色温贴近 Obsidian
-        const textNormalRgb = ThemeBridge.rgbToRgbString(textNormalRaw);
-        if (textNormalRgb !== null) payload.textNormal = textNormalRgb;
-
-        const textMutedRgb = ThemeBridge.parseColorToRgb(textMutedRaw);
-        if (textMutedRgb !== null) {
-          // 与 Obsidian 背景色做对比度保护；优先用侧边栏背景，其次主背景
-          const bgRgb =
-            ThemeBridge.parseColorToRgb(sidebar) ??
-            ThemeBridge.parseColorToRgb(cs.getPropertyValue('--background-primary').trim());
-          if (bgRgb && ThemeBridge.contrastRatio(textMutedRgb, bgRgb) < 4.5) {
-            payload.textMuted = ThemeBridge.ensureContrastRgb(textMutedRgb, bgRgb, 4.5).join(', ');
-          } else {
-            payload.textMuted = textMutedRgb.join(', ');
-          }
-        }
-      }
-      // 应用内调色（色相/明度滑块）必须下发：画中卷等独立 iframe 视图内没有
-      // DisplayManager，只能靠这两个 CSS 变量驱动整盘配色（variables.css 中
-      // --bg-gradient-* 等全部由它们派生）。放在 followObsidianTheme 分支之后，
-      // 确保手动调色优先于主题反推色相。
+      // 应用内调色（色相/明度/饱和度滑块）必须下发：画中卷等独立 iframe 视图内没有
+      // DisplayManager，只能靠这些 CSS 变量驱动整盘配色（variables.css 中
+      // --bg-gradient-* 等全部由它们派生）。
       if (palette && Number.isFinite(palette.hue)) payload.hue = palette.hue;
       if (palette && Number.isFinite(palette.lightnessOffset)) payload.lightnessOffset = palette.lightnessOffset;
       if (palette && Number.isFinite(palette.saturation)) payload.saturation = palette.saturation;
@@ -429,9 +393,9 @@ export class ThemeBridge {
     });
   }
 
-  /** 供外部调用：Obsidian 主题变化时触发 */
-  onThemeChanged(followObsidianTheme = false): void {
-    this.pushTheme(followObsidianTheme);
+  /** 供外部调用：Obsidian 明暗变化时触发（只同步 isDark，不推配色） */
+  onThemeChanged(): void {
+    this.pushTheme();
   }
 
   /**
@@ -441,7 +405,7 @@ export class ThemeBridge {
    */
   static broadcastTheme(isDark: boolean, palette?: { hue: number; lightnessOffset: number; saturation?: number }): void {
     ThemeBridge.registry.forEach((bridge) => {
-      bridge.pushTheme(false, isDark, palette);
+      bridge.pushTheme(isDark, palette);
     });
   }
 

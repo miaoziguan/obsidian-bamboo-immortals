@@ -1315,20 +1315,6 @@ window.addEventListener('message', (event) => {
   const data = event.data;
   if (!data) return;
 
-  // 关闭主题联动 → 恢复用户手动调色、卡片底色与文字色
-  if (data.type === 'theme:followDisabled') {
-    if (typeof window.DisplayManager !== 'undefined' && window.DisplayManager._restoreUserHue) {
-      window.DisplayManager._restoreUserHue();
-    }
-    if (typeof window.DisplayManager !== 'undefined' && window.DisplayManager._restoreUserBg) {
-      window.DisplayManager._restoreUserBg();
-    }
-    if (typeof window.DisplayManager !== 'undefined' && window.DisplayManager._restoreUserText) {
-      window.DisplayManager._restoreUserText();
-    }
-    return;
-  }
-
   // 主题装/卸后宿主补发的最新外部主题清单（原本只在 app:ready 握手时下发一次）
   if (data.type === 'theme:manifests') {
     const list = data.payload && data.payload.customThemes;
@@ -1381,7 +1367,7 @@ window.addEventListener('message', (event) => {
     }
   }
 
-  // 意境/调色联动：主题推来色相与明度时，驱动插件整盘配色。
+  // 应用内调色联动：宿主推来色相/明度/饱和度时，驱动插件整盘配色。
   // fromTheme=true → 不回写 Obsidian，杜绝 iframe→Obsidian→iframe 死循环。
   // 画中卷等无 DisplayManager 的精简 iframe：直接写变量并重算派生 RGB 通道，
   // 使寻呼机（使用 --*-rgb 静态通道）同时跟随色相与明度——此前画中卷的 -rgb 通道
@@ -1412,22 +1398,6 @@ window.addEventListener('message', (event) => {
       // 重算 20 个 -rgb 通道（直接传入明度偏移数值，避免 getComputedStyle 读取代理对象抛错），
       // 让寻呼机跟随主题色相与明度
       if (_pagerHue !== null) applyDerivedRgb(_pagerHue, _pagerLightness, _pagerSaturation);
-    }
-  }
-
-  // 侧边栏色温联动：主题推来背景 rgb 时，驱动插件卡片底色贴近 Obsidian
-  // fromTheme=true → 不回写 Obsidian，避免循环
-  if (data.payload && typeof data.payload.bg === 'string') {
-    if (typeof window.DisplayManager !== 'undefined' && window.DisplayManager._applyObsidianBg) {
-      window.DisplayManager._applyObsidianBg(data.payload.bg, true);
-    }
-  }
-
-  // 文字色温联动：主题推来 --text-normal / --text-muted 时，驱动插件文字贴近 Obsidian
-  // fromTheme=true → 不回写 Obsidian，避免循环
-  if (data.payload && (typeof data.payload.textNormal === 'string' || typeof data.payload.textMuted === 'string')) {
-    if (typeof window.DisplayManager !== 'undefined' && window.DisplayManager._applyObsidianText) {
-      window.DisplayManager._applyObsidianText(data.payload.textNormal, data.payload.textMuted, true);
     }
   }
 });

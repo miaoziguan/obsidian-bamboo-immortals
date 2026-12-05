@@ -90,7 +90,7 @@ export function getCssVarRoot() {
                 },
             },
         };
-        // 转发 classList：调用方（如 _applyObsidianBg 的明暗判定）需要读真实 host 的 class
+        // 转发 classList：调用方需要读真实 host 的 class（如明暗判定）
         Object.defineProperty(delegate, 'classList', {
             configurable: true,
             get: () => host.classList,

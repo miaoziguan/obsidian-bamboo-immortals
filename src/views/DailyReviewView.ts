@@ -323,7 +323,7 @@ export class DailyReviewView extends ItemView {
       this.iframe.src = blobUrl;
 
       this.cssChangeRef = this.app.workspace.on('css-change', () => {
-        this.appAPI?.onThemeChanged(this.settings.followObsidianTheme);
+        this.appAPI?.onThemeChanged();
       });
     } catch (e) {
       loadingEl.remove();

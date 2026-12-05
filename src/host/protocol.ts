@@ -133,7 +133,6 @@ export const ALL_MESSAGE_TYPES = [
   'scroll:location',
   'scroll:feature',
   'scroll:zen',
-  'theme:followDisabled',
   'theme:syncPaletteEnabled',
   'nav:prevDay',
   'nav:nextDay',

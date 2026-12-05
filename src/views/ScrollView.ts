@@ -281,7 +281,7 @@ export class ScrollView extends ItemView {
       }
 
       this.cssChangeRef = this.app.workspace.on('css-change', () => {
-        this.appAPI?.onThemeChanged(this.settings.followObsidianTheme);
+        this.appAPI?.onThemeChanged();
       });
     } catch (e) {
       loadingEl.remove();

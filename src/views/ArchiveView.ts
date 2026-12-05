@@ -127,7 +127,7 @@ export class ArchiveView extends ItemView {
       this.appAPI?.bindIframe(this.iframe);
 
       this.cssChangeRef = this.app.workspace.on('css-change', () => {
-        this.appAPI?.onThemeChanged(this.settings.followObsidianTheme);
+        this.appAPI?.onThemeChanged();
       });
     } catch (e) {
       loadingEl.remove();

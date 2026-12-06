@@ -25,6 +25,22 @@ import { marketRoutes } from './handlers/marketHandlers';
 import { moduleRoutes } from './handlers/moduleHandlers';
 
 /**
+ * 下发给 webapp iframe 的设置快照中必须剔除的字段。
+ *
+ * data.json 里以明文保存激活码原文、AI Key、SMTP 账号/授权码，而 app:ready 与
+ * app:getSettings 原本都把整份 settings 直接交给 iframe（postMessage 结构化克隆）。
+ * webapp 侧对这些字段零引用（激活态走 licenseActive + getSavedLicenseKey 专用通道），
+ * 故在出口统一剔除。用「剔除」而非「白名单」：设置字段会持续增加，
+ * 白名单漏项会让新设置静默失效。
+ */
+const WEBAPP_SECRET_SETTING_KEYS = [
+  'licenseKey',
+  'aiApiKey',
+  'smtpUser',
+  'smtpPass',
+] as const;
+
+/**
  * 消息路由表：app:* 类型 → 各领域 handler（实现见 ./handlers/）。
  *
  * 背景：handleMessage 曾是一条约 950 行、31 个 if 分支的巨型方法，是本项目最热、
@@ -258,6 +274,19 @@ export class AppAPI {
     this.bambooCoinAvailableBalanceProvider = fn;
   }
 
+  /**
+   * webapp 设置快照（脱敏）：app:ready 与 app:getSettings 共用同一出口。
+   * 浅拷贝后剔除凭证字段——既避免明文凭证跨 iframe 边界，也避免 webapp 的短期缓存
+   * 回写（bridge.js: `_settingsCache[key] = v`）污染宿主内存里的 settings 对象。
+   */
+  private getWebappSettingsSnapshot(): Record<string, unknown> {
+    const safe: Record<string, unknown> = {
+      ...(this.settings as unknown as Record<string, unknown>),
+    };
+    for (const key of WEBAPP_SECRET_SETTING_KEYS) delete safe[key];
+    return safe;
+  }
+
   /** 外部主题清单（仅名字 + 可选 meta），经 app:ready 下发，不含代码；代码按需经 theme:load 取回 */
   private customThemeManifests: Array<{ name: string; meta?: Record<string, unknown> }> = [];
   /** 外部主题代码缓存（name → code），由 scanCustomThemes 预读，按需经 theme:load 回传，避免每次全量跨进程下发 */
@@ -346,7 +375,7 @@ export class AppAPI {
       getSavedLicenseKey: () => self.licenseStore.getSavedKey(),
       activateLicense: async (code) => { await self.licenseStore.activate(code); },
       notifyLicenseActivated: () => { if (self.onLicenseActivated) self.onLicenseActivated(); },
-      getSettingsSnapshot: () => self.settings,
+      getSettingsSnapshot: () => self.getWebappSettingsSnapshot(),
       setSectionConfig: async (config) => {
         self.settings.sectionConfig = config;
         await self.saveSettings();
@@ -1244,10 +1273,11 @@ export class AppAPI {
         // 门控：webapp 启动即知激活状态，未激活时显示全屏激活遮罩
         licenseActive: this.licenseStore.isActive(),
         sectionConfig: this.settings.sectionConfig || null,
-        // 【性能】全量设置随握手一次性下发：webapp 启动期有大量 getSetting（全仓 52 处调用点），
-        // 每条都是一次 IPC + 宿主「读整份 settings.json → 解析」。客户端拿这份快照做短期缓存，
+        // 【性能】设置快照随握手一次性下发（凭证字段已剔除，见 getWebappSettingsSnapshot）：
+        // webapp 启动期有大量 getSetting（全仓 52 处调用点），每条都是一次 IPC +
+        // 宿主「读整份 settings.json → 解析」。客户端拿这份快照做短期缓存，
         // 可把「视图重建」（切换布局 / 重开面板）的启动读盘次数降到 0。
-        settings: this.settings || {},
+        settings: this.getWebappSettingsSnapshot(),
         // 仅下发主题清单（名字 + meta），代码不在此全量下发；
         // webapp 在用户点选/恢复外部主题时经 theme:load 按需取回，避免 5 个主题代码一次性跨进程灌入。
         customThemes: this.customThemeManifests,

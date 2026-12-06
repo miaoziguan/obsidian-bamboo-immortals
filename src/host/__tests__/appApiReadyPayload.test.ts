@@ -5,7 +5,7 @@ import { AppAPI } from '../AppAPI';
 /**
  * app:ready 握手载荷完整性回归锁。
  *
- * 为什么需要它：app:ready 是**所有视图启动的唯一入口**（激活门控 / 板块配置 / 全量设置快照 /
+ * 为什么需要它：app:ready 是**所有视图启动的唯一入口**（激活门控 / 板块配置 / 脱敏设置快照 /
  * 主题清单 / 平台感知 / 布局恢复源都靠它下发）。它是纯聚合代码——没有分支、没有算法，
  * 因此任何「重构/调整字段」都不会被现有用例发现：漏一个字段的后果是 webapp 静默降级
  * （如少 pendingLayoutMode → 重建后不恢复看板；少 customNoises → 自定义音源丢失）。
@@ -36,6 +36,11 @@ function makeApi() {
         dataPath: 'bamboo-review',
         syncPaletteToObsidian: false,
         noiseItems: [{ name: 'rain', path: 'a.mp3' }],
+        // 凭证明文：两条下发路径都必须剔除，不得进入 iframe
+        licenseKey: 'BRI-SECRET',
+        aiApiKey: 'sk-secret',
+        smtpUser: 'me@example.com',
+        smtpPass: 'smtp-secret',
     } as Record<string, unknown>;
 
     const api = new AppAPI(
@@ -90,7 +95,13 @@ describe('app:ready 握手载荷完整性', () => {
         expect(payload.ok).toBe(true);
         expect(typeof payload.licenseActive).toBe('boolean');
         expect(payload.sectionConfig).toBeNull();          // settings 无 sectionConfig → null
-        expect(payload.settings).toBe(settings);           // 直接下发同一份快照对象（非拷贝）
+        const snapshot = payload.settings as Record<string, unknown>;
+        expect(snapshot.dataPath).toBe('bamboo-review');
+        expect(snapshot.noiseItems).toEqual([{ name: 'rain', path: 'a.mp3' }]);
+        expect(snapshot).not.toBe(settings);               // 拷贝：webapp 缓存回写不污染宿主对象
+        for (const secret of ['licenseKey', 'aiApiKey', 'smtpUser', 'smtpPass']) {
+          expect(secret in snapshot, `${secret} 不得下发到 webapp`).toBe(false);
+        }
         expect(Array.isArray(payload.customThemes)).toBe(true);
         expect(payload.activeTheme).toBeNull();            // 无已激活外部主题
         expect(Array.isArray(payload.customNoises)).toBe(true);
@@ -101,6 +112,21 @@ describe('app:ready 握手载荷完整性', () => {
         expect(payload.isMainLeaf).toBe(true);
         expect(payload.cameFromSidebar).toBe(false);
         expect(payload.pendingLayoutMode).toBeNull();
+    });
+
+    it('app:getSettings 补读路径同样脱敏（与 app:ready 共用出口）', async () => {
+        const { api, sent, cw } = makeApi();
+        await (api as unknown as { onMessage: (e: unknown) => Promise<void> }).onMessage({
+            data: { type: 'app:getSettings', id: 'get-1', payload: {} },
+            source: cw,
+        });
+        const res = sent.find((m) => m.id === 'get-1' && m.type === 'storage:response');
+        expect(res, 'app:getSettings 必须回执一条 storage:response').toBeDefined();
+        const snapshot = (res!.payload as { settings: Record<string, unknown> }).settings;
+        expect(snapshot.dataPath).toBe('bamboo-review');
+        for (const secret of ['licenseKey', 'aiApiKey', 'smtpUser', 'smtpPass']) {
+          expect(secret in snapshot, `${secret} 不得经 app:getSettings 下发`).toBe(false);
+        }
     });
 
     it('透传注入的回调（视图位置 / 是否来自侧栏 / 待恢复布局模式）', async () => {

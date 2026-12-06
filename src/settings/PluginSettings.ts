@@ -208,7 +208,7 @@ export const DEFAULT_SETTINGS: BambooReviewSettings = {
  * PluginSettings - Obsidian 原生设置面板（1.13.0+ 声明式 + 命令式子页）
  *
  * 采用 Obsidian 1.13 推荐架构：
- * - 顶层 getSettingDefinitions() 返回 6 个 SettingDefinitionPage，
+ * - 顶层 getSettingDefinitions() 返回各功能页面的 SettingDefinitionPage（数量随功能增减，不在此写死），
  *   每个 page 的 name/desc 进入设置搜索索引，消除官方 lint 提示；
  * - 每个 page 通过 `page: () => new XxxPage()` 工厂返回一个命令式 SettingPage
  *   子类，在子类的 display() 里沿用原 renderXxxTab 的命令式逻辑（含页内
@@ -265,7 +265,7 @@ export class PluginSettings extends PluginSettingTab {
     super.hide();
   }
 
-  /** 声明式定义：5 个可搜索的页面，内部仍命令式渲染 */
+  /** 声明式定义：各功能页面均为可搜索的页面，行内仍命令式渲染 */
   getSettingDefinitions(): SettingDefinitionItem[] {
     return [
       { type: 'page', name: '概览', desc: '关于竹林修仙传与作者信息', page: () => new OverviewPage(this.plugin) },

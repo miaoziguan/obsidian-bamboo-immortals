@@ -1,4 +1,4 @@
-import { Plugin, WorkspaceLeaf, Notice, TFile, MarkdownView, Platform } from 'obsidian';
+import { Plugin, WorkspaceLeaf, Notice, TFile, MarkdownView, Platform, type Menu } from 'obsidian';
 import { DailyReviewView, VIEW_TYPE_DAILY_REVIEW } from './src/views/DailyReviewView';
 import { AppHost } from './src/host/AppHost';
 import { WebappController } from './src/host/WebappController';
@@ -95,6 +95,8 @@ export default class BambooReviewPlugin extends Plugin {
   /** 打开模块视图的并发守卫：openModuleAt 是 async，重入时两次调用都会判成「没开过」
    *  而各自新建 leaf。按 moduleId 记住在飞的请求，同模块重入直接复用同一个 promise。 */
   private openingModules = new Map<string, Promise<void>>();
+  /** 已注入「导入为新卡片组」入口的 more-options 菜单（1.16 菜单结构切换期的幂等防护） */
+  private readonly _importItemMenus = new WeakSet<Menu>();
 
   async onload(): Promise<void> {
     // 加载设置
@@ -213,8 +215,13 @@ export default class BambooReviewPlugin extends Plugin {
     // 菜单标题刻意避开「画布/打开」：前者会和 Obsidian 原生 Canvas（绘图文件）混淆，
     // 后者会让人以为开的是这篇笔记的另一种视图或建立了联动。标题直接写清「导入为新卡片组」，
     // 桌面端再用 hover 补全快照语义（窄菜单/移动端靠标题自足）。
-    this.registerEvent(this.app.workspace.on('file-menu', (menu, file) => {
+    this.registerEvent(this.app.workspace.on('file-menu', (menu, file, source) => {
       if (!(file instanceof TFile) || file.extension !== 'md') return;
+      // Obsidian 1.16 起，more-options 源传给监听器的是「文件」子菜单而非顶层 More options
+      // 菜单（官方 breaking change）：条目仍会出现，只是层级更深。这里显式读出 source，
+      // 并对该源做幂等——同一菜单对象若被重复触发只加一条入口，避免新旧菜单结构切换期
+      // 出现两条「导入为新卡片组」。插件不依赖父菜单，也不注册 onHide，故 1.16 前后一致。
+      if (source === 'more-options' && this._importItemMenus.has(menu)) return;
       menu.addItem((item) => {
         // 标题用 Obsidian 的 DOM helper 组装（官方 prefer-create-el）：setTitle 接受
         // DocumentFragment，标题本身自足、hover 再补全快照语义，窄菜单/移动端没有 hover 也能读懂。
@@ -228,6 +235,7 @@ export default class BambooReviewPlugin extends Plugin {
           .setIcon('scroll-text')
           .onClick(() => { void this.importNoteToScroll(file); });
       });
+      if (source === 'more-options') this._importItemMenus.add(menu);
     }));
 
     // 画中卷双意境：两条一等命令，各自停靠到推荐位置，独立成 leaf 可并存（见 openScrollAt 的 feature 去重）。

@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.36.19] — 2026-12-06
+
+> 设置快照不再把凭证递给内嵌 webapp；提前适配 Obsidian 1.16 的文件右键菜单变动。
+
+### Fixed
+- `app:ready` 与 `app:getSettings` 下发给 webapp 的设置快照剔除激活码、AI Key、SMTP 账号与授权码。webapp 对这些字段零引用（激活态走 `licenseActive` + `getSavedLicenseKey` 专用通道），凭证不再随快照跨 iframe 下发。
+- 快照改为浅拷贝：webapp 启动期缓存会回写读到的设置键，此前写入的是宿主 `settings` 同一对象，等于污染宿主内存；现在只写副本。
+- 文件右键「画中卷：导入为新卡片组」对 `more-options` 源加幂等防护。Obsidian 1.16 起该源给到的是「文件」子菜单而非顶层菜单，避免菜单结构切换期出现两条入口。
+
+### Changed
+- 设置面板注释不再写死页面数量（此前「6 个」「5 个」与实际 8 个不符）。
+- `obsidian` 开发依赖声明由 `^1.8.0` 改为 `^1.13.0`，与 `minAppVersion` 对齐。
+
 ## [3.36.18] — 2026-12-05
 
 > 移除「跟随 Obsidian 主题配色」：跨 iframe 与模块沙箱的适配成本高、收益有限，且反复引发配色回退与暗色透字。

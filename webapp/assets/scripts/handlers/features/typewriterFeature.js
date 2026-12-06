@@ -1466,23 +1466,27 @@ export const TypewriterFeature = {
         parseFloat(computed && computed.getPropertyValue('--tw-lamp-cone-width')) || (360 + p.beam * 9.5)
       );
     const topHalf = (p.width - 44) / 2;
+    const pctX = (px) => px / w * 100;
+    const pctY = (px) => px / h * 100;
+    // 数值一律到拼接时才格式化：pctX/pctY 若返回 toFixed 字符串，
+    // centerPct + pctX(...) 会变成字符串拼接（"50.00-1.83"），拼出非法 SVG path。
+    const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+    const fmt = (v) => clamp(v, -1000, 1000).toFixed(2);
     const centerPct = hasConeRect
-      ? ((coneRect.left - rootRect.left) + coneRect.width / 2) / w * 100
+      ? clamp(((coneRect.left - rootRect.left) + coneRect.width / 2) / w * 100, -50, 150)
       : 50;
     const topY = hasConeRect ? (coneRect.top - rootRect.top) : 86;
     const reachPx = (typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : h) * p.reach / 100;
     const bottomY = hasConeRect ? topY + coneRect.height : Math.min(h, topY + reachPx);
-    const pctX = (px) => (px / w * 100).toFixed(2);
-    const pctY = (px) => (px / h * 100).toFixed(2);
     const lt = centerPct - pctX(topHalf);
     const rt = centerPct + pctX(topHalf);
     const lb = centerPct - pctX(coneW / 2);
     const rb = centerPct + pctX(coneW / 2);
     const d = 'M0 0H100V100H0Z' +
-      ' M' + lt + ' ' + pctY(topY) +
-      'L' + rt + ' ' + pctY(topY) +
-      'L' + rb + ' ' + pctY(bottomY) +
-      'L' + lb + ' ' + pctY(bottomY) + 'Z';
+      ' M' + fmt(lt) + ' ' + fmt(pctY(topY)) +
+      'L' + fmt(rt) + ' ' + fmt(pctY(topY)) +
+      'L' + fmt(rb) + ' ' + fmt(pctY(bottomY)) +
+      'L' + fmt(lb) + ' ' + fmt(pctY(bottomY)) + 'Z';
     path.setAttribute('d', d);
   },
 

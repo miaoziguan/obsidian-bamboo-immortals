@@ -76,27 +76,63 @@ const rectsOverlap = (a, b, pad) => {
     ra.top + ra.height + p <= rb.top || rb.top + rb.height + p <= ra.top);
 };
 
-/** 备注气泡的轻量避让：只沿竖直方向最多 3 步 × 32px，不动节点、不改横向 caret 对准。
- *  只避让其它气泡和其它节点；自己的节点本来就该被气泡指向，跳过。 */
-const avoidBubbleOverlaps = (boxes, nodeBoxes) => {
+/** 备注气泡的轻量避让：优先横向挪并同步重算 caret，箭头始终指向自己的节点；
+ *  横向挪不开才竖向错开，但候选必须避开其它节点/连线，不让备注滑到别人的节点下面。 */
+/** 从已渲染的连线路径采几个点，作为备注气泡避让时的额外碰撞体。
+ *  只依赖浏览器 SVG 路径 API；jsdom / 老环境没有就安全跳过，不影响导出。 */
+const collectLinkPoints = (svg) => {
+  const pts = [];
+  if (!svg || typeof svg.querySelectorAll !== 'function') return pts;
+  svg.querySelectorAll('path.tw-link, path.tw-link-arrow-end').forEach((p) => {
+    if (typeof p.getTotalLength !== 'function' || typeof p.getPointAtLength !== 'function') return;
+    let len = 0;
+    try { len = p.getTotalLength(); } catch { /* 无效路径跳过 */ }
+    if (!Number.isFinite(len) || len <= 0) return;
+    const step = Math.max(8, Math.min(24, len / 12));
+    for (let d = 0; d <= len; d += step) {
+      try {
+        const pt = p.getPointAtLength(d);
+        pts.push({ x: pt.x, y: pt.y });
+      } catch { /* 单段采样失败不影响其它点 */ }
+    }
+  });
+  return pts;
+};
+
+const AVOID_DX = [0, 24, -24, 48, -48, 72, -72, 96, -96, 128, -128, 160, -160, 200, -200];
+
+const avoidBubbleOverlaps = (boxes, blockers) => {
   const list = Array.isArray(boxes) ? boxes : [];
-  const nodes = Array.isArray(nodeBoxes) ? nodeBoxes : [];
+  const allBlockers = Array.isArray(blockers) ? blockers : [];
   const indexed = list.map((b, i) => Object.assign({}, b, { __i: i }));
   indexed.sort((a, b) => (a.top || 0) - (b.top || 0) || (a.left || 0) - (b.left || 0));
   const placed = [];
   const out = new Array(list.length);
   indexed.forEach((entry) => {
     const { __i, ...box } = entry;
-    const blockers = placed.concat(nodes.filter((n) => !n.id || n.id !== box.id));
-    let top = num0(box.top, 0);
-    const dir = box.side === 'above' ? -1 : 1;   // 原本翻上的气泡继续上移，避免挪回自己的节点
-    let candidate = Object.assign({}, box, { top });
-    for (let step = 0; step < 3 && blockers.some((b) => rectsOverlap(candidate, b, 8)); step++) {
-      top += dir * 32;
-      candidate = Object.assign({}, box, { top });
-    }
-    placed.push(candidate);
-    out[__i] = candidate;
+    // 自己的节点仍是箭头指向对象，不能当碰撞体；连线与其它气泡/节点才算
+    const hard = placed.concat(allBlockers.filter((n) => !n.id || n.id !== box.id));
+    const baseLeft = num0(box.left, 0);
+    const W = num0(box.width, 0);
+    const baseCaret = num0(box.caretX, W / 2);
+    const exact = [];
+    const clamped = [];
+    // 先试 caret 仍精确指向节点中心的横向位移；挪太远的放最后兜底
+    AVOID_DX.forEach((dx) => {
+      const raw = baseCaret - dx;
+      const caretX = Math.max(16, Math.min(W - 16, raw));
+      const candidate = Object.assign({}, box, { left: baseLeft + dx, caretX });
+      (caretX === raw ? exact : clamped).push(candidate);
+    });
+    // 两张备注节点很近时横向挪不开，才允许竖直错开；
+    // 但候选仍要避开其它节点/连线，不能滑到别人的节点下面造成归属误会
+    const dir = box.side === 'above' ? -1 : 1;
+    const vertical = [16, 32, 48, 64, 80, 96].map((dy) =>
+      Object.assign({}, box, { top: num0(box.top, 0) + dir * dy }));
+    const candidates = exact.concat(vertical, clamped);
+    const chosen = candidates.find((c) => !hard.some((b) => rectsOverlap(c, b, 8))) || box;
+    placed.push(chosen);
+    out[__i] = chosen;
   });
   return out;
 };
@@ -251,6 +287,10 @@ const buildMindmapSnapshot = (input) => {
     const linkSvg = canvas.querySelector('svg.tw-links');
     if (linkSvg) linkSvg.querySelectorAll('.tw-link-hit, title').forEach((el) => el.remove());
     links.destroy();
+    // 连线也算碰撞体：备注气泡不能盖住子弹之间的箭头（实测比压住节点更常见）
+    const linkBlockers = collectLinkPoints(linkSvg).map((p) => ({
+      id: '__link', x: p.x - 2, y: p.y - 2, w: 4, h: 4,
+    }));
 
     // 3) 展开态备注：只取选区内、逻辑展开、文本非空者；真值优先读 input.value
     const notes = [];
@@ -275,8 +315,10 @@ const buildMindmapSnapshot = (input) => {
         const body = document.createElement('div');
         body.textContent = note.text;
         bubble.appendChild(body);
-        const w = Math.min(320, Math.max(240, note.geo.w || 0));
-        bubble.style.width = w + 'px';
+        const rawW = Math.min(320, Math.max(240, note.geo.w || 0));
+        // 与 noteCardBox 内部的窄画布夹紧保持同一口径，避免碰撞盒比实际卡片窄
+        const styleW = vp.clientWidth ? Math.min(rawW, Math.max(160, vp.clientWidth - 16)) : rawW;
+        bubble.style.width = styleW + 'px';
         noteLayer.appendChild(bubble);
         bubbleEls.push({ el: bubble, note });
       });
@@ -291,7 +333,8 @@ const buildMindmapSnapshot = (input) => {
           width: pos.width, height: h, caretX: pos.caretX,
         };
       });
-      const settled = avoidBubbleOverlaps(boxes, scope.nodes.map((n) => geos.get(n.id)));
+      const settled = avoidBubbleOverlaps(boxes,
+        scope.nodes.map((n) => geos.get(n.id)).concat(linkBlockers));
       settled.forEach((box, i) => {
         const el = bubbleEls[i].el;
         el.style.left = Math.round(box.left) + 'px';

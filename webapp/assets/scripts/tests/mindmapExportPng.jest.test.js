@@ -115,6 +115,62 @@ test('导出快照：相邻节点的两张备注气泡不再互相盖住', () =>
     rects[0].top + rects[0].height + 8 <= rects[1].top ||
     rects[1].top + rects[1].height + 8 <= rects[0].top);
   expect(overlap).toBe(false);
+  // 无论横向挪还是竖直错开，箭头都必须仍指向各自节点中心，不能把备注归给别的节点
+  const caretOwner = (el) => parseFloat(el.style.left)
+    + parseFloat(el.style.getPropertyValue('--caret-x'));
+  expect(caretOwner(els.find((el) => el.textContent.includes('备注甲')))).toBeCloseTo(150, 0);
+  expect(caretOwner(els.find((el) => el.textContent.includes('备注乙')))).toBeCloseTo(170, 0);
+});
+
+test('连线采样点参与避让：备注气泡不会压在连线上', () => {
+  const origRender = global.LinkLayer.prototype.render;
+  global.LinkLayer.prototype.render = function () {
+    const svg = document.createElementNS(SVGNS, 'svg');
+    svg.setAttribute('class', 'tw-links');
+    const path = document.createElementNS(SVGNS, 'path');
+    path.setAttribute('class', 'tw-link');
+    path.getTotalLength = () => 20;
+    path.getPointAtLength = () => ({ x: 200, y: 180 });
+    svg.appendChild(path);
+    this.opts.container.appendChild(svg);
+  };
+  try {
+    const snap = buildMindmapSnapshot({
+      nodes: [{ id: 'a', text: '甲', x: 100, y: 100 }],
+      links: [], selectedIds: ['a'],
+      noteTexts: new Map([['a', '备注甲']]),
+    });
+    const el = snap.wrap.querySelector('.mm-x-note');
+    const left = parseFloat(el.style.left);
+    const top = parseFloat(el.style.top);
+    const w = parseFloat(el.style.width);
+    const coversLink = left <= 202 && left + w >= 198 && top <= 182 && top + 80 >= 178;
+    expect(coversLink).toBe(false);
+    // 横向避让后箭头仍指向自己的节点中心
+    expect(left + parseFloat(el.style.getPropertyValue('--caret-x'))).toBeCloseTo(150, 0);
+  } finally {
+    global.LinkLayer.prototype.render = origRender;
+  }
+});
+
+test('备注气泡宁可横向多挪，也不压住下方的其它节点', () => {
+  const snap = buildMindmapSnapshot({
+    nodes: [
+      { id: 'a', text: '甲', x: 100, y: 100 },
+      { id: 'b', text: '乙', x: 120, y: 200 },
+    ],
+    links: [], selectedIds: ['a', 'b'],
+    noteTexts: new Map([['a', '备注甲']]),
+  });
+  const el = snap.wrap.querySelector('.mm-x-note');
+  const left = parseFloat(el.style.left);
+  const top = parseFloat(el.style.top);
+  const w = parseFloat(el.style.width);
+  // b 节点在 (120,200)，100×40（测试桩节点尺寸）
+  const overlap = !(left + w + 8 <= 120 || 120 + 100 + 8 <= left ||
+    top + 80 + 8 <= 200 || 200 + 40 + 8 <= top);
+  expect(overlap).toBe(false);
+  expect(parseFloat(el.style.getPropertyValue('--caret-x'))).toBeGreaterThanOrEqual(16);
 });
 
 test('selectScope：过滤空文本节点，只留两端都在选区内的连线', () => {

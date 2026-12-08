@@ -2,6 +2,7 @@ import { TypewriterStore } from '../../services/TypewriterStore.js';
 import { MindmapDoc } from './mindmapDoc.js';
 import { MindmapLayout } from './mindmapLayout.js';
 import { MindmapExport } from './mindmapExport.js';
+import { noteCardBox } from './mindmapNoteCard.js';
 import { LinkLayer } from '../../services/LinkLayer.js';
 // 文本输入来源判定（Shadow DOM 安全）：见 utils/domRef 的 isFromTextEntry 注释
 import { isFromTextEntry } from '../../utils/domRef.js';
@@ -76,6 +77,19 @@ export const MindmapFeature = {
   _tbNoteBtn: null,        // 工具条「节点笔记」按钮缓存（_updateToolbar 每帧会跑，不再每帧 querySelector）
   _tbUnlinkBtn: null,      // 工具条「断开局部连线」按钮缓存（只在多选 ≥2 时显示）
   _tbSize: null,           // 工具条尺寸缓存 {h, hw}：尺寸固定，只在首次/重建后量一次（避免每帧强制回流）
+  // 分享卡预览：单击 PNG 按钮打开浮层，不新增工具条按钮
+  _pngPreview: null,        // 预览浮层（懒建，挂在根层）
+  _pngPreviewImg: null,     // 预览图；点它即复制
+  _pngPreviewCopyBtn: null, // 浮层内的复制按钮
+  _pngPreviewTitle: null,   // 浮层内的临时标题输入框
+  _pngPreviewHint: null,    // “未展开备注没进图”提示行
+  _pngTitleOverride: '',    // 本次预览的标题覆盖；打开预览时重置，不写回模型
+  _pngTitleTimer: 0,        // 标题输入防抖
+  _pngPreviewPayload: null, // 当前预览对应的只读快照入参
+  _pngPreviewCache: null,   // {key, src} 同一选区反复预览不重复渲染
+  _pngPreviewSeq: 0,        // 异步竞态序号
+  _pngPreviewOutside: null, // document 外部点击监听（打开时挂、关闭时摘）
+  _pngPreviewKey: null,     // Esc 监听
   _els: null,               // Map<id, el>
   _nodeGeo: new Map(),      // Map<id, {cx,cy,hw,hh,rot}> 节点几何缓存（离屏卸载后供连线按缓存绘制，剔除核心）
   _visibleIds: null,        // Set<id> 当前可见节点（供 LinkLayer 连线剔除；null=全绘）
@@ -276,6 +290,8 @@ export const MindmapFeature = {
       { act: 'unlink', icon: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.07 0l2-2a5 5 0 0 0-7.07-7.07l-1 1"/><path d="M14 11a5 5 0 0 0-7.07 0l-2 2a5 5 0 0 0 7.07 7.07l1-1"/><path d="M4 4l16 16"/></svg>', title: '断开选中节点之间的连线（连向选区外的线保留）' },
       // 备注：子弹保持短关键词，细节写进备注（不显示在画布，导出时作为缩进引用）
       { act: 'note', icon: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16M4 10h16M4 15h10M4 20h7"/></svg>', title: '节点笔记（导出时作为缩进引用）' },
+      // 局部分享：只导高亮节点 + 两端都在选区内的线；展开的备注进图
+      { act: 'png', icon: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 18 5-5 4 4 3-3 4 4"/></svg>', title: '预览选区 PNG（含已展开的备注）' },
     ];
     acts.forEach(({ act, icon, title }) => {
       const b = document.createElement('button');
@@ -332,8 +348,166 @@ export const MindmapFeature = {
       else if (act === 'del') this._deleteSel();
       else if (act === 'unlink') this._unlinkSelected();
       else if (act === 'note') this._openNoteEditor();
+      else if (act === 'png') {
+        if (this._pngPreview && !this._pngPreview.hidden) this._closePngPreview();
+        else this._openPngPreview();
+      }
       if (e.detail > 0) b.blur();           // 鼠标点击后交还焦点：否则空格会再次 dup / del 选中
     });
+  },
+
+  /** 懒建预览浮层：缩略图 + 复制按钮；工具条本身不新增按钮 */
+  _ensurePngPreview() {
+    if (this._pngPreview) return this._pngPreview;
+    const pop = document.createElement('div');
+    pop.className = 'tw-mm-png-preview';
+    pop.hidden = true;
+    const label = document.createElement('div');
+    label.className = 'tw-mm-png-preview-label';
+    label.textContent = '分享卡预览';
+    const titleInput = document.createElement('input');
+    titleInput.type = 'text';
+    titleInput.className = 'tw-mm-png-preview-title';
+    titleInput.maxLength = 24;
+    titleInput.placeholder = '默认标题 · 可点击修改';
+    titleInput.addEventListener('input', () => {
+      const t = titleInput.value.trim();
+      this._pngTitleOverride = t;
+      if (this._pngPreviewPayload) {
+        this._pngPreviewPayload.title = t || this._defaultPngTitle(this._pngPreviewPayload.selectedIds) || '';
+      }
+      if (this._pngTitleTimer) clearTimeout(this._pngTitleTimer);
+      this._pngTitleTimer = setTimeout(() => this._renderPngPreview(), 200);
+    });
+    const hint = document.createElement('div');
+    hint.className = 'tw-mm-png-preview-hint';
+    hint.hidden = true;
+    const img = document.createElement('img');
+    img.className = 'tw-mm-png-preview-img';
+    img.alt = '分享卡预览';
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'tw-mm-png-preview-copy';
+    copyBtn.textContent = '复制 PNG 到剪贴板';
+    copyBtn.addEventListener('click', () => {
+      this._closePngPreview();
+      this._exportSelectionPng();
+    });
+    pop.appendChild(label);
+    pop.appendChild(titleInput);
+    pop.appendChild(hint);
+    pop.appendChild(img);
+    pop.appendChild(copyBtn);
+    (this._el || document.body).appendChild(pop);
+    this._pngPreview = pop;
+    this._pngPreviewImg = img;
+    this._pngPreviewCopyBtn = copyBtn;
+    this._pngPreviewTitle = titleInput;
+    this._pngPreviewHint = hint;
+    // 浮层内交互不冒泡到画布
+    pop.addEventListener('pointerdown', (e) => e.stopPropagation());
+    pop.addEventListener('click', (e) => e.stopPropagation());
+    pop.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
+    return pop;
+  },
+
+  /** 单击 PNG 按钮：打开 1x 预览；复制只走浮层里的明确按钮 */
+  _openPngPreview() {
+    if (!this._ctrl || typeof this._ctrl._renderMindmapPngPreview !== 'function') {
+      this._msg('当前环境不支持分享卡预览');
+      return;
+    }
+    this._pngTitleOverride = '';   // 标题覆盖只属于本次预览，不跨次携带
+    const payload = this._collectPngPayload();
+    if (!payload) { this._msg('请先框选要分享的子弹'); return; }
+    const pop = this._ensurePngPreview();
+    this._pngPreviewPayload = payload;
+    if (this._pngPreviewTitle) {
+      // 默认留空：让「可输入」一眼可见；默认标题放在 placeholder 里，留空即采用
+      this._pngPreviewTitle.value = '';
+      this._pngPreviewTitle.placeholder = '默认：' + (payload.title || '思维子弹') + ' · 可修改';
+    }
+    if (this._pngPreviewHint) {
+      const skipped = payload.collapsedNoteCount || 0;
+      this._pngPreviewHint.hidden = !skipped;
+      this._pngPreviewHint.textContent = '有 ' + skipped + ' 条未展开备注未进图';
+    }
+    pop.hidden = false;
+    const lr = this._el ? this._el.getBoundingClientRect()
+      : { left: 0, top: 0, width: 800, height: 600 };
+    const tr = (this._toolbar && !this._toolbar.hidden) ? this._toolbar.getBoundingClientRect() : null;
+    const w = 340, h = 280;
+    let left = tr ? (tr.left - lr.left + tr.width / 2 - w / 2) : (lr.width / 2 - w / 2);
+    let top = tr ? (tr.bottom - lr.top + 8) : 8;
+    left = Math.max(8, Math.min(Math.max(8, lr.width - w - 8), left));
+    top = Math.max(8, Math.min(Math.max(8, lr.height - h - 8), top));
+    pop.style.left = Math.round(left) + 'px';
+    pop.style.top = Math.round(top) + 'px';
+    if (!this._pngPreviewOutside) {
+      this._pngPreviewOutside = (e) => {
+        const path = e.composedPath ? e.composedPath() : [];
+        if (path.indexOf(pop) >= 0 || (this._toolbar && path.indexOf(this._toolbar) >= 0)) return;
+        this._closePngPreview();
+      };
+      this._pngPreviewKey = (e) => { if (e.key === 'Escape') this._closePngPreview(); };
+    }
+    document.addEventListener('pointerdown', this._pngPreviewOutside, true);
+    document.addEventListener('keydown', this._pngPreviewKey, true);
+    this._renderPngPreview();
+  },
+
+  /** 关闭预览并注销 document 监听 */
+  _closePngPreview() {
+    const pop = this._pngPreview;
+    if (!pop || pop.hidden) return;
+    pop.hidden = true;
+    this._pngPreviewSeq++;
+    if (this._pngTitleTimer) { clearTimeout(this._pngTitleTimer); this._pngTitleTimer = 0; }
+    if (this._pngPreviewOutside) document.removeEventListener('pointerdown', this._pngPreviewOutside, true);
+    if (this._pngPreviewKey) document.removeEventListener('keydown', this._pngPreviewKey, true);
+  },
+
+  /** 生成 1x 预览；与最终复制只差 scale，不新增第二套渲染口径 */
+  async _renderPngPreview() {
+    const pop = this._pngPreview;
+    const payload = this._pngPreviewPayload;
+    if (!pop || pop.hidden || !payload || !this._ctrl) return;
+    const seq = ++this._pngPreviewSeq;
+    const key = JSON.stringify([
+      payload.selectedIds,
+      Array.from(payload.noteTexts.entries()),
+      payload.title || '',
+    ]);
+    if (this._pngPreviewCopyBtn) this._pngPreviewCopyBtn.disabled = true;
+    if (this._pngPreviewCache && this._pngPreviewCache.key === key) {
+      if (this._pngPreviewImg) {
+        this._pngPreviewImg.src = this._pngPreviewCache.src;
+        this._pngPreviewImg.classList.remove('is-refreshing');
+      }
+      if (this._pngPreviewCopyBtn) this._pngPreviewCopyBtn.disabled = false;
+      return;
+    }
+    // 保留旧图直到新图就绪：清 src 会让连续输入时每次都闪一下空白
+    if (this._pngPreviewImg) this._pngPreviewImg.classList.add('is-refreshing');
+    try {
+      const src = await this._ctrl._renderMindmapPngPreview(payload);
+      if (seq !== this._pngPreviewSeq || pop.hidden) return;
+      this._pngPreviewCache = { key, src };
+      if (this._pngPreviewImg) {
+        this._pngPreviewImg.src = src;
+        this._pngPreviewImg.classList.remove('is-refreshing');
+        this._pngPreviewImg.alt = '分享卡预览';
+      }
+    } catch (e) {
+      if (seq !== this._pngPreviewSeq || pop.hidden) return;
+      if (this._pngPreviewImg) {
+        this._pngPreviewImg.classList.remove('is-refreshing');
+        this._pngPreviewImg.alt = '预览生成失败：' + ((e && e.message) || e);
+      }
+    } finally {
+      // 仍由同一序号持有浮层时才解锁（快速反复打开时不能让旧请求把新请求解锁）
+      if (seq === this._pngPreviewSeq && this._pngPreviewCopyBtn) this._pngPreviewCopyBtn.disabled = false;
+    }
   },
 
   /** 备注卡片改为多实例（每个节点一张，可同时展开多张）。此处只记录挂载层，卡片按需创建。 */
@@ -370,31 +544,26 @@ export const MindmapFeature = {
     // 节点整颗在视野外 → 卡片只隐藏、不卸载：逻辑上仍算「已展开」（_isNoteOpen 看 card.open），
     // 平移回来立刻重现。不能只在 x 上夹紧 —— 那会把视野外的卡片按到画布左右边缘，
     // 看起来像一堆无主笔记贴在边框上（「一键展开全部」时的典型观感问题）。
-    if (r.right < lr.left || r.left > lr.right || r.bottom < lr.top || r.top > lr.bottom) {
-      box.hidden = true;
-      return;
-    }
+    // 几何口径与 PNG 导出共用 mindmapNoteCard.noteCardBox，避免两处定位漂移。
+    const local = {
+      left: r.left - lr.left, top: r.top - lr.top,
+      width: r.width, height: r.height,
+    };
+    local.right = local.left + local.width;
+    local.bottom = local.top + local.height;
+    const vp = {
+      left: 0, top: 0, right: lr.width, bottom: lr.height,
+      clientWidth: this._el.clientWidth || 0,
+      clientHeight: this._el.clientHeight || 0,
+    };
+    const pos = noteCardBox(local, vp, 0, box.offsetHeight || 150);
+    if (pos.hidden) { box.hidden = true; return; }
     box.hidden = false;
-    const lw = this._el.clientWidth || 0;
-    const lh = this._el.clientHeight || 0;
-    // 卡片宽度：跟随节点宽度（不随缩放过小），夹在 240~320，且不超过画布
-    let W = Math.min(320, Math.max(240, r.width || 0));
-    if (lw) W = Math.min(W, Math.max(160, lw - 16));
-    box.style.width = W + 'px';
-    const nodeCx = r.left - lr.left + r.width / 2;                 // 节点中心（画布层坐标）
-    let left = nodeCx - W / 2;
-    left = Math.max(8, Math.min(Math.max(8, lw - W - 8), left));
-    const h = box.offsetHeight || 150;
-    const GAP = 12;
-    let side = 'below';
-    let top = r.bottom - lr.top + GAP;
-    if (lh && top + h > lh - 8) { side = 'above'; top = Math.max(8, r.top - lr.top - h - GAP); }
-    box.style.left = Math.round(left) + 'px';
-    box.style.top = Math.round(top) + 'px';
-    box.dataset.side = side;
-    // 箭头对准节点中心，同时夹在卡片内（避免箭头跑到圆角外）
-    const caretX = Math.max(16, Math.min(W - 16, nodeCx - left));
-    box.style.setProperty('--caret-x', Math.round(caretX) + 'px');
+    box.style.width = pos.width + 'px';
+    box.style.left = Math.round(pos.left) + 'px';
+    box.style.top = Math.round(pos.top) + 'px';
+    box.dataset.side = pos.side;
+    box.style.setProperty('--caret-x', Math.round(pos.caretX) + 'px');
   },
 
   /** 展开/收起某个节点的备注卡片（再点标记或工具条键 = 收起）。
@@ -639,6 +808,7 @@ export const MindmapFeature = {
   /** 离开子弹：先提交半截编辑，再落盘（节点 + 连线 + 视野），隐藏层 */
   deactivate() {
     if (!this._el) return;
+    this._closePngPreview();   // 切档时注销预览浮层的 document 监听
     if (this._noteCards && this._noteCards.size) this._closeAllNoteEditors();   // 切档前提交全部备注（此时仍 active，可正常留档）
     this._active = false;
     // 必须「提交」而非「取消」：切档时由 ModeController 调用本方法（其注释即为「半截编辑先提交」），
@@ -842,6 +1012,58 @@ export const MindmapFeature = {
     if (this._selId) ids.add(this._selId);
     if (this._selSet && this._selSet.size) this._selSet.forEach((id) => ids.add(id));
     return Array.from(ids);
+  },
+
+  /** 默认标题取选区里创建顺序第一颗（用户可在预览里临时覆盖，不写回模型） */
+  _defaultPngTitle(ids) {
+    const first = this._nodeById(ids[0]);
+    return first && first.text;
+  },
+
+  /** 工具条「导出选区 PNG」：只读快照，不改节点/连线/视口，也不写回正在编辑的备注。
+   *  展开态即包含开关：_noteCards.open 为真且文本非空才进图；真值优先取 input.value。 */
+  /** 复制与预览共用同一份只读快照入参 */
+  _collectPngPayload() {
+    const ids = this.getSelectedIds();
+    if (!ids.length) return null;
+    const noteTexts = new Map();
+    const openIds = new Set();
+    if (this._noteCards) {
+      this._noteCards.forEach((card, id) => {
+        if (!card || !card.open || ids.indexOf(id) < 0) return;
+        const text = (card.input && card.input.value) || '';
+        if (!String(text).trim()) return;   // 空备注不进图，也不算“漏掉”
+        noteTexts.set(id, text);
+        openIds.add(id);
+      });
+    }
+    // 收起卡片会从 _noteCards 删除；未展开备注的真实来源是节点模型 n.note。
+    let collapsedNoteCount = 0;
+    ids.forEach((id) => {
+      if (openIds.has(id)) return;          // 展开中的备注已按 input.value 进图
+      const n = this._nodeById(id);
+      if (!n || !String(n.note || '').trim()) return;
+      collapsedNoteCount++;
+    });
+    return {
+      // 工具条按钮的语义就是「复制去分享」：不落库、不弹目录，直接进剪贴板
+      action: 'copy',
+      selectedIds: ids,
+      noteTexts,
+      collapsedNoteCount,
+      title: this._pngTitleOverride || this._defaultPngTitle(ids),
+    };
+  },
+
+  /** 工具条 PNG 按钮单击：只复制，不落库 */
+  async _exportSelectionPng() {
+    if (!this._ctrl || typeof this._ctrl._exportMindmapPng !== 'function') {
+      this._msg('当前环境不支持导图 PNG 导出');
+      return;
+    }
+    const payload = this._collectPngPayload();
+    if (!payload) { this._msg('请先框选要分享的子弹'); return; }
+    return this._ctrl._exportMindmapPng(payload);
   },
 
   /**

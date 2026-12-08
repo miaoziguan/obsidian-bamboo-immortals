@@ -229,26 +229,37 @@ function svgToImage(svg, timeoutMs) {
 }
 
 /**
- * 生成 PNG 的纯 base64（不含 data URL 前缀）。
- * @param {HTMLElement} card 便签卡片 DOM
- * @param {{scale?:number}} [opts] scale 默认 2；1 表示 1x
+ * 通用：把「已构造好的导出容器」渲染成 PNG 的纯 base64（不含 data URL 前缀）。
+ *
+ * 便签卡片与思维子弹选区共用同一条 native 管线：收集 CSS → :host 改写 →
+ * 序列化 → SVG foreignObject → canvas → toDataURL。调用方只负责造 wrap，
+ * 不再各写一份图片编码/下载/剪贴板逻辑。
+ *
+ * @param {HTMLElement} wrap 导出容器（1x 尺寸由 width/height 指定）
+ * @param {{scale?:number,width:number,height:number,isolation?:string,extraCss?:string,hostCls?:string}} [opts]
+ *        isolation 缺省为 EXPORT_ISOLATE_CSS（便签透明底）；extraCss 追加在隔离规则之后，
+ *        可覆盖底色/装裱样式（导图分享卡用它铺当前主题实色）。
  * @returns {Promise<{base64:string,width:number,height:number}>}
  */
-export const exportCardPng = async (card, opts) => {
-  if (!card) throw new Error('未找到便签');
-  const scale = (opts && opts.scale) || 2;
-  const { wrap, width, height } = cloneForExport(card);
-  // 隔离规则必须追加在末尾：压过 :host 改写后落在导出容器上的页级背景
-  const cssText = rewriteHostSelectors(collectStyles()) + '\n' + EXPORT_ISOLATE_CSS;
-  const hostCls = hostClasses();
+export const renderForeignObjectPng = async (wrap, opts) => {
+  const o = opts || {};
+  const scale = o.scale || 2;
+  const width = o.width;
+  const height = o.height;
+  if (!wrap) throw new Error('未找到导出内容');
+  if (!width || !height) throw new Error('导出尺寸不可用');
+  // 隔离规则必须追加在末尾：压过 :host 改写后落在导出容器上的页级背景；
+  // extraCss 再追加在其后，供导图等需要实色底的调用方覆盖透明声明。
+  const isolation = o.isolation == null ? EXPORT_ISOLATE_CSS : o.isolation;
+  const cssText = rewriteHostSelectors(collectStyles()) + '\n' + isolation +
+    (o.extraCss ? '\n' + o.extraCss : '');
+  const hostCls = o.hostCls == null ? hostClasses() : o.hostCls;
   const xhtml = new XMLSerializer().serializeToString(wrap);
   const cw = Math.round(width * scale);
   const ch = Math.round(height * scale);
 
   // iOS WKWebView 上 viewBox 缩放 foreignObject 失效；改用「SVG/foreignObject
   // 均为放大后具体 px + 内层 1x 容器 transform:scale(S)」（真机探针 H 方案，已验证）。
-  // 透明底：皮肤设计稿本身是透明 + 柔边晕染（素材 css() 明写 background:transparent
-  // 「必须透明：背景交给设计图，别盖掉它」），铺白底会盖掉设计意图。
   const inner =
     '<div xmlns="http://www.w3.org/1999/xhtml" class="bm-export-host ' + esc(hostCls) + '" ' +
     'style="width:' + cw + 'px;height:' + ch + 'px;position:relative;background:transparent;overflow:visible">' +
@@ -267,10 +278,24 @@ export const exportCardPng = async (card, opts) => {
   canvas.height = ch;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('canvas 2D 不可用');
-  // 不铺白底：canvas 初始即全透明，皮肤柔边外的区域应保持 alpha=0
+  // canvas 初始全透明；底色的有无完全由调用方的 CSS（isolation/extraCss）决定
   ctx.drawImage(img, 0, 0, cw, ch);
   const dataUrl = canvas.toDataURL('image/png');
   const comma = dataUrl.indexOf(',');
   if (comma < 0 || dataUrl.indexOf('data:image/png') !== 0) throw new Error('PNG 生成失败');
   return { base64: dataUrl.slice(comma + 1), width: cw, height: ch };
+};
+
+/**
+ * 生成 PNG 的纯 base64（不含 data URL 前缀）。
+ * @param {HTMLElement} card 便签卡片 DOM
+ * @param {{scale?:number}} [opts] scale 默认 2；1 表示 1x
+ * @returns {Promise<{base64:string,width:number,height:number}>}
+ */
+export const exportCardPng = async (card, opts) => {
+  if (!card) throw new Error('未找到便签');
+  const scale = (opts && opts.scale) || 2;
+  const { wrap, width, height } = cloneForExport(card);
+  // 便签沿用透明底：皮肤设计稿本身是透明 + 柔边晕染，铺白底会盖掉设计意图。
+  return renderForeignObjectPng(wrap, { scale, width, height });
 }

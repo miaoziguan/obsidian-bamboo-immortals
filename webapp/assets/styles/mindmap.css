@@ -454,3 +454,72 @@
 }
 /* 工具条备注按钮：该节点已有备注时高亮 */
 .tw-mm-toolbar .tw-mm-tb-btn.is-active { color: var(--bamboo-primary); }
+
+/* ===== 分享卡预览浮层 =====
+   长按 / 右键同一枚 PNG 按钮打开；浮层内没有按钮，点缩略图即复制。 */
+.tw-mm-png-preview {
+  position: absolute;
+  /* 必须高于节点笔记卡(.tw-mm-note-pop 的 60)，否则后挂载的笔记会压住预览 */
+  z-index: 70;
+  width: 340px;
+  box-sizing: border-box;
+  padding: var(--space-12);
+  background: var(--bamboo-popup-bg);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  box-shadow: 0 12px 30px -10px rgba(var(--black-rgb), .28), 0 2px 6px rgba(var(--black-rgb), .06);
+  pointer-events: auto;
+}
+.tw-mm-png-preview[hidden] { display: none; }
+.tw-mm-png-preview-label {
+  text-align: center;
+  font-size: var(--type-xs);
+  color: var(--text-tertiary);
+}
+.tw-mm-png-preview-title {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: var(--space-8);
+  padding: var(--space-6) var(--space-8);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-control);
+  background: var(--surface-solid);
+  color: var(--text-primary);
+  font-size: var(--type-sm);
+}
+.tw-mm-png-preview-title:focus {
+  outline: none;
+  border-color: var(--bamboo-primary);
+}
+.tw-mm-png-preview-hint {
+  margin-top: var(--space-6);
+  text-align: center;
+  font-size: var(--type-xs);
+  color: var(--text-tertiary);
+}
+.tw-mm-png-preview-hint[hidden] { display: none; }
+.tw-mm-png-preview-img {
+  display: block;
+  width: 100%;
+  max-height: 220px;
+  margin-top: var(--space-8);
+  object-fit: contain;
+  background: var(--surface-solid);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-2xs);
+  transition: opacity var(--duration-fast) ease;
+}
+.tw-mm-png-preview-img.is-refreshing { opacity: .55; }
+.tw-mm-png-preview-copy {
+  width: 100%;
+  margin-top: var(--space-8);
+  padding: var(--space-6) var(--space-12);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-control);
+  background: var(--bamboo-popup-bg);
+  color: var(--text-primary);
+  font-size: var(--type-sm);
+  cursor: pointer;
+}
+.tw-mm-png-preview-copy[disabled] { opacity: .55; cursor: default; }

@@ -2450,6 +2450,10 @@ export const TypewriterFeature = {
    *  便签模式不触发本方法（#twFont 在便签模式仍是切换字体），故完全不干扰便签功能。
    *  落库成功后在 Obsidian 打开该笔记；若桥不可用则兜底下载 .md 并复制到剪贴板。 */
     async _exportMindmap() { return ModeController.exportMindmap({ state: this._state, ctrl: this }); },
+    /** 思维子弹选区 PNG：由导图工具条按钮触发，payload 是只读快照 */
+    async _exportMindmapPng(payload) { return ModeController.exportMindmapPng({ state: this._state, ctrl: this }, payload); },
+    /** 长按 PNG 按钮的 1x 预览：不落库、不写画布 */
+    async _renderMindmapPngPreview(payload) { return ModeController.renderMindmapPngPreview({ state: this._state, ctrl: this }, payload); },
 
   /** 卡片按阅读顺序（自上而下、同排从左到右）—— 自动串联与「无连线」兜底都用它。 */
     _cardsByReadingOrder() { return PersistenceCoordinator.cardsByReadingOrder({ state: this._state, ctrl: this }); },

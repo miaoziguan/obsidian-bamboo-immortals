@@ -13,6 +13,7 @@ import { TypewriterStore } from '../../services/TypewriterStore.js';
 import { SpatialIndex } from '../../services/SpatialIndex.js';
 import { GeoCache } from '../../services/GeoCache.js';
 import { MindmapFeature } from './mindmapFeature.js';
+import { renderMindmapPng } from './mindmapExportPng.js';
 import { LinkLayer } from '../../services/LinkLayer.js';
 import { WritingDoc } from './writingDoc.js';
 import { UndoStack } from '../../services/undoStack.js';
@@ -25,6 +26,20 @@ import { isFromTextEntry } from '../../utils/domRef.js';
  */
 /** 复制图标（Lucide copy）：常量，不含任何用户数据。宿主按钮的图标样式随宿主 CSS 一起丢了，这里自带。 */
 const PREVIEW_COPY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
+
+/** 导图 PNG 输入：长按预览（1x）与复制（2x）共用同一份拼装口径 */
+function mindmapPngInput(mm, p) {
+  const o = p || {};
+  return {
+    nodes: mm._nodes,
+    links: mm._links,
+    selectedIds: o.selectedIds,
+    noteTexts: o.noteTexts,
+    style: mm._style,
+    title: o.title,
+    date: o.date,
+  };
+}
 
 /** 只读预览里的文本复制：优先标准 API，data: iframe / 旧 webview 降级 execCommand。 */
 async function copyPreviewText(host, text) {
@@ -1059,6 +1074,82 @@ export const ModeController = {
     } catch (_) { /* 兜底也失败则静默 */ }
   
   },
+  /** 长按预览：1x 渲染，返回可直接塞进 <img src> 的 data URL */
+  async renderMindmapPngPreview(ctx, payload) {
+    const out = await renderMindmapPng(mindmapPngInput(MindmapFeature, payload), { scale: 1 });
+    return 'data:image/png;base64,' + out.base64;
+  },
+
+  /** 思维子弹「选区 → PNG 分享卡」（v1）。
+   *  选区与展开备注由 MindmapFeature 只读快照传入；渲染走 mindmapExportPng，
+   *  落盘/复制/浏览器下载沿用便签 PNG 同一套桥与目录（mmExportFolder）。 */
+  async exportMindmapPng(ctx, payload) {
+    const { ctrl } = ctx;
+    const p = payload || {};
+    const mm = MindmapFeature;
+    const sm = window.storageManager;
+    const valid = (v) => (v === 'save' || v === 'copy' || v === 'both') ? v : null;
+    let act = valid(p.action);
+    if (!act) {
+      act = (sm && typeof sm.getExportAction === 'function')
+        ? valid(await sm.getExportAction('pngExportAction', 'both'))
+        : valid(window.SettingsModal && window.SettingsModal.pngExportAction);
+      act = act || 'both';
+    }
+    let out;
+    try {
+      out = await renderMindmapPng(mindmapPngInput(mm, p), { scale: 2 });
+    } catch (e) {
+      ctrl._showScreenMsg('PNG 生成失败：' + ((e && e.message) || e), 2200);
+      return;
+    }
+    const wantSave = act !== 'copy';
+    const wantCopy = act !== 'save';
+    // 与便签 PNG 一致：截图只做一次，剪贴板尽早发起，任一失败不阻断另一路
+    const copyPromise = (wantCopy && sm && typeof sm.copyPng === 'function')
+      ? Promise.resolve(sm.copyPng(out.base64)).catch(() => null)
+      : Promise.resolve(null);
+    let savePromise = Promise.resolve(null);
+    let path = '';
+    if (wantSave) {
+      const base = String(p.title || '思维子弹')
+        .replace(/[\\/:*?"<>|]/g, '')
+        .replace(/\s+/g, ' ')
+        .replace(/^[.\s]+|[.\s]+$/g, '')
+        .slice(0, 24) || '思维子弹';
+      const d = new Date();
+      const p2 = (n) => String(n).padStart(2, '0');
+      const stamp = (typeof ctrl._stamp === 'function')
+        ? ctrl._stamp(d)
+        : String(d.getFullYear()) + p2(d.getMonth() + 1) + p2(d.getDate()) +
+          '-' + p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds());
+      const folder = (sm && typeof sm.getExportFolder === 'function')
+        ? await sm.getExportFolder('mmExportFolder', '思维子弹')
+        : ((window.SettingsModal && window.SettingsModal.mmExportFolder) || '思维子弹').replace(/^\/+/, '');
+      path = folder + '/' + base + ' 分享 ' + stamp + '.png';
+      savePromise = (sm && typeof sm.exportPng === 'function')
+        ? Promise.resolve(sm.exportPng(path, out.base64)).catch(() => null)
+        : Promise.resolve(null);
+    }
+    const [saved, copied] = await Promise.all([savePromise, copyPromise]);
+    const copiedOk = !!(copied && copied.ok);
+    if (!wantSave) {
+      // 导图工具条只有「复制」语义，没有可回退的导出菜单，提示必须指向真实可做的事
+      const failMsg = (p.action === 'copy')
+        ? '剪贴板不可用，请检查系统权限或稍后重试'
+        : '剪贴板不可用，可改用「导出到指定位置」';
+      ctrl._showScreenMsg(copiedOk ? '已复制到剪贴板' : failMsg, 2200);
+      return;
+    }
+    const tail = wantCopy ? (copiedOk ? '，已复制到剪贴板' : '（剪贴板不可用，可手动复制）') : '';
+    if (saved && saved.ok) {
+      ctrl._showScreenMsg('已导出到：' + path + tail, 2200);
+    } else {
+      ModeController.downloadPng(path, out.base64);
+      ctrl._showScreenMsg('已通过浏览器下载保存 PNG' + tail, 2200);
+    }
+  },
+
   // (was _exportMindmap)
   async exportMindmap(ctx) {
     const { state, ctrl } = ctx;

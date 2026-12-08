@@ -13,6 +13,8 @@
 //   ③ 按钮高亮必须是「全部」而不是「至少一张」，局部展开不亮，避免误读成「已全展开」。
 const { loadModule } = require('./__helpers__/testUtils');
 
+// _positionNoteCard 的几何口径已抽到共享纯函数；测试里注入真实实现，继续锁定原行为
+global.noteCardBox = loadModule('handlers/features/mindmapNoteCard.js', ['noteCardBox']).noteCardBox;
 const { MindmapFeature } = loadModule('handlers/features/mindmapFeature.js', ['MindmapFeature']);
 const { CanvasZoomUI } = loadModule('services/CanvasZoomUI.js', ['CanvasZoomUI']);
 

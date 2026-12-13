@@ -593,7 +593,7 @@ export class BambooReaderView extends ItemView {
       if (!text) { preview.createDiv({ cls: 'bm-refine-empty', text: '预览' }); return; }
       const comp = new Component();
       comp.load();
-      void MarkdownRenderer.renderMarkdown(text, preview, this._refineNotePath, comp);
+      void MarkdownRenderer.render(this.app, text, preview, this._refineNotePath, comp);
       /* 批注引用块统一成黄色（与正文高亮一致）：只标记文本命中批注引用的 blockquote，
          不误伤用户手写笔记里的普通引用。renderMarkdown 可能异步，rAF 再补一次。 */
       const annoQuotes = parseAnnotationQuotes(area.value);
@@ -1255,8 +1255,8 @@ export class BambooReaderView extends ItemView {
     const foot = pop.createDiv({ cls: 'bm-anno-foot' });
     /* 删除按钮靠左、与主操作分离，避免误触 */
     if (editing) {
+      /* 靠左由 .bm-anno-btn.danger 的 margin-right:auto 承担，不在此写内联样式 */
       const del = foot.createEl('button', { cls: 'bm-anno-btn danger', text: '删除', attr: { type: 'button' } });
-      del.style.marginRight = 'auto';
       del.addEventListener('click', () => {
         this.closeAnnotationPopover();
         void this.removeAnnotationAt(editIndex);

@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.36.24] — 2026-12-13
+
+> 按 Obsidian 官方审核反馈修正源码与 CSS：不再写内联静态样式、按用户偏好删除文件、跟进已弃用 API，并清除 `!important` 与重复属性。
+
+### Fixed
+- 批注删除键不再用 `el.style.marginRight` 写内联静态样式，改由 `.bm-anno-btn.danger` 的 `margin-right:auto` 承担（审核 `no-static-styles-assignment`）。
+- 文件删除改用 `FileManager.trashFile()`，尊重用户在「文件与链接」里选的删除方式（系统回收站 / Obsidian `.trash` / 永久删除），不再由插件强制指定去向。
+- 炼化台预览改用 `MarkdownRenderer.render()`：`renderMarkdown` 已被官方标记弃用。
+
+### Changed
+- 清除本模块 CSS 中全部 `!important`（状态胶囊、导入按钮、预览工具条、批注按钮与输入框、高亮标记等），改用「元素+类」提高特异性；输入框聚焦描边另在元素作用域把 `--text-accent` 中和为透明，即便主题用 `!important` 画 outline 也不会再出现上下两条色线。
+- 删除 `.bm-refine-preview-wrap` 上重复的 `min-height` 声明（前一个值本就未生效）。
+- 批注高亮与聚焦样式经浏览器实测：在模拟 Obsidian 默认样式与「主题使用 `!important`」两种环境下，均无描边泄漏、按钮高度归零、高亮背景透明。
+
 ## [3.36.23] — 2026-12-13
 
 > 资料炼化工作流成型：新增「资料箱」模块（伴生笔记、三态流转、批注、毕业归档），阅读视图可边读边记并回标高亮。

@@ -35,6 +35,13 @@ function makeApi(settingsOverride: Record<string, unknown> = {}) {
         return st ? Object.assign(new TFile(p), { stat: st }) : null;
     };
     vault.getResourcePath = (f: { path: string }) => 'app://res/' + f.path;
+    /* 毕业走 FileManager.trashFile（尊重用户删除偏好），mock 里默认记为成功并留痕，
+       个别用例可覆盖成抛错以验证 partial 分支。 */
+    const trashed: string[] = [];
+    (app as unknown as Record<string, unknown>).fileManager = {
+        trashFile: async (f: { path: string }) => { trashed.push(f.path); },
+    };
+    (app as unknown as Record<string, unknown>).__trashed = trashed;
     app.metadataCache = { getFirstLinkpathDest: () => null };
     app.workspace = { getLeaf: () => ({ openFile: async () => {} }) };
 
@@ -303,9 +310,9 @@ describe('module:graduate —— 资料毕业的原子链路', () => {
     it('trash 失败时如实回报 partial（不静默吞掉仍报全成功）', async () => {
         const ctx = makeApi();
         const send = makeSend(ctx.api, ctx.cw, ctx.sent);
-        const vault = (ctx.api as unknown as { app: { vault: Record<string, unknown> } }).app.vault;
+        const fm = (ctx.api as unknown as { app: { fileManager: Record<string, unknown> } }).app.fileManager;
         // 原文 trash 抛错，伴生笔记正常
-        vault.trash = async (f: { path: string }) => {
+        fm.trashFile = async (f: { path: string }) => {
             if (f.path === '文章写作/p.md') throw new Error('EBUSY');
         };
         ctx.statMap.set('文章写作/p.md', { mtime: 1, ctime: 1, size: 100 });
@@ -328,9 +335,7 @@ describe('module:graduate —— 资料毕业的原子链路', () => {
     it('读笔记→去工作流标记→写归档→trash 原件；目标存在则拒绝且不破坏原件', async () => {
         const ctx = makeApi();
         const send = makeSend(ctx.api, ctx.cw, ctx.sent);
-        const vault = (ctx.api as unknown as { app: { vault: Record<string, unknown> } }).app.vault;
-        const trashed: string[] = [];
-        vault.trash = async (f: { path: string }) => { trashed.push(f.path); };
+        const trashed = (ctx.api as unknown as { app: { __trashed?: string[] } }).app.__trashed as string[];
         // 原文与伴生笔记都要能被 getAbstractFileByPath 找到
         ctx.statMap.set('文章写作/秋水.md', { mtime: 1, ctime: 1, size: 100 });
         ctx.statMap.set('文章写作/炼化/秋水.炼化.md', { mtime: 1, ctime: 1, size: 100 });

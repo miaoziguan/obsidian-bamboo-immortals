@@ -581,12 +581,14 @@ export class AppAPI {
         await self.vaultAdapter.remove(path);
         return true;
       },
-      /* 把文件移进 Obsidian 回收站（不是硬删），给「毕业」留后悔窗口。
-         TFile 不存在（如已外部删除）返回 false；trash 抛错则由调用方决定是否兜底硬删。 */
+      /* 把文件从 vault 移除，给「毕业」留后悔窗口。
+         用 FileManager.trashFile 而非 Vault.trash：前者尊重用户在「文件与链接」里
+         选的删除方式（系统回收站 / Obsidian .trash / 永久删除），后者会强制指定去向。
+         TFile 不存在（如已外部删除）返回 false；抛错则由调用方决定如何提示。 */
       trashVaultFile: async (path) => {
         const tf = self.app.vault.getAbstractFileByPath(normalizePath(path));
         if (!(tf instanceof TFile)) return false;
-        await self.app.vault.trash(tf, false);
+        await self.app.fileManager.trashFile(tf);
         return true;
       },
       readVaultTextIfExists: async (path) => {

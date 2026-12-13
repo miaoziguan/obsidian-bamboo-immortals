@@ -75,8 +75,10 @@ export const MODE_POLICY = {
     id: 'mindmap',
     docKind: 'mindmap',
     screen: { title: '枝连成图', ph: '输入文字新建节点...' },
-    input: { maxLen: MAX_LEN },
-    cardMaxLen: MAX_LEN,
+    input: { maxLen: DRAFT_MAX_LEN },   // 草稿箱上限：导图输入框既要装长节点正文，
+                                        // 也要装整段 Mermaid（中等图轻松超过 500 字，
+                                        // 用单卡上限会被 maxlength 静默截断→连线丢失）
+    cardMaxLen: DRAFT_MAX_LEN,
     meta: '#twMetaMindmap',              // 子弹 · 连线
     ownsStickers: false,
     // 导图有自己的文档、历史与手势：卡片画布的交互（双击归位 / 撤销 / 排版 / 手势）一律让位

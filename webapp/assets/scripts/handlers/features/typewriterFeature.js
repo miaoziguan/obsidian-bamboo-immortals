@@ -2369,6 +2369,20 @@ export const TypewriterFeature = {
     // 提交时由 splitDraft 按块拆卡定级。非写作档不拦（便签/导图没有「整篇导入」语义）；
     // 没有 text/html 时也放行，让浏览器走默认纯文本粘贴。
     input.addEventListener('paste', (e) => {
+      // 导图档粘整段 Mermaid：输入框有 maxlength，浏览器会静默截断导致连线丢失。
+      // 剪贴板里拿到的是**未截断原文**，超过当前上限就转交专用导入浮层（textarea 无上限）。
+      if (this._mode === 'mindmap') {
+        const dtMm = e.clipboardData;
+        const pasted = dtMm ? (dtMm.getData('text/plain') || '') : '';
+        const capMm = Number((ModePolicy.of('mindmap').input || {}).maxLen) || MAX_LEN;
+        if (pasted.length >= capMm && MindmapFeature.isMermaidText(pasted)) {
+          e.preventDefault();
+          if (typeof MindmapFeature.openMermaidImportWith === 'function') {
+            MindmapFeature.openMermaidImportWith(pasted);
+          }
+          return;
+        }
+      }
       if (this._mode !== 'write') return;
       const dt = e.clipboardData;
       if (!dt) return;
@@ -2677,9 +2691,12 @@ export const TypewriterFeature = {
       // 粘贴整段 Mermaid（```mermaid 围栏或首行 flowchart/graph）→ 按导入处理，
       // 而不是把整段图当成一颗子弹的正文。判据见 MindmapImportMermaid.looksLikeMermaid。
       if (MindmapFeature.isMermaidText(text)) {
-        // 输入框 maxlength 会静默截断：已达上限说明原文很可能被切掉，宁可提示也不吞半张图
-        if (text.length >= MAX_LEN) {
-          this._showScreenMsg('图表文本较长已被输入框截断，请用画布缩放条最左的「从 Mermaid 导入」', 3000);
+        // 输入框 maxlength 会静默截断：已达上限说明原文很可能被切掉，宁可提示也不吞半张图。
+        // 用当前档位的真实上限（导图已提到 DRAFT_MAX_LEN），不能用固定的 MAX_LEN ——
+        // 否则 500~20000 之间本可完整导入的图会被误判成「已截断」而拒收。
+        const cap = Number((ModePolicy.of(this._mode).input || {}).maxLen) || MAX_LEN;
+        if (text.length >= cap) {
+          this._showScreenMsg('图表文本已达输入框上限，请用画布缩放条最左的「从 Mermaid 导入」（无字数上限）', 4000);
           return;
         }
         if (!MindmapFeature.importMermaidText(text)) {

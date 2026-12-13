@@ -104,3 +104,45 @@ test('applyModeChrome：抬头 / 元信息 / 机身键语义由策略表驱动',
     expect(ctrl._syncDecoLayer).toHaveBeenCalled();   // 装饰层随档位同步（P1 接线仍在）
   });
 });
+
+test('导图档输入框上限足够装下中等规模 Mermaid（不会被 maxlength 静默截断连线）', () => {
+  const mmCap = MODE_POLICY.mindmap.input.maxLen;
+  // 用户实测样本：13 节点 / 12 连线的贴图共 583 字符，旧上限 500 会被截断
+  const sample = `flowchart LR
+  n0["竹林人皇幡模块设计思路"]
+  style n0 fill:#b58cff
+  n1["核心设计资产"]
+  n2["幡首：兽含太极"]
+  n3["幡体：列表本身"]
+  n4["三段式流转"]
+  n5["让每篇资料知道自己走到哪一步。"]
+  n6["待炼化"]
+  style n6 fill:#5ec8a0
+  n7["炼化中"]
+  style n7 fill:#5ec8a0
+  n8["已炼化"]
+  style n8 fill:#5ec8a0
+  n9["特色"]
+  style n9 fill:#5b9bff
+  n10["伴生笔记导入画中卷MD可视化写作模式"]
+  style n10 fill:#ef8a9c
+  n11["炼化完成的笔记毕业成普通笔记，原文进回收站。"]
+  style n11 fill:#ef8a9c
+  n12["用户自主决定"]
+  style n12 fill:#e6b450
+  n0 --- n1
+  n1 --- n2
+  n1 --- n3
+  n0 --- n4
+  n4 --- n5
+  n5 --- n6
+  n5 --- n7
+  n5 --- n8
+  n0 --- n9
+  n9 --- n10
+  n9 --- n11
+  n11 --- n12`;
+  expect(sample.length).toBeGreaterThan(500);
+  expect(mmCap).toBeGreaterThanOrEqual(sample.length);
+  expect(MODE_POLICY.notes.input.maxLen).toBe(500);   // 便签档单卡上限不变
+});

@@ -1202,6 +1202,20 @@ export const MindmapFeature = {
     return this._importMermaidText(text);
   },
 
+  /**
+   * 从打字机输入框粘贴超长 Mermaid 时转入专用浮层：那个 textarea 无字数上限，
+   * 把未截断原文预填进去，用户点「导入」即可，避免浏览器 maxlength 静默吞掉连线。
+   */
+  openMermaidImportWith(text) {
+    this._openMermaidImport();
+    if (this._mmImportInput) {
+      this._mmImportInput.value = String(text || '');
+      this._mmImportInput.focus();
+      this._mmImportInput.setSelectionRange(this._mmImportInput.value.length, this._mmImportInput.value.length);
+    }
+    this._msg('图表较长，已转入专用导入框（无字数上限），点「导入」即可');
+  },
+
   /** 工具条「复制为 Mermaid」：不落库、不弹目录，直接进剪贴板 */
   async _exportMermaidSelection() {
     const marquee = (this._selSet && this._selSet.size) ? Array.from(this._selSet) : null;

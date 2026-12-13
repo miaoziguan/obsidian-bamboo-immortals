@@ -184,3 +184,20 @@ describe('_focusNodes：把视口对准指定子弹', () => {
     MindmapFeature._focusNodes.call({ ...f, _canvas: null }, ['a']);
   });
 });
+
+describe('openMermaidImportWith（超长 Mermaid 转入专用浮层）', () => {
+  test('把未截断原文预填进无上限 textarea 并聚焦，不经过输入框', () => {
+    const ctx = fixture([], []);
+    const ta = { value: '', focus: jest.fn(), setSelectionRange: jest.fn() };
+    ctx._openMermaidImport = jest.fn(() => { ctx._mmImportInput = ta; });
+    const long = 'flowchart LR\n' + '  n0["节点"]\n'.repeat(60) + '  n0 --- n1';
+
+    MindmapFeature.openMermaidImportWith.call(ctx, long);
+
+    expect(ctx._openMermaidImport).toHaveBeenCalledTimes(1);
+    expect(ta.value).toBe(long);          // 原文完整，未被 500 字上限截断
+    expect(ta.focus).toHaveBeenCalled();
+    expect(ta.setSelectionRange).toHaveBeenCalledWith(long.length, long.length);
+    expect(ctx._msg).toHaveBeenCalledWith(expect.stringContaining('专用导入框'));
+  });
+});

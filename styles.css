@@ -1730,10 +1730,10 @@ html body .workspace-leaf-content[data-type="bamboo-immortals"] .view-header-tit
 .bamboo-reader-view .bm-refine-area::placeholder{color:var(--text-faint,#aaa);}
 /* 聚焦不画描边：Obsidian 与多数主题给输入框的 :focus 加了 accent 色 outline，
    面板 overflow:hidden 裁掉左右后只剩上下两条线。
-   两手并用，都不依赖 !important：
+   两手并用，都不依赖「叹号声明」：
    ① 重复类名把特异性堆到（0,5,1），压过常规 textarea:focus 规则；
-   ② 在元素作用域内把 --text-accent 中和成 transparent —— 即使对方用 !important
-      画 outline:2px solid var(--text-accent)，颜色也解析为透明，描边自然不可见。
+   ② 在元素作用域内把 --text-accent 中和成 transparent —— 即使对方用最高优先级的
+      outline:2px solid var(--text-accent)，颜色也解析为透明，描边自然不可见。
       变量是在元素上重新定义，比 :root/.theme 上的继承值更近，因此必然生效。 */
 .bamboo-reader-view .bm-refine .bm-refine-area.bm-refine-area:focus,
 .bamboo-reader-view .bm-refine .bm-refine-area.bm-refine-area:focus-visible{

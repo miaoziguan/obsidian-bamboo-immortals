@@ -1,11 +1,11 @@
 import {
   ItemView, WorkspaceLeaf, MarkdownRenderer, MarkdownView, Component, TFile, TFolder,
-  normalizePath, setIcon, Notice,
+  normalizePath, setIcon, Notice, requestUrl,
 } from 'obsidian';
 import type BambooReviewPlugin from '../../main';
 import { diffLocalDays } from '../utils/dateUtils';
 import { preprocessMarkdown } from '../utils/markdownPreprocess';
-import { planIframe } from '../utils/iframeNormalize';
+import { planIframe, planSandbox } from '../utils/iframeNormalize';
 import { base64ToArrayBuffer } from '../utils/base64';
 import { renderSelectionPng, DEFAULT_PAPER } from '../utils/selectionExportPng';
 import { PAPER_PRESETS, hexToOklch, oklchToHex } from '../utils/paperColor';
@@ -16,6 +16,15 @@ import { PAPER_TEXTURE_LABELS, type PaperTexture } from '../utils/paperTexture';
 interface EyeDropperLike { open(): Promise<{ sRGBHex: string }>; }
 declare global { interface Window { EyeDropper?: new () => EyeDropperLike; } }
 import { shouldNotifyPunct } from '../utils/mixedPunctuation';
+import {
+  parseAnnotationQuotes,
+  insertAnnotation,
+  findAllOccurrences,
+  parseAnnotationEntries,
+  updateAnnotation,
+  removeAnnotation,
+  refineNotePath,
+} from '../utils/annotationNotes';
 
 export const VIEW_TYPE_BAMBOO_READER = 'bamboo-reader';
 
@@ -156,20 +165,35 @@ function formatUpdateTime(ms: number): string {
 
 export class BambooReaderView extends ItemView {
   static pendingPath: string | null = null;
+  /** 打开文章的来源模块：dossier 用「资料炼化工作流」标题，其余沿用博客阅读 */
+  static pendingSource: string | null = null;
+
+  /** YouTube 可达性探测结果缓存（跨实例共享：同一网络下结论一致，60s 内复用） */
+  private static _youtubeProbe: { ok: boolean; at: number } | null = null;
 
   private plugin: BambooReviewPlugin;
 
   private _path = '';
+  private _source: string | null = null;
   private _renderComp: Component | null = null;
   private _opened = false;
   private _container: HTMLElement | null = null;
 
   private _contentEl: HTMLElement | null = null;
   private _bodyEl: HTMLElement | null = null;
+  /** 炼化状态胶囊（仅资料来源）：写入原文 frontmatter 的 bamboo-dossier.status */
+  private _statusBtns: HTMLButtonElement[] = [];
+  private _status = '';
+  /** 炼化台：textarea + 实时预览，笔记按文章存为伴生 md（每篇一份） */
+  private _refineArea: HTMLTextAreaElement | null = null;
+  private _refineNotePath: string = '';
+  private _refineSaveTimer: number | null = null;
   /** 分享卡纸色：实例字段负责即时预览，初值来自持久化设置 */
   private _selPaper = DEFAULT_PAPER; // #RRGGBB
   /** 分享卡纸纹：实例字段负责即时预览，初值来自持久化设置 */
   private _selTexture: PaperTexture = 'xuan';
+  /** 分享卡是否附带匹配到的批注（默认关，持久化到 blog.moduleData） */
+  private _selWithAnnotation = false;
   /** 兜底观察器：MarkdownRenderer 分段插入 HTML 块时，用于后续补做 iframe 归一化 */
   private _iframeMo: MutationObserver | null = null;
   private _index: IndexEntry[] | null = null;
@@ -192,6 +216,12 @@ export class BambooReaderView extends ItemView {
   private _focusExitHandler: ((e: KeyboardEvent) => void) | null = null;
   /** 选区「导出为图片」弹出菜单（点击别处/Esc 关闭） */
   private _selExportMenu: HTMLElement | null = null;
+  /** 分享卡菜单注册的 document 监听，必须在关闭时清理（否则残留 mousedown/keydown 会干扰后续浮层） */
+  private _selMenuOutside: ((e: MouseEvent) => void) | null = null;
+  private _selMenuKey: ((e: KeyboardEvent) => void) | null = null;
+  /** 批注输入浮层（与分享卡菜单互斥，独立生命周期） */
+  private _annoPop: HTMLElement | null = null;
+  private _annoPopOutside: ((e: MouseEvent) => void) | null = null;
   /** 专注模式进入前左右侧栏的折叠态（退出时按此恢复；null = 当前不在专注态） */
   private _focusPrev: { left: boolean; right: boolean } | null = null;
 
@@ -205,6 +235,7 @@ export class BambooReaderView extends ItemView {
     else if (savedTexture === 'none' || savedTexture === 'xuan' || savedTexture === 'grid' || savedTexture === 'dot') {
       this._selTexture = savedTexture;
     }
+    this._selWithAnnotation = (plugin.settings.moduleData?.blog?.shareCardWithAnnotation) === true;
   }
 
   getViewType(): string {
@@ -212,7 +243,7 @@ export class BambooReaderView extends ItemView {
   }
 
   getDisplayText(): string {
-    return '竹林博客阅读';
+    return this._source === 'dossier' ? '资料炼化工作流' : '竹林博客阅读';
   }
 
   getIcon(): string {
@@ -224,18 +255,25 @@ export class BambooReaderView extends ItemView {
   }
 
   getState(): Record<string, unknown> {
-    return { path: this._path };
+    /* 必须持久化 source：否则重启/布局恢复后 _source=null，标题退回博客、
+       侧栏按钮也按来源判断错误（从资料箱点开的文章会跳回博客模块）。 */
+    return { path: this._path, source: this._source };
   }
 
   async setState(state: Record<string, unknown>): Promise<void> {
     if (state && typeof state === 'object' && typeof state.path === 'string') {
       this._path = state.path;
+      this._source = typeof state.source === 'string' ? state.source : BambooReaderView.pendingSource;
       BambooReaderView.pendingPath = null;
+      BambooReaderView.pendingSource = null;
     } else if (BambooReaderView.pendingPath) {
       this._path = BambooReaderView.pendingPath;
+      this._source = BambooReaderView.pendingSource;
       BambooReaderView.pendingPath = null;
+      BambooReaderView.pendingSource = null;
     }
     if (this._opened && this._container) {
+      this._container.toggleClass('is-dossier', this._source === 'dossier');
       void this.render(this._container);
     }
   }
@@ -244,6 +282,8 @@ export class BambooReaderView extends ItemView {
     const container = this.containerEl.children[1] as HTMLElement;
     container.empty();
     container.addClass('bamboo-reader-view');
+    /* 资料炼化工作流：正文靠左，右侧留白给未来功能；博客阅读保持居中 */
+    container.toggleClass('is-dossier', this._source === 'dossier');
     this._container = container;
     this._opened = true;
     // 不再自动恢复上次的专注模式：否则顶栏(工具)与目录会被隐藏，造成“工具丢失”的错觉
@@ -266,6 +306,7 @@ export class BambooReaderView extends ItemView {
 
   async onClose(): Promise<void> {
     this.closeSelectionExportMenu();
+    this.closeAnnotationPopover();
     this._renderComp?.unload();
     this._renderComp = null;
     this._iframeMo?.disconnect();
@@ -273,6 +314,11 @@ export class BambooReaderView extends ItemView {
     if (this._scrollSaveTimer !== null) {
       window.clearTimeout(this._scrollSaveTimer);
       this._scrollSaveTimer = null;
+    }
+    if (this._refineSaveTimer !== null) {
+      window.clearTimeout(this._refineSaveTimer);
+      this._refineSaveTimer = null;
+      void this.saveRefineNote();
     }
     if (this._focusExitHandler) {
       document.removeEventListener('keydown', this._focusExitHandler);
@@ -310,12 +356,19 @@ export class BambooReaderView extends ItemView {
       return;
     }
 
-    // 骨架：layout 作为唯一滚动容器（grid：顶栏跨内容列吸顶、TOC 置于右列，与竹杖芒鞋对齐）
+    /* 骨架：bm-layout 是 grid 外壳（顶栏跨内容列、TOC 置右列），本身不滚动；
+       真正的滚动容器是 bm-content —— 这样顶栏与右侧炼化台/目录常驻，正文在中间列内部滚动，
+       才能「左边读、右边写」。 */
     const layout = container.createDiv({ cls: 'bm-layout' });
-    this._contentEl = layout;
     const topbar = layout.createDiv({ cls: 'bm-topbar' });
-    this.renderToolbar(topbar);
-    const content = layout.createDiv({ cls: 'bm-content' });
+    const toolbar = this.renderToolbar(topbar);
+    /* 炼化状态胶囊：挂进 bm-toolbar 本身，与按钮同一行，不另占一行 */
+    if (this._source === 'dossier') await this.renderStatusCapsules(toolbar, file);
+    /* 正文列包裹层：不滚动、承接 grid-area:content，FAB 挂在这里才能定位在正文列右下角
+       （若挂在 layout 上会跑到整个视图右下角，即炼化台那一侧）。 */
+    const contentWrap = layout.createDiv({ cls: 'bm-content-wrap' });
+    const content = contentWrap.createDiv({ cls: 'bm-content' });
+    this._contentEl = content;
     const bodyWrap = content.createDiv({ cls: 'bm-body-wrap' });
     const loading = bodyWrap.createDiv({ cls: 'bm-loading' });
     loading.createDiv({ cls: 'bm-spinner' });
@@ -327,11 +380,16 @@ export class BambooReaderView extends ItemView {
       const processed = preprocessMarkdown(stripFrontmatter(raw));
 
       bodyWrap.empty();
-      this.renderHeader(topbar, meta);
+      /* header 从 topbar 挪进正文列：topbar 跨两列而正文只占一列，
+         header 留在 topbar 会相对整个宽度居中、与正文左边缘错位。 */
+      this.renderHeader(bodyWrap, meta);
 
       const body = bodyWrap.createDiv({ cls: 'bm-reader-body markdown-preview-view' });
       this._bodyEl = body;
       await MarkdownRenderer.render(this.app, processed, body, this._path, this._renderComp);
+
+      // 点击正文里的批注高亮 → 定位到炼化台对应批注
+      body.addEventListener('click', (e) => this.onAnnotationClick(e));
 
       // 选中文字右键 → 套便签市场 paper 皮肤导出 PNG（宿主侧实现，blog.js 拿不到正文 DOM）
       body.addEventListener('contextmenu', (e) => this.onBodyContextMenu(e));
@@ -356,6 +414,9 @@ export class BambooReaderView extends ItemView {
       // 嵌入媒体归一化：协议相对 URL 补 https、属性宽高转 aspect-ratio
       this.normalizeIframes(body);
 
+      // 外链视频打不开时直接说明是网络问题（探测是异步的，不阻塞正文渲染）
+      void this.warnIfVideoUnreachable(body);
+
       // 代码块增强（语言标签 + 复制 + 行号）
       body.querySelectorAll('pre').forEach((pre) => this.enhanceCode(pre));
 
@@ -370,16 +431,26 @@ export class BambooReaderView extends ItemView {
         this._headingElements.push({ id, el: el as HTMLElement });
       });
 
-      // TOC 侧栏
+      // TOC：资料来源时并入右栏工作台上半区，因此先于炼化台渲染（DOM 顺序 = 视觉顺序）
       const toc = this.extractToc(processed);
       if (toc.length >= 2) this.renderToc(layout, toc);
 
-      // 上/下篇（时间流）与相关阅读（主题网）彼此独立，各自决定是否渲染
-      this.renderPrevNext(bodyWrap);
-      this.renderRelated(bodyWrap);
+      // 炼化台（仅资料来源）：右栏工作台下半区，边读边写伴生 md 笔记
+      if (this._source === 'dossier') {
+        await this.renderRefining(layout, file);
+        // 正文回标高亮：把已有批注的原文标出来（需 _refineNotePath，故在炼化台之后）
+        await this.renderAnnotationHighlights(file);
+      }
+
+      // 上/下篇（时间流）与相关阅读（主题网）只服务博客阅读；
+      // 资料炼化视图是「一篇原文 + 右栏炼化台」的专注工作流，导航块会干扰且取错索引，故不渲染。
+      if (this._source !== 'dossier') {
+        this.renderPrevNext(bodyWrap);
+        this.renderRelated(bodyWrap);
+      }
 
       // 浮动 FAB（挂到 layout 而非滚动内容里，确保固定在视图右下角、不随滚动移动）
-      const fab = layout.createDiv({ cls: 'bm-fab' });
+      const fab = contentWrap.createDiv({ cls: 'bm-fab' });
       this._fabEl = fab;
       fab.createEl('button', { cls: 'bm-fab-btn', text: '↑', attr: { title: '回到顶部' } })
         .addEventListener('click', () => this.scrollTo('top'));
@@ -391,16 +462,246 @@ export class BambooReaderView extends ItemView {
 
       // 滚动监听
       this._scrollHandler = () => this.onScroll();
-      layout.addEventListener('scroll', this._scrollHandler, { passive: true });
+      content.addEventListener('scroll', this._scrollHandler, { passive: true });
 
       // 恢复阅读进度
       const saved = this.loadProgress(this._path);
-      if (saved) layout.scrollTop = saved;
+      if (saved) content.scrollTop = saved;
       this.onScroll();
     } catch (err) {
       bodyWrap.empty();
       this.showError(bodyWrap, '加载失败：' + (err instanceof Error ? err.message : '未知错误'));
     }
+  }
+
+  /* ── 炼化状态（资料箱来源） ── */
+  private static readonly STATUS_OPTIONS: Array<{ key: string; label: string }> = [
+    { key: 'todo', label: '待炼化' },
+    { key: 'reading', label: '炼化中' },
+    { key: 'done', label: '已炼化' },
+  ];
+
+  private async renderStatusCapsules(bar: HTMLElement, file: TFile): Promise<void> {
+    let status = 'todo';
+    try {
+      const raw = await this.app.vault.read(file);
+      const fmEnd = raw.startsWith('---') ? raw.indexOf('\n---', 3) : -1;
+      if (fmEnd > 0) {
+        const block = raw.slice(4, fmEnd);
+        const inDossier = /^bamboo-dossier\s*:\s*$/m.test(block);
+        if (inDossier) {
+          const m = block.match(/^\s+status\s*:\s*(.*)$/m);
+          if (m) {
+            const v = m[1].trim().replace(/^['"]|['"]$/g, '');
+            if (['todo', 'reading', 'done'].includes(v)) status = v;
+          }
+        }
+      }
+    } catch { /* 读失败按待炼化 */ }
+    this._status = status;
+
+    const group = bar.createDiv({ cls: 'bm-status-caps' });
+    this._statusBtns = [];
+    for (const opt of BambooReaderView.STATUS_OPTIONS) {
+      const btn = group.createEl('button', {
+        cls: 'bm-status-cap' + (opt.key === status ? ' is-on' : ''),
+        text: opt.label,
+        attr: { title: '设为「' + opt.label + '」（同步资料箱）', 'data-status': opt.key },
+      });
+      btn.addEventListener('click', () => void this.setDossierStatus(file, opt.key));
+      this._statusBtns.push(btn);
+    }
+  }
+
+  /** 写 frontmatter 的 bamboo-dossier.status，并广播给资料箱模块即时刷新 */
+  private async setDossierStatus(file: TFile, status: string): Promise<void> {
+    if (status === this._status) return;
+    const prev = this._status;
+    this._status = status;
+    this._statusBtns.forEach((b) => b.toggleClass('is-on', b.getAttribute('data-status') === status));
+    try {
+      await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+        const dossier = frontmatter['bamboo-dossier'];
+        const block: Record<string, unknown> = (dossier && typeof dossier === 'object' && !Array.isArray(dossier))
+          ? (dossier as Record<string, unknown>) : {};
+        block.status = status;
+        frontmatter['bamboo-dossier'] = block;
+      });
+    } catch {
+      this._status = prev;
+      this._statusBtns.forEach((b) => b.toggleClass('is-on', b.getAttribute('data-status') === prev));
+      new Notice('状态写入失败');
+      return;
+    }
+    this.plugin.broadcastDossierStatus?.(file.path, status);
+  }
+
+  /* ── 炼化台 ── */
+  /** 伴生笔记路径：<root>/<原文在资料根目录下的相对目录>/<原文名>.炼化.md；与原文一一对应，进 vault 可搜索/反链 */
+  private refineNotePath(file: TFile): string {
+    /* 伴生笔记目录归资料模块管理（设置页也在模块内），宿主只读取结果 */
+    const dossierData = this.plugin.settings.moduleData?.dossier;
+    const root = typeof dossierData?.noteRoot === 'string' ? dossierData.noteRoot : '';
+    const rootFolder = typeof dossierData?.rootFolder === 'string' ? dossierData.rootFolder : '';
+    return refineNotePath(file.path, root.trim(), rootFolder.trim());
+  }
+
+  private async renderRefining(layout: HTMLElement, file: TFile): Promise<void> {
+    const panel = layout.createDiv({ cls: 'bm-refine' });
+    const head = panel.createDiv({ cls: 'bm-refine-head' });
+    head.createSpan({ text: '炼化台' });
+    const saveState = head.createSpan({ cls: 'bm-refine-state', text: '' });
+    /* 一键把炼化笔记导入画中卷 MD 写作模式（复用宿主现成的快照导入通道） */
+    head.createEl('button', {
+      cls: 'bm-refine-import',
+      text: '导入画中卷',
+      attr: { type: 'button', title: '把当前炼化笔记作为快照导入画中卷·MD 可视化写作模式' },
+    }).addEventListener('click', () => void this.importRefineToScroll());
+    panel.createDiv({ cls: 'bm-refine-hint', text: '边读边记 · 自动保存为伴生笔记' });
+
+    /* Markdown 快捷工具条：紧贴输入框上方，点完保持焦点与光标 */
+    const mdbar = panel.createDiv({ cls: 'bm-mdbar' });
+    /* label 为文字字形，icon 为 Obsidian 内置 lucide 图标（emoji 会渲染成彩色、与字形不搭） */
+    const MD_TOOLS: Array<{ label?: string; icon?: string; hint: string; apply: string }> = [
+      { label: 'B', hint: '加粗 **文字**', apply: 'bold' },
+      { label: 'I', hint: '斜体 *文字*', apply: 'italic' },
+      { label: '#', hint: '标题：点一次加一个 #（最多 6 级）', apply: 'h2' },
+      { label: '—', hint: '无序列表', apply: 'list' },
+      { label: '❝', hint: '引用', apply: 'quote' },
+      { icon: 'link', hint: '链接 [文字](地址)', apply: 'link' },
+      { label: '</>', hint: '行内代码', apply: 'code' },
+    ];
+    const area = panel.createEl('textarea', { cls: 'bm-refine-area', attr: { placeholder: '在此写下炼化笔记（Markdown）…', spellcheck: 'false' } });
+    /* 预览区加标签栏（与「炼化台」同款），渲染目标用内层，避免 updatePreview 清空时把标签一起抹掉 */
+    const previewWrap = panel.createDiv({ cls: 'bm-refine-preview-wrap' });
+    previewWrap.createDiv({ cls: 'bm-refine-preview-head', text: '笔记预览' });
+    const preview = previewWrap.createDiv({ cls: 'bm-refine-preview' });
+    this._refineArea = area;
+    this._refineNotePath = this.refineNotePath(file);
+
+    // 读取已有笔记（不存在则空）
+    let initial = '';
+    const existing = this.app.vault.getAbstractFileByPath(this._refineNotePath);
+    if (existing instanceof TFile) {
+      try { initial = await this.app.vault.read(existing); } catch { initial = ''; }
+    }
+    area.value = initial;
+
+    const updatePreview = (): void => {
+      preview.empty();
+      const text = area.value.trim();
+      if (!text) { preview.createDiv({ cls: 'bm-refine-empty', text: '预览' }); return; }
+      const comp = new Component();
+      comp.load();
+      void MarkdownRenderer.renderMarkdown(text, preview, this._refineNotePath, comp);
+      /* 批注引用块统一成黄色（与正文高亮一致）：只标记文本命中批注引用的 blockquote，
+         不误伤用户手写笔记里的普通引用。renderMarkdown 可能异步，rAF 再补一次。 */
+      const annoQuotes = parseAnnotationQuotes(area.value);
+      const markAnnoQuotes = (): void => {
+        preview.querySelectorAll('blockquote').forEach((bq) => {
+          const t = (bq.textContent || '').trim();
+          if (annoQuotes.some((q) => q.split('\n').some((line) => line.trim() && t.includes(line.trim())))) {
+            bq.addClass('bm-anno-quote');
+          }
+        });
+      };
+      markAnnoQuotes();
+      window.requestAnimationFrame(markAnnoQuotes);
+      /* renderMarkdown 异步完成较晚时兜底：50ms 再标一次（低成本、幂等） */
+      window.setTimeout(markAnnoQuotes, 50);
+    };
+    updatePreview();
+
+    /* 工具条：围绕 textarea 的 selectionStart/End 做插入或包裹，保持焦点与光标位置 */
+    const applyMd = (kind: string): void => {
+      const start = area.selectionStart, end = area.selectionEnd;
+      const val = area.value;
+      const sel = val.slice(start, end);
+      let ins = '', caretStart = start, caretEnd = start;
+      switch (kind) {
+        case 'bold': case 'italic': case 'code': {
+          const mark = kind === 'bold' ? '**' : kind === 'italic' ? '*' : '`';
+          const text = sel || (kind === 'code' ? '代码' : '文字');
+          ins = mark + text + mark;
+          caretStart = start + mark.length;
+          caretEnd = caretStart + text.length;
+          break;
+        }
+        case 'h2': case 'list': case 'quote': {
+          const lineStart = val.lastIndexOf('\n', start - 1) + 1;
+          if (kind === 'h2') {
+            /* 标题：每次只加一个 #，连点 1→6 级；超过 6 级回到 1 级循环 */
+            const line = val.slice(lineStart);
+            const hashes = (line.match(/^#+/) || [''])[0].length;
+            if (hashes >= 6) {
+              /* 把行首 ###### 替换成 #，选区相应前移 5 */
+              area.setRangeText('#', lineStart, lineStart + 6, 'end');
+              area.focus();
+              area.setSelectionRange(start - 5, end - 5);
+            } else {
+              area.setRangeText('#', lineStart, lineStart, 'end');
+              area.focus();
+              area.setSelectionRange(start + 1, end + 1);
+            }
+            area.dispatchEvent(new Event('input', { bubbles: true }));
+            return;
+          }
+          const prefix = kind === 'list' ? '- ' : '> ';
+          area.setRangeText(prefix, lineStart, lineStart, 'end');
+          area.focus();
+          area.setSelectionRange(start + prefix.length, end + prefix.length);
+          area.dispatchEvent(new Event('input', { bubbles: true }));
+          return;
+        }
+        case 'link': {
+          const text = sel || '文字';
+          ins = '[' + text + '](地址)';
+          caretStart = start + 1;
+          caretEnd = caretStart + text.length;
+          break;
+        }
+      }
+      area.setRangeText(ins, start, end, 'end');
+      area.focus();
+      area.setSelectionRange(caretStart, caretEnd);
+      area.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    for (const tool of MD_TOOLS) {
+      const btn = mdbar.createEl('button', { cls: 'bm-md-btn', attr: { title: tool.hint, type: 'button' } });
+      if (tool.icon) setIcon(btn, tool.icon);
+      else btn.setText(tool.label ?? '');
+      btn.addEventListener('mousedown', (e) => e.preventDefault());  // 防止点击抢走 textarea 焦点
+      btn.addEventListener('click', () => applyMd(tool.apply));
+    }
+
+    area.addEventListener('input', () => {
+      updatePreview();
+      saveState.textContent = '编辑中…';
+      if (this._refineSaveTimer !== null) window.clearTimeout(this._refineSaveTimer);
+      this._refineSaveTimer = window.setTimeout(() => {
+        void this.saveRefineNote().then((ok) => {
+          saveState.textContent = ok ? '已保存' : '保存失败';
+          window.setTimeout(() => { saveState.textContent = ''; }, 1600);
+        });
+      }, 600);
+    });
+  }
+
+  /** 写盘：已有则 modify，不存在则 create（含 炼化/ 目录自动创建） */
+  private async saveRefineNote(): Promise<boolean> {
+    const text = this._refineArea?.value ?? '';
+    const path = this._refineNotePath;
+    if (!path) return false;
+    try {
+      const existing = this.app.vault.getAbstractFileByPath(path);
+      if (existing instanceof TFile) await this.app.vault.modify(existing, text);
+      else {
+        const dir = path.substring(0, path.lastIndexOf('/'));
+        if (dir && !this.app.vault.getAbstractFileByPath(dir)) await this.app.vault.createFolder(dir);
+        await this.app.vault.create(path, text);
+      }
+      return true;
+    } catch { return false; }
   }
 
   private showError(container: HTMLElement, msg: string): void {
@@ -411,7 +712,8 @@ export class BambooReaderView extends ItemView {
   }
 
   /* ── 工具栏 ── */
-  private renderToolbar(bar: HTMLElement): void {
+  /** 返回工具条本体，供状态胶囊挂载（胶囊必须是 bm-toolbar 的子节点，否则会另起一行） */
+  private renderToolbar(bar: HTMLElement): HTMLElement {
     const tb = bar.createDiv({ cls: 'bm-toolbar' });
     const back = tb.createEl('button', { cls: 'bm-rbtn', text: '☰ 侧栏', attr: { title: '展开/折叠博客侧栏（保留当前阅读页）' } });
     this._sidebarBtn = back;
@@ -434,18 +736,26 @@ export class BambooReaderView extends ItemView {
     toc.addEventListener('click', () => this.toggleToc());
     const open = tb.createEl('button', { cls: 'bm-rbtn primary', text: '↗ Obsidian', attr: { title: '在 Obsidian 打开原文' } });
     open.addEventListener('click', () => void this.openInObsidian());
+    /* 刷新文章放最右（状态胶囊之前）：原文/笔记/批注在 Obsidian 外部改动后手动重载并重算高亮。
+       胶囊用 margin-left:auto 推到最右，所以此按钮正好落在「Obsidian」与胶囊之间。 */
+    const refresh = tb.createEl('button', { cls: 'bm-rbtn', text: '刷新文章', attr: { title: '重新加载原文、炼化笔记与批注高亮（会先保存未落盘的编辑）' } });
+    refresh.addEventListener('click', () => void this.refreshArticle());
+    return tb;
   }
 
   /**
-   * 侧栏开关（「☰ 侧栏」按钮）：左栏未展开 → 打开博客模块（openModuleLeftSidebar 连同展开左栏）；
-   * 左栏已展开 → 折叠左栏。阅读页始终保留在中央。切换后同步按钮高亮态。
+   * 侧栏开关（「☰ 侧栏」按钮）：左栏未展开 → 打开「来源模块」（本文从哪个模块点开的就连带展开哪个）；
+   * 左栏已展开 → 折叠左栏。阅读页始终保留在中央。
+   * 来源为 dossier（资料炼化工作流）时打开资料箱，其余（含从博客打开 / 无来源）仍打开博客模块——
+   * 否则从资料箱点开文章后点侧栏会跳回博客，与当前工作流的上下文不符。
    */
   private async toggleSidebar(): Promise<void> {
     const left = this.leftSplit();
     if (!left) return;
     if (left.collapsed) {
       try {
-        await this.plugin.openModuleLeftSidebar(BLOG_MODULE_ID);
+        const moduleId = this._source === 'dossier' ? 'dossier' : BLOG_MODULE_ID;
+        await this.plugin.openModuleLeftSidebar(moduleId);
       } catch {
         // 打开侧栏失败不应阻塞交互
       }
@@ -893,6 +1203,344 @@ export class BambooReaderView extends ItemView {
   private closeSelectionExportMenu(): void {
     this._selExportMenu?.remove();
     this._selExportMenu = null;
+    if (this._selMenuOutside) {
+      document.removeEventListener('mousedown', this._selMenuOutside, true);
+      this._selMenuOutside = null;
+    }
+    if (this._selMenuKey) {
+      document.removeEventListener('keydown', this._selMenuKey, true);
+      this._selMenuKey = null;
+    }
+  }
+
+  /* ── 批注（仅资料箱来源） ── */
+  private closeAnnotationPopover(): void {
+    this._annoPop?.remove();
+    this._annoPop = null;
+    if (this._annoPopOutside) {
+      document.removeEventListener('mousedown', this._annoPopOutside, true);
+      this._annoPopOutside = null;
+    }
+  }
+
+  /**
+   * 批注输入浮层：展示被批注的原文，输入想法后可留空（只标记）。
+   * 传 editIndex（1 起）时为「编辑已有批注」：预填原想法、按钮变「更新」并多出「删除」。
+   */
+  private showAnnotationPopover(x: number, y: number, quote: string, editIndex?: number, editComment?: string): void {
+    this.closeAnnotationPopover();
+    const pop = document.body.createDiv({ cls: 'bm-anno-pop' });
+    pop.setAttribute('role', 'dialog');
+    /* 浮层挂 document.body，继承不到 .bamboo-reader-view 上的竹青变量：
+       --bm-bamboo 为空会让保存按钮背景失效、--background-primary 又是深色 → 按钮隐形。
+       显式把视图上的主题变量复制到浮层，保证配色与用户滑块一致。 */
+    const viewStyle = getComputedStyle(this.containerEl);
+    for (const v of ['--bm-hue', '--bm-lightness-offset', '--bm-bamboo', '--bm-bamboo-deep', '--bm-bamboo-light', '--bm-bamboo-pale']) {
+      const val = viewStyle.getPropertyValue(v).trim();
+      if (val) pop.style.setProperty(v, val);
+    }
+    const editing = typeof editIndex === 'number' && editIndex > 0;
+    /* 标题不再显示序号（批注已无编号）：编辑态用引用原文前缀帮助辨认是哪一条 */
+    const headText = editing
+      ? '批注 · 编辑' + (quote ? '「' + quote.replace(/\s+/g, ' ').slice(0, 12) + (quote.length > 12 ? '…' : '') + '」' : '')
+      : '批注';
+    pop.createDiv({ cls: 'bm-anno-h', text: headText });
+    const quoteEl = pop.createDiv({ cls: 'bm-anno-quote' });
+    quoteEl.setText(quote.length > 160 ? quote.slice(0, 160) + '…' : quote);
+    const input = pop.createEl('textarea', {
+      cls: 'bm-anno-input',
+      attr: { placeholder: '写下你的想法（可留空，仅标记）', rows: '3' },
+    });
+    if (editing && editComment) input.value = editComment;
+    const foot = pop.createDiv({ cls: 'bm-anno-foot' });
+    /* 删除按钮靠左、与主操作分离，避免误触 */
+    if (editing) {
+      const del = foot.createEl('button', { cls: 'bm-anno-btn danger', text: '删除', attr: { type: 'button' } });
+      del.style.marginRight = 'auto';
+      del.addEventListener('click', () => {
+        this.closeAnnotationPopover();
+        void this.removeAnnotationAt(editIndex);
+      });
+    }
+    const cancel = foot.createEl('button', { cls: 'bm-anno-btn', text: '取消', attr: { type: 'button' } });
+    const save = foot.createEl('button', {
+      cls: 'bm-anno-btn primary',
+      text: editing ? '更新' : '保存',
+      attr: { type: 'button' },
+    });
+
+    cancel.addEventListener('click', () => this.closeAnnotationPopover());
+    save.addEventListener('click', () => {
+      const comment = input.value.trim();
+      this.closeAnnotationPopover();
+      if (editing) void this.updateAnnotationAt(editIndex, comment);
+      else void this.appendAnnotationToNote(quote, comment);
+    });
+    input.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); this.closeAnnotationPopover(); return; }
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save.click(); }
+    });
+
+    document.body.appendChild(pop);
+    /* 定位：以右键点为锚，超出视口则回收（fixed 挂 body，避免容器 transform 干扰） */
+    const reposition = (): void => {
+      if (!pop.isConnected) return;
+      const r = pop.getBoundingClientRect();
+      const vw = window.innerWidth, vh = window.innerHeight;
+      let left = x, top = y;
+      if (left + r.width > vw - 8) left = Math.max(8, vw - r.width - 8);
+      if (top + r.height > vh - 8) top = Math.max(8, vh - r.height - 8);
+      pop.style.left = left + 'px';
+      pop.style.top = top + 'px';
+    };
+    reposition();
+    window.requestAnimationFrame(reposition);
+    this._annoPop = pop;
+
+    /* 不用外部 mousedown 关闭浮层：Obsidian 里 mousedown(capture) 常在菜单/浮层点击时
+       先于 click 触发，容易把浮层提前移除、导致「保存」按钮 click 落空（批注写不进去）。
+       只保留取消 / 保存 / Esc 三个明确出口。 */
+    window.setTimeout(() => input.focus(), 0);
+  }
+
+  /**
+   * 正文回标高亮：读伴生笔记「## 批注」节里的引用原文，在正文文本中匹配并加淡色底。
+   *
+   * 匹配是文本级的（批注引用本身是纯文本，正文渲染后也是纯文本）。逐行匹配而非整段匹配：
+   * 多段引用在笔记里是「> 行1\n> 行2」，而正文里各段之间隔着块级元素，整段匹配必然失败。
+   * 匹配不到（原文改动 / 同句被删）时静默跳过——只退化为无高亮，不报错、不影响阅读。
+   */
+  private async renderAnnotationHighlights(file: TFile): Promise<void> {
+    const body = this._bodyEl;
+    if (!body || !body.isConnected) return;
+
+    /* 重复调用时先清掉旧高亮，避免叠加（unwarp 后文本节点还原） */
+    body.querySelectorAll('mark.bm-anno-hl').forEach((m) => {
+      const parent = m.parentNode;
+      if (!parent) return;
+      while (m.firstChild) parent.insertBefore(m.firstChild, m);
+      parent.removeChild(m);
+      parent.normalize();
+    });
+
+    const notePath = this._refineNotePath || this.refineNotePath(file);
+    const noteFile = this.app.vault.getAbstractFileByPath(notePath);
+    if (!(noteFile instanceof TFile)) return;
+
+    let content = '';
+    try { content = await this.app.vault.read(noteFile); } catch { return; }
+
+    const quotes = parseAnnotationQuotes(content);
+    if (!quotes.length) return;
+
+    for (const quote of quotes) {
+      for (const line of quote.split('\n')) {
+        const needle = line.trim();
+        if (needle.length < 2) continue;
+        this.highlightTextInBody(body, needle);
+      }
+    }
+  }
+
+  /** 在正文里把 needle 的每处出现包成 <mark.bm-anno-hl>（跨行内元素时按文本节点分段） */
+  private highlightTextInBody(body: HTMLElement, needle: string): void {
+    /* 1. 收集正文纯文本，并记录每个文本节点在拼接串里的区间 */
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    const nodes: Array<{ n: Text; s: number; e: number }> = [];
+    let full = '';
+    let cur: Node | null;
+    while ((cur = walker.nextNode())) {
+      const t = cur as Text;
+      if (t.parentElement?.closest('mark.bm-anno-hl')) continue;  // 已高亮的不重复处理
+      const s = full.length;
+      full += t.data;
+      nodes.push({ n: t, s, e: s + t.data.length });
+    }
+    if (!full) return;
+
+    const hits = findAllOccurrences(full, needle);
+    if (!hits.length) return;
+
+    /* 2. 从后往前包：后面先改，前面记录的偏移仍然有效 */
+    for (let h = hits.length - 1; h >= 0; h--) {
+      const hs = hits[h];
+      const he = hs + needle.length;
+      for (const r of nodes) {
+        const ls = Math.max(hs, r.s) - r.s;
+        const le = Math.min(he, r.e) - r.s;
+        if (le <= ls) continue;
+        const range = document.createRange();
+        range.setStart(r.n, ls);
+        range.setEnd(r.n, le);
+        /* 用 Obsidian 全局 createEl 而非 document.createElement（官方 prefer-create-el 审核规则）。
+           这里需要的是脱离 document 的独立元素，故不能用 body.createEl。 */
+        const mark = createEl('mark', { cls: 'bm-anno-hl' });
+        mark.setAttribute('data-quote', needle);
+        mark.setAttribute('title', '点击定位到批注');
+        try { range.surroundContents(mark); } catch { /* 兜底：分段失败则该段不高亮 */ }
+      }
+    }
+    }
+
+  /**
+   * 点击正文高亮 → 弹出该条批注的编辑浮层（改想法 / 删除）。
+   * 先按 data-quote 在伴生笔记里定位到具体第几条，拿到序号才能精确改删。
+   */
+  private onAnnotationClick(e: MouseEvent): void {
+    const target = e.target as HTMLElement | null;
+    const mark = target?.closest('mark.bm-anno-hl') as HTMLElement | null;
+    if (!mark) return;
+    const quote = mark.getAttribute('data-quote') || '';
+    if (!quote) return;
+    const content = this._refineArea?.value ?? '';
+    const entries = parseAnnotationEntries(content);
+    /* 同一段原文被批注多次时取第一条：正文里这两条高亮位置完全相同，
+       无法用点击区分，取首条是可预期且稳定的行为（要改第二条请到炼化台改）。 */
+    const hit = entries.findIndex((en) => en.quote === quote);
+    if (hit < 0) return;
+    const pick = { en: entries[hit], i: hit };
+    /* 定位用出现顺序（hit+1）：批注已无序号，历史带号笔记也常断号，
+       只有「第几条」是稳定身份。locateAnnotationBlock 同样按出现顺序计数。 */
+    const index = hit + 1;
+    const rect = mark.getBoundingClientRect();
+    this.showAnnotationPopover(rect.left, rect.bottom + 6, quote, index, pick.en.comment);
+  }
+
+  /** 把当前伴生笔记（炼化结果）作为快照导入画中卷 MD 写作模式 */
+  private async importRefineToScroll(): Promise<void> {
+    if (!this._refineNotePath) return;
+    /* 先 flush 防抖，确保导入的是最新内容 */
+    if (this._refineSaveTimer !== null) {
+      window.clearTimeout(this._refineSaveTimer);
+      this._refineSaveTimer = null;
+      await this.saveRefineNote();
+    }
+    const noteFile = this.app.vault.getAbstractFileByPath(this._refineNotePath);
+    if (!(noteFile instanceof TFile)) { new Notice('炼化笔记尚未创建'); return; }
+    await this.plugin.importNoteToScroll(noteFile);
+  }
+
+  /** 手动刷新：先保存滚动进度与炼化台未落盘编辑，再重渲染（含批注高亮） */
+  private async refreshArticle(): Promise<void> {
+    /* 1. 滚动进度：render 末尾会从 loadProgress 读回，先存当前值保证刷新后停在原处 */
+    if (this._scrollSaveTimer !== null) {
+      window.clearTimeout(this._scrollSaveTimer);
+      this._scrollSaveTimer = null;
+    }
+    if (this._contentEl && this._path) this.saveProgress(this._path, this._contentEl.scrollTop);
+    /* 2. 炼化台防抖窗口内的编辑：不 flush 会被 render 重建 textarea 时丢掉 */
+    if (this._refineSaveTimer !== null) {
+      window.clearTimeout(this._refineSaveTimer);
+      this._refineSaveTimer = null;
+      await this.saveRefineNote();
+    }
+    /* 3. 文章索引可能随原文改动失效 */
+    this._index = null;
+    if (this._container) await this.render(this._container);
+    new Notice('文章已刷新');
+  }
+
+  /**
+   * 把批注写入伴生笔记的「## 批注」区（不存在则创建，存在则插入该节末尾）。
+   * 必须先 flush textarea 的防抖保存：否则随后的防抖落盘会用旧内容覆盖刚写的批注。
+   */
+  private async appendAnnotationToNote(quote: string, comment: string): Promise<void> {
+    const srcFile = this.app.vault.getAbstractFileByPath(this._path);
+    if (!(srcFile instanceof TFile)) { new Notice('找不到原文章'); return; }
+    const path = this._refineNotePath || this.refineNotePath(srcFile);
+
+    try {
+      if (this._refineSaveTimer !== null) {
+        window.clearTimeout(this._refineSaveTimer);
+        this._refineSaveTimer = null;
+        await this.saveRefineNote();
+      }
+
+      let content = '';
+      const existing = this.app.vault.getAbstractFileByPath(path);
+      if (existing instanceof TFile) content = await this.app.vault.read(existing);
+
+      /* 拼接逻辑抽到纯函数（src/utils/annotationNotes.ts），便于单测 */
+      const next = insertAnnotation(content, quote, comment).content;
+
+      if (existing instanceof TFile) await this.app.vault.modify(existing, next);
+      else {
+        const dir = path.substring(0, path.lastIndexOf('/'));
+        if (dir && !this.app.vault.getAbstractFileByPath(dir)) await this.app.vault.createFolder(dir);
+        await this.app.vault.create(path, next);
+      }
+
+      /* 回填输入框，让批注立刻可见（dispatch input 会顺带刷新预览与保存态） */
+      if (this._refineArea) {
+        this._refineArea.value = next;
+        this._refineArea.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      /* 正文回标高亮：让刚批注的原文立刻在正文里可见 */
+      void this.renderAnnotationHighlights(srcFile);
+      new Notice(comment ? '已加入批注' : '已标记该段');
+    } catch (err) {
+      new Notice('批注写入失败：' + (err instanceof Error ? err.message : '未知错误'));
+    }
+  }
+
+  /**
+   * 改第 index 条（1 起）批注的「想法」，引用原文不变。
+   * 与 appendAnnotationToNote 同一套落盘与刷新流程，只是变换函数换成 updateAnnotation。
+   */
+  private async updateAnnotationAt(index: number, comment: string): Promise<void> {
+    const srcFile = this.app.vault.getAbstractFileByPath(this._path);
+    if (!(srcFile instanceof TFile)) { new Notice('找不到原文章'); return; }
+    const path = this._refineNotePath || this.refineNotePath(srcFile);
+    try {
+      /* 先 flush 防抖保存：否则随后的防抖落盘会用旧内容盖掉刚改的批注 */
+      if (this._refineSaveTimer !== null) {
+        window.clearTimeout(this._refineSaveTimer);
+        this._refineSaveTimer = null;
+        await this.saveRefineNote();
+      }
+      const existing = this.app.vault.getAbstractFileByPath(path);
+      if (!(existing instanceof TFile)) { new Notice('伴生笔记不存在'); return; }
+      const content = await this.app.vault.read(existing);
+      const r = updateAnnotation(content, index, comment);
+      if (!r.ok) { new Notice('找不到该条批注（可能已被改动）'); return; }
+      await this.app.vault.modify(existing, r.content);
+      if (this._refineArea) {
+        this._refineArea.value = r.content;
+        this._refineArea.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      void this.renderAnnotationHighlights(srcFile);
+      new Notice(comment ? '批注已更新' : '已清空该条想法');
+    } catch (err) {
+      new Notice('批注更新失败：' + (err instanceof Error ? err.message : '未知错误'));
+    }
+  }
+
+  /** 删除第 index 条（1 起）批注；并同步正文高亮 */
+  private async removeAnnotationAt(index: number): Promise<void> {
+    const srcFile = this.app.vault.getAbstractFileByPath(this._path);
+    if (!(srcFile instanceof TFile)) { new Notice('找不到原文章'); return; }
+    const path = this._refineNotePath || this.refineNotePath(srcFile);
+    try {
+      if (this._refineSaveTimer !== null) {
+        window.clearTimeout(this._refineSaveTimer);
+        this._refineSaveTimer = null;
+        await this.saveRefineNote();
+      }
+      const existing = this.app.vault.getAbstractFileByPath(path);
+      if (!(existing instanceof TFile)) { new Notice('伴生笔记不存在'); return; }
+      const content = await this.app.vault.read(existing);
+      const r = removeAnnotation(content, index);
+      if (!r.ok) { new Notice('找不到该条批注（可能已被改动）'); return; }
+      await this.app.vault.modify(existing, r.content);
+      if (this._refineArea) {
+        this._refineArea.value = r.content;
+        this._refineArea.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      void this.renderAnnotationHighlights(srcFile);
+      new Notice('已删除该条批注');
+    } catch (err) {
+      new Notice('批注删除失败：' + (err instanceof Error ? err.message : '未知错误'));
+    }
   }
 
   /** 弹出导出动作菜单（保存 / 复制 / 两者），默认项取便签 PNG 设置 */
@@ -913,11 +1561,24 @@ export class BambooReaderView extends ItemView {
 
     const run = (act: 'save' | 'copy' | 'both'): void => {
       this.closeSelectionExportMenu();
-      void this.exportSelection(text, act, this._selPaper, this._selTexture);
+      void this.exportSelection(text, act, this._selPaper, this._selTexture, this._selWithAnnotation);
     };
 
     // 收起态三段式：标题区 │ 设置区（纸色/纸纹同形态胶囊）│ 动作区
     const menuBody = menu.createDiv({ cls: 'bm-sel-export-main' });
+    /* 资料箱来源：批注是阅读时最高频动作，放在菜单最上；博客阅读视图不提供 */
+    if (this._source === 'dossier') {
+      const annoZone = menuBody.createDiv({ cls: 'bm-sel-export-zone is-action' });
+      const annoBtn = annoZone.createEl('button', {
+        cls: 'bm-sel-export-item',
+        text: '批注选中文字',
+        attr: { type: 'button', role: 'menuitem', title: '把这段原文与你的想法写入伴生笔记（可只标记不写字）' },
+      });
+      annoBtn.addEventListener('click', () => {
+        this.closeSelectionExportMenu();
+        this.showAnnotationPopover(x, y, text);
+      });
+    }
     menuBody.createDiv({ cls: 'bm-sel-export-h', text: '分享卡' });
     const settingsZone = menuBody.createDiv({ cls: 'bm-sel-export-zone' });
     const colorBtn = settingsZone.createEl('button', {
@@ -933,6 +1594,23 @@ export class BambooReaderView extends ItemView {
     });
     setIcon(textureBtn, 'layers');
     textureBtn.createSpan({ text: '纸纹' });
+    /* 附记开关：仅资料来源有意义（批注只存在于资料工作流） */
+    if (this._source === 'dossier') {
+      const annoToggle = settingsZone.createEl('button', {
+        cls: 'bm-sel-export-setting-btn' + (this._selWithAnnotation ? ' is-on' : ''),
+        attr: { type: 'button', role: 'menuitem', title: '分享卡附带与选区严格匹配的批注（默认关）' },
+      });
+      annoToggle.createSpan({ text: '附记' });
+      annoToggle.addEventListener('click', () => {
+        this._selWithAnnotation = !this._selWithAnnotation;
+        annoToggle.toggleClass('is-on', this._selWithAnnotation);
+        const blog = this.plugin.settings.moduleData?.blog ?? {};
+        blog.shareCardWithAnnotation = this._selWithAnnotation;
+        this.plugin.settings.moduleData = this.plugin.settings.moduleData ?? {};
+        this.plugin.settings.moduleData.blog = blog;
+        void this.plugin.saveSettings();
+      });
+    }
     const actionZone = menuBody.createDiv({ cls: 'bm-sel-export-zone is-action' });
     const copyBtn = actionZone.createEl('button', {
       cls: 'bm-sel-export-item', text: '导入剪贴板',
@@ -1139,38 +1817,57 @@ export class BambooReaderView extends ItemView {
 
     const onOutside = (ev: MouseEvent): void => {
       if (this._selExportMenu !== menu) return;
-      if (!menu.contains(ev.target as Node)) {
-        this.closeSelectionExportMenu();
-        document.removeEventListener('mousedown', onOutside, true);
-        document.removeEventListener('keydown', onKey, true);
-      }
+      if (!menu.contains(ev.target as Node)) this.closeSelectionExportMenu();
     };
     const onKey = (ev: KeyboardEvent): void => {
       if (ev.key !== 'Escape') return;
       if (panel.classList.contains('is-open')) { panel.classList.remove('is-open'); return; }
       if (texturePanel.classList.contains('is-open')) { texturePanel.classList.remove('is-open'); return; }
       this.closeSelectionExportMenu();
-      document.removeEventListener('mousedown', onOutside, true);
-      document.removeEventListener('keydown', onKey, true);
     };
+    this._selMenuOutside = onOutside;
+    this._selMenuKey = onKey;
     document.addEventListener('mousedown', onOutside, true);
     document.addEventListener('keydown', onKey, true);
   }
 
   /** 生成固定风格宣纸分享卡，按动作写盘/复制 */
-  private async exportSelection(text: string, action: 'save' | 'copy' | 'both', paperColor?: string, texture?: PaperTexture): Promise<void> {
+  private async exportSelection(text: string, action: 'save' | 'copy' | 'both', paperColor?: string, texture?: PaperTexture, withAnnotation = false): Promise<void> {
     try {
       // 页脚文案归博客模块自己的设置（moduleData.blog），不在插件级 PNG 设置里
       const blogCfg = this.plugin.settings?.moduleData?.[BLOG_MODULE_ID] as {
         shareCardFooter?: string; shareCardDateEnabled?: boolean; shareCardDateFormat?: string;
       } | undefined;
       let punctChanges = 0;
+      /* 附记：严格匹配——仅当批注引用与选区完全相等（或选区是其子串，或反之）时才附带；
+         模糊命中一律不带，避免同一句出现两处时带错批注。 */
+      let annotation = '';
+      if (withAnnotation && this._refineNotePath) {
+        const noteFile = this.app.vault.getAbstractFileByPath(this._refineNotePath);
+        if (noteFile instanceof TFile) {
+          try {
+            const noteContent = await this.app.vault.read(noteFile);
+            const sel = text.trim().replace(/\s+/g, '');
+            const matched = parseAnnotationEntries(noteContent).filter((e) => {
+              const q = e.quote.trim().replace(/\s+/g, '');
+              return !!q && (q === sel || q.includes(sel) || sel.includes(q));
+            });
+            /* 附记只放「我的想法」+ 前缀「批注：」——引用原文已是卡片大字，再抄一遍就是重复 */
+            annotation = matched
+              .map((e) => e.comment.trim())
+              .filter(Boolean)
+              .map((c) => '批注：' + c)
+              .join('\n');
+          } catch { /* 读不到笔记就不带附记，不影响分享卡本身 */ }
+        }
+      }
       const png = await renderSelectionPng(text, this.getArticleTitle(), {
         footer: blogCfg?.shareCardFooter ?? '竹林修仙传 · 读书札记',
         paperColor: paperColor ?? this.plugin.settings.shareCardPaperColor ?? DEFAULT_PAPER,
         texture: texture ?? this.plugin.settings.shareCardTexture ?? 'xuan',
         dateEnabled: blogCfg?.shareCardDateEnabled ?? true,
         dateFormat: blogCfg?.shareCardDateFormat ?? 'YYYY年M月D日 HH:mm',
+        annotation,
         onPunctNormalized: (n) => { punctChanges = n; },
       });
       // 转换较多时提示一次（原文不动，仅分享卡内按中文语境调整）
@@ -1232,6 +1929,13 @@ export class BambooReaderView extends ItemView {
       if (f.dataset.bmIframe) return;   // 幂等：观察器可能重复命中（标记与样式类分开，见下）
       f.dataset.bmIframe = '1';
       const plan = planIframe(f.getAttribute('src'), f.getAttribute('width'), f.getAttribute('height'));
+      const sandbox = planSandbox(f.getAttribute('sandbox'), plan.sandboxSameOrigin);
+      if (sandbox) {
+        // 先补 sandbox 再改 src：sandbox 只对「下一次导航」生效，反序会让新文档仍跑在旧权限里。
+        // 即使不改 src（如 YouTube）也要补：缺 allow-popups 会让播放器里的
+        // 「登录 / 在 YouTube 观看」被 Chromium 拦下。
+        f.setAttribute('sandbox', sandbox);
+      }
       if (plan.src) f.setAttribute('src', plan.src);
       if (plan.aspectRatio) {
         // 静态部分（width/height）进 CSS 类；比例是逐元素的动态值，只能用 setCssStyles。
@@ -1245,17 +1949,80 @@ export class BambooReaderView extends ItemView {
 
     // MarkdownRenderer 对裸 HTML 块是分段插入的：`await render()` 返回后 iframe 可能还没进 DOM，
     // 此时上面的同步查询取不到任何节点，修复等于没做（表现为「改了但画面没变」）。
-    // 故挂一次 MutationObserver 兜底后续插入；1.5s 后自动断开，不长期占用。
+    // 故挂一次 MutationObserver 兜底后续插入。
+    //
+    // 不设超时断开：阅读视图里的 iframe 也可能在滚动到附近时才由宿主补进 DOM，
+    // 1.5s 窗口一旦错过就再也不会归一化（视频区一直黑框）。观察只在 childList 上，
+    // 空闲时零开销，视图关闭时由 onClose 显式 disconnect，不会残留。
     this._iframeMo?.disconnect();
     const mo = new MutationObserver(() => {
       root.querySelectorAll('iframe:not([data-bm-iframe])').forEach((f) => apply(f as HTMLIFrameElement));
     });
     mo.observe(root, { childList: true, subtree: true });
     this._iframeMo = mo;
-    window.setTimeout(() => {
-      mo.disconnect();
-      if (this._iframeMo === mo) this._iframeMo = null;
-    }, 1500);
+  }
+
+  /**
+   * 外链视频（当前只针对 YouTube）打不开时，直接告诉用户「是网络问题」。
+   *
+   * 【为什么要在宿主侧主动探测，而不是监听 iframe 的 load】
+   * 跨域 iframe 在 DNS 污染 / 连接被拒时，Chromium 仍会触发 load 事件（内容是错误页），
+   * 而且 `contentDocument` 读不到，插件没有任何办法区分「真的加载了」和「加载失败」。
+   * 宿主侧的 `requestUrl` 走 Electron 网络栈、不受 CORS 限制，也跟随系统代理，
+   * 探测结果与 iframe 的实际可达性一致，是目前唯一可靠的判据。
+   *
+   * 探测结果缓存 60 秒：同一批文章反复切换时不必反复发请求，也不会因一次抖动长期误报。
+   */
+  private async warnIfVideoUnreachable(body: HTMLElement): Promise<void> {
+    const frames = Array.from(body.querySelectorAll('iframe')).filter((f) => {
+      const src = (f.getAttribute('src') || '').toLowerCase();
+      return /youtube\.com|youtu\.be|youtube-nocookie\.com/.test(src);
+    });
+    if (!frames.length) return;
+
+    if (await this.probeYoutube()) return;
+    // 探测期间用户可能已切换文章 / 关闭视图：此时不再往旧 DOM 里插节点
+    if (this._bodyEl !== body || !body.isConnected) return;
+
+    frames.forEach((frame) => {
+      if (frame.dataset.bmWarned) return;
+      frame.dataset.bmWarned = '1';
+      const wrap = createDiv({ cls: 'bm-media-warn' });
+      wrap.createSpan({
+        cls: 'bm-media-warn__text',
+        text: 'YouTube 视频无法加载：当前网络访问不了 YouTube，通常需要开启代理后重新打开本篇。',
+      });
+      const retry = wrap.createEl('button', { cls: 'bm-media-warn__retry', text: '重试' });
+      retry.addEventListener('click', () => {
+        BambooReaderView._youtubeProbe = null;   // 清缓存，让重试真正重新探测
+        wrap.remove();
+        frames.forEach((f) => { delete f.dataset.bmWarned; });
+        void this.warnIfVideoUnreachable(body);
+      });
+      frame.insertAdjacentElement('beforebegin', wrap);
+    });
+  }
+
+  /** 探测 YouTube 可达性（结果缓存 60s） */
+  private async probeYoutube(): Promise<boolean> {
+    const cached = BambooReaderView._youtubeProbe;
+    if (cached && Date.now() - cached.at < 60_000) return cached.ok;
+
+    let ok = false;
+    try {
+      // 探测 youtube.com 本身（而不是 gstatic 等 CDN），DNS 污染正是发生在这个域名上
+      const resp = await Promise.race([
+        requestUrl({ url: 'https://www.youtube.com/favicon.ico', method: 'GET', throw: false }),
+        new Promise<never>((_, reject) => {
+          window.setTimeout(() => reject(new Error('探测超时')), 6000);
+        }),
+      ]);
+      ok = resp.status >= 200 && resp.status < 400;
+    } catch {
+      ok = false;   // 超时 / DNS 失败 / 连接被拒 → 判定不可达
+    }
+    BambooReaderView._youtubeProbe = { ok, at: Date.now() };
+    return ok;
   }
 
   private interceptLinks(body: HTMLElement): void {

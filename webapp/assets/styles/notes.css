@@ -1431,8 +1431,18 @@
  * stroke 上色，stroke 的初始值正是 none，于是「拖锚点连线」全程看不到任何预览线，
  * 即连线过程不可见。便签与子弹两种模式共用这两个类名，故此处修复同时生效。 */
 .tw-links, .tw-links-ctl {
-  --tw-link-stroke: rgba(46, 62, 40, 0.42);
-  --tw-link-stroke-hi: rgba(46, 62, 40, 0.9);
+  /* 连线与悬浮控件的语义色通道：亮暗各声明一次，rule 保持单份。
+   * 换色只改这些值，不碰 DOM/SVG（与 Pele「改变量不重绘」同构，但落在既有 --tw-* 命名空间）。
+   * 刻意不接 --accent-hue：墨线/蓝(模式)/红棕(删除)是固定语义色，不随竹青主色变。 */
+  --tw-link-ink-rgb: 46, 62, 40;            /* 墨线 / 控件描边 */
+  --tw-link-accent-rgb: 74, 144, 217;       /* 模式键 / 虚线激活态 */
+  --tw-link-accent-deep-rgb: 47, 111, 176;  /* 上述键的描边 */
+  --tw-link-accent-hover-rgb: 63, 127, 196; /* 模式键 hover */
+  --tw-link-danger-rgb: 178, 78, 58;        /* 删除键 */
+  --tw-link-ctl-bg-rgb: 255, 255, 255;      /* 控件底色 */
+  --tw-link-ctl-ink-on-rgb: 255, 255, 255;  /* hover 时的图标反色 */
+  --tw-link-stroke: rgba(var(--tw-link-ink-rgb), 0.42);
+  --tw-link-stroke-hi: rgba(var(--tw-link-ink-rgb), 0.9);
 }
 
 /* 控件层：与 .tw-links 同坐标系（inset:0、无 viewBox），承载悬浮控件与拖拽预览线。
@@ -1482,59 +1492,57 @@
 .tw-link-bend { cursor: grab; }
 .tw-link-bend:active { cursor: grabbing; }
 
-.tw-link-mode { fill: #4a90d9; stroke: #2f6fb0; }
-.tw-link-mode:hover { fill: #3f7fc4; }
-:host(.dark) .tw-link-mode { fill: #6fb0ef; stroke: #3f87c9; }
-:host(.dark) .tw-link-mode:hover { fill: #8cc2f5; }
+.tw-link-mode { fill: rgb(var(--tw-link-accent-rgb)); stroke: rgb(var(--tw-link-accent-deep-rgb)); }
+.tw-link-mode:hover { fill: rgb(var(--tw-link-accent-hover-rgb)); }
 
 /* 虚线线身：与 .tw-link.is-temp 同一套 dash 节奏，保持视觉语言一致 */
 .tw-link.is-dashed { stroke-dasharray: 5 5; }
 
 .tw-link-ctl.tw-link-dash { cursor: pointer; }
 .tw-link-dash-bg {
-  fill: rgba(var(--white-rgb), 0.92);
-  stroke: rgba(46, 62, 40, 0.55);
+  fill: rgba(var(--tw-link-ctl-bg-rgb), 0.92);
+  stroke: rgba(var(--tw-link-ink-rgb), 0.55);
   stroke-width: 1.5;
   transition: fill var(--duration-instant) ease, stroke var(--duration-instant) ease;
 }
 .tw-link-dash-ico {
   fill: none;
-  stroke: rgba(46, 62, 40, 0.85);
+  stroke: rgba(var(--tw-link-ink-rgb), 0.85);
   stroke-width: 1.6;
   stroke-linecap: round;
   transition: stroke var(--duration-instant) ease;
 }
-.tw-link-ctl.tw-link-dash:hover .tw-link-dash-bg { fill: rgba(46, 62, 40, 0.95); stroke: rgba(46, 62, 40, 0.95); }
-.tw-link-ctl.tw-link-dash:hover .tw-link-dash-ico { stroke: var(--white); }
+.tw-link-ctl.tw-link-dash:hover .tw-link-dash-bg {
+  fill: rgba(var(--tw-link-ink-rgb), 0.95);
+  stroke: rgba(var(--tw-link-ink-rgb), 0.95);
+}
+.tw-link-ctl.tw-link-dash:hover .tw-link-dash-ico { stroke: rgb(var(--tw-link-ctl-ink-on-rgb)); }
 /* 当前为虚线态时，钮底染蓝以提示「此线已虚线」 */
-.tw-link-dash.is-on .tw-link-dash-bg { fill: rgba(74, 144, 217, 0.95); stroke: #2f6fb0; }
-.tw-link-dash.is-on .tw-link-dash-ico { stroke: var(--white); }
-:host(.dark) .tw-link-dash-bg { fill: rgba(40, 46, 38, 0.92); stroke: rgba(206, 220, 190, 0.6); }
-:host(.dark) .tw-link-dash-ico { stroke: rgba(206, 220, 190, 0.9); }
-:host(.dark) .tw-link-ctl.tw-link-dash:hover .tw-link-dash-bg { fill: rgba(206, 220, 190, 0.95); }
-:host(.dark) .tw-link-ctl.tw-link-dash:hover .tw-link-dash-ico { stroke: #1c1f1a; }
-:host(.dark) .tw-link-dash.is-on .tw-link-dash-bg { fill: rgba(111, 176, 239, 0.95); stroke: #3f87c9; }
+.tw-link-dash.is-on .tw-link-dash-bg {
+  fill: rgba(var(--tw-link-accent-rgb), 0.95);
+  stroke: rgb(var(--tw-link-accent-deep-rgb));
+}
+.tw-link-dash.is-on .tw-link-dash-ico { stroke: rgb(var(--tw-link-ctl-ink-on-rgb)); }
 
 .tw-link-ctl.tw-link-del { cursor: pointer; }
 .tw-link-del-bg {
-  fill: rgba(var(--white-rgb), 0.92);
-  stroke: rgba(178, 78, 58, 0.65);
+  fill: rgba(var(--tw-link-ctl-bg-rgb), 0.92);
+  stroke: rgba(var(--tw-link-danger-rgb), 0.65);
   stroke-width: 1.5;
   transition: fill var(--duration-instant) ease, stroke var(--duration-instant) ease;
 }
 .tw-link-del-x {
   fill: none;
-  stroke: rgba(178, 78, 58, 0.9);
+  stroke: rgba(var(--tw-link-danger-rgb), 0.9);
   stroke-width: 1.8;
   stroke-linecap: round;
   transition: stroke var(--duration-instant) ease;
 }
-.tw-link-ctl.tw-link-del:hover .tw-link-del-bg { fill: rgba(178, 78, 58, 0.95); stroke: rgba(178, 78, 58, 0.95); }
-.tw-link-ctl.tw-link-del:hover .tw-link-del-x { stroke: var(--white); }
-:host(.dark) .tw-link-del-bg { fill: rgba(40, 46, 38, 0.92); stroke: rgba(214, 120, 96, 0.72); }
-:host(.dark) .tw-link-del-x { stroke: rgba(214, 120, 96, 0.92); }
-:host(.dark) .tw-link-ctl.tw-link-del:hover .tw-link-del-bg { fill: rgba(214, 120, 96, 0.95); }
-:host(.dark) .tw-link-ctl.tw-link-del:hover .tw-link-del-x { stroke: #1c1f1a; }
+.tw-link-ctl.tw-link-del:hover .tw-link-del-bg {
+  fill: rgba(var(--tw-link-danger-rgb), 0.95);
+  stroke: rgba(var(--tw-link-danger-rgb), 0.95);
+}
+.tw-link-ctl.tw-link-del:hover .tw-link-del-x { stroke: rgb(var(--tw-link-ctl-ink-on-rgb)); }
 
 .tw-link-dot {
   pointer-events: none;
@@ -2351,9 +2359,17 @@
 :host(.dark) .tw-doc-corner { color: #E6EAF2; }
 :host(.dark) .tw-doc-corner:hover { background: rgba(var(--white-rgb), 0.10); }
 
+/* 暗色只覆写语义色通道；连线/控件的 rule 与亮色共用一份（改色不重绘、不成对维护）。 */
 :host(.dark) .tw-links, :host(.dark) .tw-links-ctl {
-  --tw-link-stroke: rgba(206, 220, 190, 0.4);
-  --tw-link-stroke-hi: rgba(206, 220, 190, 0.85);
+  --tw-link-ink-rgb: 206, 220, 190;
+  --tw-link-accent-rgb: 111, 176, 239;
+  --tw-link-accent-deep-rgb: 63, 135, 201;
+  --tw-link-accent-hover-rgb: 140, 194, 245;
+  --tw-link-danger-rgb: 214, 120, 96;
+  --tw-link-ctl-bg-rgb: 40, 46, 38;
+  --tw-link-ctl-ink-on-rgb: 28, 31, 26;
+  --tw-link-stroke: rgba(var(--tw-link-ink-rgb), 0.4);
+  --tw-link-stroke-hi: rgba(var(--tw-link-ink-rgb), 0.85);
 }
 :host(.dark) .tw-card.is-link-target { outline-color: rgba(206, 220, 190, 0.5); }
 

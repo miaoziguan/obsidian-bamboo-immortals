@@ -139,6 +139,7 @@ const CONTRACT: string[] = [
     'module:toggleTheme',
     'module:uninstall',
     'module:writeFile',
+    'module:graduate',
     // theme:*
     'theme:appDarkMode',
     'theme:load',

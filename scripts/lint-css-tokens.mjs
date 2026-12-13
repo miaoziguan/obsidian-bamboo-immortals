@@ -15,6 +15,9 @@
  *   R9  no-transition-all      transition 使用 all（必须声明具体属性，如 transform, opacity）
  *   R10 no-unprefixed-var      新增自定义属性定义未使用 --bm-* / --bamboo-* 前缀
  *                              （variables.css 整体豁免；已存在的旧名见 R10_ALLOWLIST 白名单）
+ *   R13 no-bare-link-ctl-color 连线悬浮控件（.tw-link-mode/dash/del）内出现裸色值
+ *                              这些控件已收敛到 --tw-link-*-rgb 通道，亮暗只覆写变量、
+ *                              rule 单份；禁止再写回成对硬编码（换色掉队的技术债）。
  *
  * 设计：只校验「使用处」，令牌的「定义处」(variables.css) 整体豁免；
  *       装饰渐变色（如 #fff9e6）因含非 f/F 字符不会被误伤；
@@ -90,7 +93,7 @@ const BLACK_KW_RE = /(?:color|background|background-color|border-color|outline-c
 // 需要检查裸色关键字的 CSS 属性列表（扩展版）
 const COLOR_PROPS_RE = /(?:color|background|background-color|border-color|outline-color|fill|stroke)\s*:\s*(white|black)\b(?!\s*-)/i;
 
-const RULE_ORDER = { R1: 1, R2: 2, R3: 3, R4: 4, R5: 5, R6: 6, R7: 7, R8: 8, R9: 9, R10: 10, R11: 11, R12: 12 };
+const RULE_ORDER = { R1: 1, R2: 2, R3: 3, R4: 4, R5: 5, R6: 6, R7: 7, R8: 8, R9: 9, R10: 10, R11: 11, R12: 12, R13: 13 };
 
 // —— 视觉债务冻结（ratchet）——
 // 决策记录见 docs/ui-debt-decisions.md：这些是「已知且有理由保留」的分歧，
@@ -152,6 +155,10 @@ const R10_ALLOWLIST = new Set([
   '--tw-font-mono', '--tw-font-sans', '--tw-font-screen', '--tw-font-serif',
   '--tw-fs-base', '--tw-fs-floor', '--tw-fs-lg', '--tw-fs-sm', '--tw-fs-xl', '--tw-fs-xs',
   '--tw-grid', '--tw-line', '--tw-link-stroke', '--tw-link-stroke-hi', '--tw-rule-rgb',
+  // 连线悬浮控件的语义色通道（亮暗各声明一次、rule 单份；替代原先的成对硬编码）
+  '--tw-link-ink-rgb', '--tw-link-accent-rgb', '--tw-link-accent-deep-rgb',
+  '--tw-link-accent-hover-rgb', '--tw-link-danger-rgb',
+  '--tw-link-ctl-bg-rgb', '--tw-link-ctl-ink-on-rgb',
   '--tw-sp-1', '--tw-sp-2', '--tw-sp-3', '--tw-sp-4', '--tw-sp-6', '--tw-sp-8',
   '--tw-text-zoom', '--tw-tools-icon', '--tw-tools-size', '--tw-type-fs',
   '--tw-write-ink', '--tw-write-line',
@@ -271,8 +278,31 @@ for (const [key, n] of Object.entries(spacingCount)) {
   }
 }
 
+// R13 连线控件不得回退成裸色：只扫 notes.css 中 .tw-link-ctl / .tw-link-mode /
+// .tw-link-dash / .tw-link-del 相关的选择器行。这些控件已收敛到 --tw-link-*-rgb
+// 通道变量（亮暗各声明一次、rule 单份）；一旦有人写回 #xxxxxx 或 rgba(数字,…)，
+// 就会重新变成「改一处漏一处」的换色掉队债，故在此窄口拦截。
+{
+  const notesCss = readFileSync(join(STYLES_DIR, 'notes.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const CTL_SEL_RE = /\.tw-link-(?:ctl|mode|dash|del)\b/;
+  notesCss.split('\n').forEach((rawLine, idx) => {
+    if (!CTL_SEL_RE.test(rawLine)) return;
+    // 变量定义行（--x: ...）不算「使用处」，令牌值本身允许写通道数字
+    if (/^\s*--[\w-]+\s*:/.test(rawLine.trim())) return;
+    const afterVars = stripVars(rawLine);
+    const bareHex = /#[0-9a-fA-F]{3,8}\b/.test(afterVars);
+    const bareRgb = /rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+/.test(afterVars);
+    if (bareHex || bareRgb) {
+      violations.push({
+        file: 'notes.css', lineNo: idx + 1, rule: 'R13 no-bare-link-ctl-color',
+        text: rawLine.trim() + '  ← 连线控件颜色必须走 --tw-link-*-rgb 通道变量',
+      });
+    }
+  });
+}
+
 if (violations.length === 0) {
-  console.log('✅ CSS 令牌守门员：未发现裸写硬编码（圆角/字号/白黑/阴影色/关键字/transition: all/无前缀变量）。规范保持统一。');
+  console.log('✅ CSS 令牌守门员：未发现裸写硬编码（圆角/字号/白黑/阴影色/关键字/transition: all/无前缀变量/连线控件裸色）。规范保持统一。');
   process.exit(0);
 }
 

@@ -2452,6 +2452,8 @@ export const TypewriterFeature = {
     async _exportMindmap() { return ModeController.exportMindmap({ state: this._state, ctrl: this }); },
     /** 思维子弹选区 PNG：由导图工具条按钮触发，payload 是只读快照 */
     async _exportMindmapPng(payload) { return ModeController.exportMindmapPng({ state: this._state, ctrl: this }, payload); },
+    /** 思维子弹 → Mermaid 文本：由导图工具条按钮触发，仅复制到剪贴板，不落库 */
+    async _exportMindmapMermaid(content) { return ModeController.exportMindmapMermaid({ state: this._state, ctrl: this }, content); },
     /** 长按 PNG 按钮的 1x 预览：不落库、不写画布 */
     async _renderMindmapPngPreview(payload) { return ModeController.renderMindmapPngPreview({ state: this._state, ctrl: this }, payload); },
 
@@ -2672,6 +2674,24 @@ export const TypewriterFeature = {
     const text = input.value.trim();
     if (this._mode === 'mindmap') {
       if (!text) { this._showScreenMsg('先输入文字，再新建节点', 1200); return; }
+      // 粘贴整段 Mermaid（```mermaid 围栏或首行 flowchart/graph）→ 按导入处理，
+      // 而不是把整段图当成一颗子弹的正文。判据见 MindmapImportMermaid.looksLikeMermaid。
+      if (MindmapFeature.isMermaidText(text)) {
+        // 输入框 maxlength 会静默截断：已达上限说明原文很可能被切掉，宁可提示也不吞半张图
+        if (text.length >= MAX_LEN) {
+          this._showScreenMsg('图表文本较长已被输入框截断，请用画布缩放条最左的「从 Mermaid 导入」', 3000);
+          return;
+        }
+        if (!MindmapFeature.importMermaidText(text)) {
+          this._showScreenMsg('未识别到 Mermaid 节点', 1400);
+          return;
+        }
+        this._playBulletSound();
+        input.value = '';
+        this._draft.mindmap = '';
+        this._refreshScreenMeta();
+        return;
+      }
       if (!MindmapFeature.addNodeFromInput(text)) { this._showScreenMsg('新建节点失败', 1200); return; }
       this._playBulletSound();   // 子弹从打字机射出时的音效（与飞出动画配对）
       input.value = '';

@@ -55,7 +55,7 @@
 | `paperFromHueLightness` | 仅测试引用 | 内部:0 测试:1 |
 | `searchPapers` | 仅测试引用 | 内部:0 测试:1 |
 | `formatCardDate` | 内部使用(冗余export) | 内部:1 测试:1 |
-| `layoutLines` | 内部使用(冗余export) | 内部:2 测试:1 |
+| `layoutLines` | 内部使用(冗余export) | 内部:3 测试:1 |
 | `selectionToPlain` | 内部使用(冗余export) | 内部:1 测试:1 |
 | `CENSER_BASE` | 内部使用(冗余export) | 内部:1 测试:0 |
 | `CENSER_DEFS` | 内部使用(冗余export) | 内部:1 测试:0 |

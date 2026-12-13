@@ -523,3 +523,70 @@
   cursor: pointer;
 }
 .tw-mm-png-preview-copy[disabled] { opacity: .55; cursor: default; }
+
+/* ===== 从 Mermaid 文本导入浮层 =====
+   与分享卡浮层同一套外观；文本框要够高以容纳整段 flowchart。 */
+.tw-mm-mermaid-import {
+  position: absolute;
+  z-index: 70;               /* 与 .tw-mm-png-preview 同层，高于节点笔记卡 */
+  width: 420px;
+  box-sizing: border-box;
+  padding: var(--space-12);
+  background: var(--bamboo-popup-bg);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  box-shadow: 0 12px 30px -10px rgba(var(--black-rgb), .28), 0 2px 6px rgba(var(--black-rgb), .06);
+  pointer-events: auto;
+}
+.tw-mm-mermaid-import[hidden] { display: none; }
+.tw-mm-mermaid-import-label {
+  font-size: var(--type-xs);
+  color: var(--text-tertiary);
+}
+.tw-mm-mermaid-import-input {
+  display: block;
+  width: 100%;
+  height: 170px;
+  box-sizing: border-box;
+  margin-top: var(--space-8);
+  padding: var(--space-8);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-control);
+  background: var(--surface-solid);
+  color: var(--text-primary);
+  font-family: var(--font-mono, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: var(--type-xs);
+  line-height: 1.5;
+  resize: vertical;
+}
+.tw-mm-mermaid-import-input:focus {
+  outline: none;
+  border-color: var(--bamboo-primary);
+}
+.tw-mm-mermaid-import-hint {
+  margin-top: var(--space-6);
+  font-size: var(--type-xs);
+  color: var(--text-tertiary);
+  line-height: 1.4;
+}
+.tw-mm-mermaid-import-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-8);
+  margin-top: var(--space-8);
+}
+.tw-mm-mermaid-import-cancel,
+.tw-mm-mermaid-import-ok {
+  padding: var(--space-6) var(--space-12);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-control);
+  background: var(--bamboo-popup-bg);
+  color: var(--text-primary);
+  font-size: var(--type-sm);
+  cursor: pointer;
+}
+.tw-mm-mermaid-import-ok {
+  background: var(--bamboo-primary);
+  border-color: var(--bamboo-primary);
+  color: var(--white);
+}

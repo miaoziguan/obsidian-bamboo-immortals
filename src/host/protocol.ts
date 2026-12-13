@@ -160,11 +160,15 @@ export const ALL_MESSAGE_TYPES = [
   'module:renderMarkdown',  // 把 markdown 渲染成 HTML（侧栏内置阅读视图）
   'module:htmlToMarkdown',  // 剪贴板 HTML → Markdown（Obsidian 官方转换器；输入框整篇粘贴用）
   'module:writeFile',       // 写入 vault 文件（博客模块「一键应用排版」用）
+  'module:graduate',        // 资料毕业：伴生笔记转正归档 + 原文移入回收站（专用原子操作）
   'module:openReader',      // 在宿主自建中央阅读视图打开文章
   'module:resolveResource', // 把 vault 内文件路径解析成 webview 可加载的资源 URL（头像/封面等）
   'module:toggleTheme',     // 模块切换 Obsidian 基础明暗（博客模块「快门」改作明暗开关用）
   // ---- 竹林模块系统（host → webapp）----
   'module:context',         // 宿主注入当前 leaf 承载的 moduleId
+  // ---- 资料箱（host → webapp，广播给模块侧栏）----
+  'dossier:status-changed', // 阅读视图改了 bamboo-dossier.status 后广播，模块静默刷新该条
+  'dossier:vault-changed',  // vault 内资料目录增删改名/改动后广播（500ms 防抖），模块静默刷新列表
   // ---- 便签素材市场（webapp → host）----
   'material:manifest',      // 拉取素材市场清单（宿主侧 requestUrl）
   'material:install',       // 下载素材 .js 写入素材目录，并回传源码供 webapp 立即沙箱执行

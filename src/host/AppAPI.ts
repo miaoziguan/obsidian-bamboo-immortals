@@ -297,6 +297,9 @@ export class AppAPI {
   /** 模块元数据缓存（模块 id → meta）。从模块文件的标记行解析，**不执行模块代码**，
    *  供主应用在不加载模块的情况下把模块声明的悬浮菜单按钮注入菜单。 */
   private moduleMetaMap = new Map<string, ModuleMeta>();
+  /** 模块 id → 读入时的文件 mtime。开发期频繁改模块文件，若只按「缓存非空」判断，
+   *  改完磁盘不重启插件就永远读到旧代码（曾导致新增控件不显示）。 */
+  private moduleMtimeMap = new Map<string, number>();
   private vaultAdapter: DataAdapter;
   private noisePath: string;
   private configDir: string;
@@ -475,6 +478,7 @@ export class AppAPI {
       moduleDir: () => self._moduleDir(),
       safeModulePath: (raw, label) => self.assertSafeModulePath(raw, label),
       rescanModules: () => self._rescanModules(),
+      ensureModuleFresh: (id) => self._ensureModuleFresh(id),
       getModuleInstalled: () => self.settings.moduleInstalled || {},
       setModuleInstalled: async (id, record) => {
         if (!self.settings.moduleInstalled) self.settings.moduleInstalled = {};
@@ -575,6 +579,14 @@ export class AppAPI {
       removeVaultFileIfExists: async (path) => {
         if (!(await self._fileExists(path))) return false;
         await self.vaultAdapter.remove(path);
+        return true;
+      },
+      /* 把文件移进 Obsidian 回收站（不是硬删），给「毕业」留后悔窗口。
+         TFile 不存在（如已外部删除）返回 false；trash 抛错则由调用方决定是否兜底硬删。 */
+      trashVaultFile: async (path) => {
+        const tf = self.app.vault.getAbstractFileByPath(normalizePath(path));
+        if (!(tf instanceof TFile)) return false;
+        await self.app.vault.trash(tf, false);
         return true;
       },
       readVaultTextIfExists: async (path) => {
@@ -1141,6 +1153,7 @@ export class AppAPI {
       const files = (listed.files || []).filter((f) => f.endsWith('.js'));
       const map = new Map<string, string>();
       const metaMap = new Map<string, ModuleMeta>();
+      const mtimeMap = new Map<string, number>();
       for (const f of files) {
         const name = (f.split('/').pop() || f).replace(/\.js$/, '');
         try {
@@ -1148,17 +1161,36 @@ export class AppAPI {
           if (!code.includes('__bamboo_module_')) continue;
           map.set(name, code);
           metaMap.set(name, this._parseModuleMeta(code, name));
+          try {
+            const st = await this.vaultAdapter.stat(f);
+            if (st) mtimeMap.set(name, st.mtime);
+          } catch { /* stat 失败不阻断加载 */ }
         } catch {
           /* 跳过读取失败的文件 */
         }
       }
       this.moduleCodeMap = map;
       this.moduleMetaMap = metaMap;
+      this.moduleMtimeMap = mtimeMap;
     } catch {
       // 目录不存在：尚未安装任何模块，清空缓存即可
       this.moduleCodeMap = new Map();
       this.moduleMetaMap = new Map();
+      this.moduleMtimeMap = new Map();
     }
+  }
+
+  /** 若某模块文件的 mtime 比缓存新，则重扫目录（开发期改完模块无需重启插件）。
+   *  只在 module:load 时针对被请求的那一个模块 stat 一次，成本远低于全量重扫。 */
+  private async _ensureModuleFresh(id: string): Promise<void> {
+    try {
+      const dir = this._moduleDir();
+      const file = normalizePath(`${dir}/${id}.js`);
+      const st = await this.vaultAdapter.stat(file);
+      if (!st) return;                       // 文件不存在：交给上层报 MODULE_NOT_FOUND
+      const cached = this.moduleMtimeMap.get(id);
+      if (cached === undefined || st.mtime > cached) await this._rescanModules();
+    } catch { /* 探测失败不影响正常加载 */ }
   }
 
   /** 从模块代码的标记行解析元数据（纯文本，不执行代码）。

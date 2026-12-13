@@ -383,6 +383,54 @@ export default class BambooReviewPlugin extends Plugin {
         });
       })
     );
+
+    this.registerVaultChangeNotify();
+  }
+
+  /**
+   * 资料箱文件监听：vault 内增删改名/改动后广播给模块，让侧栏列表无需切窗口就能更新。
+   *
+   * 动机：模块原先只监听 window focus / visibilitychange。分屏编辑同一篇笔记、
+   * 或 git pull / 同步盘 / 外部编辑器改文件时，焦点与可见性都不变 → 列表一直是旧数据。
+   * Obsidian 自带文件系统监听（app.vault.on），插件无需自己轮询。
+   *
+   * 三个约束：
+   * ① 500ms 防抖：git pull 一次可改动上百文件，逐条广播会把 IPC 打满；
+   * ② 按资料箱根目录过滤：vault 里无关笔记的改动不该触发列表刷新；
+   * ③ 只广播、不写文件（与 dossier:status-changed 同一原则）。
+   */
+  private registerVaultChangeNotify(): void {
+    let timer: number | null = null;
+    const notify = (): void => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        ThemeBridge.default.broadcastRaw('dossier:vault-changed', {});
+      }, 500);
+    };
+    /* 路径是否落在资料箱根目录内；rootFolder 为空时视为整个 vault（与模块语义一致） */
+    const inRoot = (path: string): boolean => {
+      const raw = this.settings.moduleData?.dossier?.rootFolder;
+      const root = (typeof raw === 'string' ? raw : '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      if (!root) return true;
+      const p = String(path || '').replace(/\\/g, '/');
+      return p === root || p.startsWith(root + '/');
+    };
+    this.registerEvent(
+      this.app.vault.on('create', (f) => { if (inRoot(f.path)) notify(); }),
+    );
+    this.registerEvent(
+      this.app.vault.on('delete', (f) => { if (inRoot(f.path)) notify(); }),
+    );
+    this.registerEvent(
+      this.app.vault.on('rename', (f, oldPath) => {
+        /* 改名要同时看新旧路径：移出资料箱也是一次「列表该变」的事件 */
+        if (inRoot(f.path) || inRoot(oldPath)) notify();
+      }),
+    );
+    this.registerEvent(
+      this.app.vault.on('modify', (f) => { if (inRoot(f.path)) notify(); }),
+    );
   }
 
   onunload(): void {
@@ -1174,7 +1222,8 @@ export default class BambooReviewPlugin extends Plugin {
 
   /** 把一篇笔记作为**快照**导入画布：打开/复用画中卷视图 → 读一次正文 → 推给 webapp。
    *  不做重新导入、不回写原笔记、不监听文件变更 —— 导入是拍照，不是链接。 */
-  private async importNoteToScroll(file: TFile): Promise<void> {
+  /** 公开给阅读视图：把炼化笔记作为快照导入画中卷写作档 */
+  async importNoteToScroll(file: TFile): Promise<void> {
     // 必须落在「打字机」leaf 上：画中卷双意境（香道/打字机）共用 VIEW_TYPE_SCROLL，
     // 不指定 feature 会默认开香道，导入消息就送错了实例。已存在则复用（不重挂 iframe）。
     const typewriterLeaf = (): WorkspaceLeaf | null =>
@@ -1367,20 +1416,12 @@ export default class BambooReviewPlugin extends Plugin {
 
     const existing = workspace.getLeavesOfType(VIEW_TYPE_MODULE);
 
-    // 【根因修复】去重不再只依赖 view.getModuleId()：该值来自 setState()（Obsidian 布局
-    // 恢复时才回填）或 iframe load/app:ready（更晚），而 leaf 早在布局恢复阶段就已出现在
-    // getLeavesOfType 里 —— 重启后若用户在恢复完成前点开模块，读到的还是空串，判定
-    // 「没开过」→ 新建 leaf；随后旧 leaf 恢复完成、自己也填上 moduleId → 两个窗台。
-    // 主判定改用 leaf 的持久化视图状态：leaf 一出现即可读，不依赖视图是否已实例化。
     const matchesModule = (l: WorkspaceLeaf): boolean => {
       const vs = l.getViewState() as { state?: { moduleId?: string } } | null;
       const st = vs?.state?.moduleId;
       if (typeof st === 'string' && st) return st === moduleId;
-      // 兜底：视图已实例化时读实例值（同会话内新建的 leaf 走这条）
       return (l.view instanceof ModuleView) && l.view.getModuleId() === moduleId;
     };
-
-    // 同一模块至多一个 leaf：已开则复用（不论当前停靠在哪个栏）
     let target: WorkspaceLeaf | null = existing.find(matchesModule) ?? null;
     const wasReused = !!target;
 
@@ -1405,11 +1446,8 @@ export default class BambooReviewPlugin extends Plugin {
     const prevModuleId = (target.view instanceof ModuleView) ? target.view.getModuleId() : null;
 
     if (wasReused) {
-      // 已挂载且模块一致：仅带到前台，不重建、不抢键盘焦点（同画中卷复用分支的理由）
       await workspace.revealLeaf(target);
     } else {
-      // 把模块 id 写入视图状态：真正落盘靠 ModuleView.getState()（Obsidian 序列化的是它），
-      // 重启后由 setState 回填，模块视图不会变空白。
       await target.setViewState({
         type: VIEW_TYPE_MODULE,
         state: { moduleId },
@@ -1424,20 +1462,29 @@ export default class BambooReviewPlugin extends Plugin {
     }
   }
 
+  /**
+   * 广播资料箱状态变更给所有模块 iframe：资料箱据此精准刷新该条目的状态与计数。
+   * 只推消息、不写文件（文件已由阅读视图经 processFrontMatter 写入）。
+   */
+  broadcastDossierStatus(path: string, status: string): void {
+    ThemeBridge.default.broadcastRaw('dossier:status-changed', { path, status });
+  }
+
   /** 在宿主自建的竹杖芒鞋式阅读视图（中央 ItemView）打开文章；全程复用唯一阅读视图，不新建 tab */
-  async openReaderView(path: string): Promise<void> {
+  async openReaderView(path: string, source?: string): Promise<void> {
     const { workspace } = this.app;
     BambooReaderView.pendingPath = path;
+    BambooReaderView.pendingSource = source || null;
     const leaves = workspace.getLeavesOfType(VIEW_TYPE_BAMBOO_READER);
     // 复用唯一的阅读视图 leaf：跨文章仅切换内容（setState），不新增 tab
     const existing = leaves[0];
     if (existing) {
-      await existing.setViewState({ type: VIEW_TYPE_BAMBOO_READER, active: true, state: { path } });
+      await existing.setViewState({ type: VIEW_TYPE_BAMBOO_READER, active: true, state: { path, source: source || null } });
       await workspace.revealLeaf(existing);
       return;
     }
     const target = workspace.getLeaf('tab');
-    await target.setViewState({ type: VIEW_TYPE_BAMBOO_READER, active: true, state: { path } });
+    await target.setViewState({ type: VIEW_TYPE_BAMBOO_READER, active: true, state: { path, source: source || null } });
     await workspace.revealLeaf(target);
   }
 

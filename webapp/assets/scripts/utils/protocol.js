@@ -142,10 +142,15 @@ export const APP_MESSAGE_TYPES = [
   'module:writeFile',
   'module:openReader',
   'module:toggleTheme',
+  // 资料毕业：伴生笔记转正归档 + 原文移入回收站（宿主原子操作，模块不持有删除权限）
+  'module:graduate',
   // 悬浮菜单点模块按钮 → 宿主打开该模块视图
   'app:openModule',
   // ---- 竹林模块系统（host → webapp）----
   'module:context',
+  // 资料箱状态变更（host → webapp）：阅读视图改了 frontmatter 后广播，模块据此静默刷新
+  'dossier:status-changed',
+  'dossier:vault-changed',
   // ---- 便签素材市场（webapp → host）----
   'material:manifest',
   'material:install',

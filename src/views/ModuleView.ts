@@ -78,17 +78,36 @@ export class ModuleView extends ItemView {
   /** 自 workspace 布局恢复（重启后 Obsidian 调它回填模块 id），iframe 加载时据此注入。 */
   async setState(state: Record<string, unknown>): Promise<void> {
     if (state && typeof state === 'object') {
-      if (typeof state.moduleId === 'string') this._moduleId = state.moduleId;
+      if (typeof state.moduleId === 'string') {
+        this._moduleId = state.moduleId;
+        (this.leaf as unknown as Record<string, unknown>)[ModuleView.LEAF_MODULE_KEY] = state.moduleId;
+      }
     }
   }
 
   /** 解析本 leaf 的模块 id：优先 leaf 视图状态（随布局持久化、重启后即由此还原），
    *  回退宿主 pending（同会话内打开入口写入）。 */
+  /** 模块 id 的 leaf 级缓存键：侧栏折叠/展开时 Obsidian 会销毁 view 实例但保留 leaf，
+   *  且不一定调 setState()；把 id 挂在 leaf 上才能在 view 重建后可靠还原。 */
+  private static readonly LEAF_MODULE_KEY = '__bambooModuleId';
+
   private _resolveModuleContext(): void {
+    /* 优先级：当前实例 > leaf 上缓存 > leaf.viewState > pending。
+       侧栏折叠/展开时 view 是新建的（_moduleId 为空），leaf.getViewState() 可能带回旧模块
+       （如 blog），所以要用 leaf 缓存的 id 兜底，否则资料箱会变回博客。 */
+    if (this._moduleId) { ModuleView.pendingModuleId = null; return; }
+    const leafCache = (this.leaf as unknown as Record<string, unknown>)[ModuleView.LEAF_MODULE_KEY];
+    if (typeof leafCache === 'string' && leafCache) {
+      this._moduleId = leafCache;
+      ModuleView.pendingModuleId = null;
+      return;
+    }
     const vs = this.leaf.getViewState() as { state?: { moduleId?: string } } | null;
     this._moduleId = vs?.state?.moduleId ?? ModuleView.pendingModuleId ?? '';
-    // pending 是静态量、只服务「本次打开」，消费后立即清空：
-    // 否则残留值会被后续重载或其它 leaf 误读（多模块并存时尤其危险）。
+    /* 解析出 id 后写回 leaf：下次 view 重建（侧栏折叠/展开）直接命中缓存 */
+    if (this._moduleId) {
+      (this.leaf as unknown as Record<string, unknown>)[ModuleView.LEAF_MODULE_KEY] = this._moduleId;
+    }
     ModuleView.pendingModuleId = null;
   }
 
@@ -201,8 +220,8 @@ export class ModuleView extends ItemView {
     );
     // 博客模块点文章 → 宿主自建竹杖芒鞋式阅读视图打开（中央）
     api.onOpenReader = (path: string) => {
-      const plugin = this.plugin as { openReaderView?: (p: string) => Promise<void> };
-      void plugin.openReaderView?.(path);
+      const plugin = this.plugin as { openReaderView?: (p: string, source?: string) => Promise<void> };
+      void plugin.openReaderView?.(path, this._moduleId);
     };
     return api;
   }

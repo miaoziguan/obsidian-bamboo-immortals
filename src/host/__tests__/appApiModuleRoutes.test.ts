@@ -199,14 +199,18 @@ describe('module:* 特征测试（迁移到 handlers/moduleHandlers.ts 前锁定
         expect(files.map((f) => f.path)).toEqual(['blog/new.md', 'blog/old.md']);   // 倒序 + 排除 txt/子目录
     });
 
-    it('module:listFiles —— 单目录文件数上限 500', async () => {
+    it('module:listFiles —— 超过旧 500 上限不再截断（上限已放宽到防病态级）', async () => {
+        /* 原实现 MAX_FILES=500，资料超过 500 篇会静默截断且无任何提示。
+           实测 773 个文件的整个循环（含逐文件 stat 内存查询）仅约 1ms，
+           该阈值纯属早期过度防御，已放宽到 10000 作为防病态闸门。
+           本用例锁住「501 篇时全部返回」这一新契约。 */
         for (let i = 0; i < 501; i++) {
             const p = `many/f${String(i).padStart(3, '0')}.md`;
             await ctx.adapter.write(p, 'x');
             ctx.statMap.set(p, { mtime: i, ctime: 1, size: 1 });
         }
         const res = await send('module:listFiles', { folder: 'many' });
-        expect((res.payload as { files: unknown[] }).files.length).toBe(500);
+        expect((res.payload as { files: unknown[] }).files.length).toBe(501);
     });
 
     it('module:market:manifest —— 成功带 installed；命中 TTL 缓存不再请求；全新实例网络失败→respondError', async () => {
@@ -275,5 +279,77 @@ describe('module:* 特征测试（迁移到 handlers/moduleHandlers.ts 前锁定
 
         const huge = await send('module:htmlToMarkdown', { html: 'x'.repeat(400001) });
         expect(huge.error).toContain('HTML 过大');
+    });
+});
+
+describe('module:graduate —— 资料毕业的原子链路', () => {
+    it('归档目录含 .. 或指向配置目录时被拒绝', async () => {
+        const ctx = makeApi();
+        const send = makeSend(ctx.api, ctx.cw, ctx.sent);
+        ctx.statMap.set('文章写作/a.md', { mtime: 1, ctime: 1, size: 100 });
+        ctx.statMap.set('文章写作/炼化/a.炼化.md', { mtime: 1, ctime: 1, size: 100 });
+        await ctx.adapter.write('文章写作/a.md', '原文');
+        await ctx.adapter.write('文章写作/炼化/a.炼化.md', '笔记');
+        (ctx.settings as Record<string, unknown>).moduleData = { dossier: { noteRoot: '', rootFolder: '文章写作' } };
+
+        const evil1 = await send('module:graduate', { path: '文章写作/a.md', archiveDir: '../外部' });
+        expect(evil1?.error).toBe('路径遍历禁止');
+        const evil2 = await send('module:graduate', { path: '文章写作/a.md', archiveDir: '.obsidian/plugins/x' });
+        expect(evil2?.error).toContain('禁止访问 Obsidian 配置目录');
+        // 两篇原文都还在（没被 trash）
+        expect(await ctx.adapter.exists('文章写作/a.md')).toBe(true);
+    });
+
+    it('trash 失败时如实回报 partial（不静默吞掉仍报全成功）', async () => {
+        const ctx = makeApi();
+        const send = makeSend(ctx.api, ctx.cw, ctx.sent);
+        const vault = (ctx.api as unknown as { app: { vault: Record<string, unknown> } }).app.vault;
+        // 原文 trash 抛错，伴生笔记正常
+        vault.trash = async (f: { path: string }) => {
+            if (f.path === '文章写作/p.md') throw new Error('EBUSY');
+        };
+        ctx.statMap.set('文章写作/p.md', { mtime: 1, ctime: 1, size: 100 });
+        ctx.statMap.set('文章写作/炼化/p.炼化.md', { mtime: 1, ctime: 1, size: 100 });
+        await ctx.adapter.write('文章写作/p.md', '原文');
+        await ctx.adapter.write('文章写作/炼化/p.炼化.md', '## 批注笔记\n\n**批注**\n> x\n\ny');
+        (ctx.settings as Record<string, unknown>).moduleData = { dossier: { noteRoot: '', rootFolder: '文章写作' } };
+
+        const res = await send('module:graduate', { path: '文章写作/p.md' });
+        const pl = res?.payload as { ok?: boolean; partial?: boolean; sourceTrashed?: boolean; noteTrashed?: boolean; trashErrors?: string[] } | undefined;
+        expect(pl?.ok).toBe(true);
+        expect(pl?.partial).toBe(true);
+        expect(pl?.sourceTrashed).toBe(false);
+        expect(pl?.noteTrashed).toBe(true);
+        expect((pl?.trashErrors || []).join('')).toContain('EBUSY');
+        // 归档文件仍写成
+        expect(await ctx.adapter.exists('炼化成果/p.md')).toBe(true);
+    });
+
+    it('读笔记→去工作流标记→写归档→trash 原件；目标存在则拒绝且不破坏原件', async () => {
+        const ctx = makeApi();
+        const send = makeSend(ctx.api, ctx.cw, ctx.sent);
+        const vault = (ctx.api as unknown as { app: { vault: Record<string, unknown> } }).app.vault;
+        const trashed: string[] = [];
+        vault.trash = async (f: { path: string }) => { trashed.push(f.path); };
+        // 原文与伴生笔记都要能被 getAbstractFileByPath 找到
+        ctx.statMap.set('文章写作/秋水.md', { mtime: 1, ctime: 1, size: 100 });
+        ctx.statMap.set('文章写作/炼化/秋水.炼化.md', { mtime: 1, ctime: 1, size: 100 });
+        await ctx.adapter.write('文章写作/秋水.md', '原文');
+        await ctx.adapter.write('文章写作/炼化/秋水.炼化.md', '## 批注笔记\n\n**批注**\n> 引用\n\n想法');
+        // moduleData 提供 noteRoot/rootFolder：noteRoot 空 → 伴生笔记在 <dir>/炼化/
+        (ctx.settings as Record<string, unknown>).moduleData = {
+            dossier: { noteRoot: '', rootFolder: '文章写作' },
+        };
+
+        const res = await send('module:graduate', { path: '文章写作/秋水.md' });
+        expect((res?.payload as { ok?: boolean } | undefined)?.ok).toBe(true);
+        expect((res?.payload as { target?: string } | undefined)?.target).toBe('炼化成果/秋水.md');
+        const archived = await ctx.adapter.read('炼化成果/秋水.md');
+        expect(archived).toContain('> 引用');
+        expect(archived).toContain('想法');
+        expect(archived).not.toContain('**批注**');
+        expect(archived).not.toContain('## 批注笔记');
+        expect(trashed).toContain('文章写作/秋水.md');
+        expect(trashed).toContain('文章写作/炼化/秋水.炼化.md');
     });
 });

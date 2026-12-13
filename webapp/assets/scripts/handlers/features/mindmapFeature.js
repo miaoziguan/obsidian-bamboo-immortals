@@ -2,6 +2,8 @@ import { TypewriterStore } from '../../services/TypewriterStore.js';
 import { MindmapDoc } from './mindmapDoc.js';
 import { MindmapLayout } from './mindmapLayout.js';
 import { MindmapExport } from './mindmapExport.js';
+import { MindmapMermaidExport } from './mindmapExportMermaid.js';
+import { MindmapImportMermaid } from './mindmapImportMermaid.js';
 import { noteCardBox } from './mindmapNoteCard.js';
 import { LinkLayer } from '../../services/LinkLayer.js';
 // 文本输入来源判定（Shadow DOM 安全）：见 utils/domRef 的 isFromTextEntry 注释
@@ -224,6 +226,11 @@ export const MindmapFeature = {
       // 全部节点笔记：一键展开/收起（见 _toggleAllNoteEditors）
       onToggleAllNotes: () => mm._toggleAllNoteEditors(),
       isAllNotesOpen: () => mm._isAllNotesOpen(),
+      // 从 Mermaid 导入：常驻入口（不依赖选区），见 _openMermaidImport。已开则再点关闭。
+      onImport: () => {
+        if (mm._mmImport && !mm._mmImport.hidden) mm._closeMermaidImport();
+        else mm._openMermaidImport();
+      },
       // 光效：与便签/写作共用同一个浮层与参数（状态挂在宿主 ctrl 上）
       onLight: () => { if (mm._ctrl && typeof mm._ctrl._toggleLightPanel === 'function') mm._ctrl._toggleLightPanel(); },
       isLightOn: () => !!(mm._ctrl && typeof mm._ctrl._isLightOn === 'function' && mm._ctrl._isLightOn()),
@@ -292,6 +299,8 @@ export const MindmapFeature = {
       { act: 'note', icon: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16M4 10h16M4 15h10M4 20h7"/></svg>', title: '节点笔记（导出时作为缩进引用）' },
       // 局部分享：只导高亮节点 + 两端都在选区内的线；展开的备注进图
       { act: 'png', icon: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 18 5-5 4 4 3-3 4 4"/></svg>', title: '预览选区 PNG（含已展开的备注）' },
+      // 复制为 Mermaid：整图/框选分支 → flowchart 文本，粘贴进笔记由 Obsidian 内置 Pele 渲染
+      { act: 'mermaid', icon: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="M7 5h5a3 3 0 0 1 3 3v8a3 3 0 0 0 2 3"/></svg>', title: '复制为 Mermaid 图表（粘贴到笔记自动出图）' },
     ];
     acts.forEach(({ act, icon, title }) => {
       const b = document.createElement('button');
@@ -345,13 +354,19 @@ export const MindmapFeature = {
       if (!b) return;
       const act = b.dataset.act;
       if (act === 'dup') this._duplicateSel();
-      else if (act === 'del') this._deleteSel();
+      // 「删除」键同时服务单选与框选：框选后 _selId 已被清空（见 _selectInRect），
+      // 若只走 _deleteSel() 会因 !_selId 直接 return —— 表现为「框选后点工具条删除没反应」。
+      else if (act === 'del') {
+        if (this._selSet && this._selSet.size) this._deleteMulSel();
+        else this._deleteSel();
+      }
       else if (act === 'unlink') this._unlinkSelected();
       else if (act === 'note') this._openNoteEditor();
       else if (act === 'png') {
         if (this._pngPreview && !this._pngPreview.hidden) this._closePngPreview();
         else this._openPngPreview();
       }
+      else if (act === 'mermaid') this._exportMermaidSelection();
       if (e.detail > 0) b.blur();           // 鼠标点击后交还焦点：否则空格会再次 dup / del 选中
     });
   },
@@ -465,6 +480,170 @@ export const MindmapFeature = {
     if (this._pngTitleTimer) { clearTimeout(this._pngTitleTimer); this._pngTitleTimer = 0; }
     if (this._pngPreviewOutside) document.removeEventListener('pointerdown', this._pngPreviewOutside, true);
     if (this._pngPreviewKey) document.removeEventListener('keydown', this._pngPreviewKey, true);
+  },
+
+  // ===== 从 Mermaid 文本导入（与导出成对：导出到笔记 → 改完贴回来继续编辑） =====
+
+  /** 懒建导入浮层：一个大文本框 + 取消/导入。外观复用分享卡浮层的类。 */
+  _ensureMermaidImport() {
+    if (this._mmImport) return this._mmImport;
+    const pop = document.createElement('div');
+    pop.className = 'tw-mm-mermaid-import';
+    pop.hidden = true;
+    const label = document.createElement('div');
+    label.className = 'tw-mm-mermaid-import-label';
+    label.textContent = '从 Mermaid 文本导入（追加到当前画布）';
+    const ta = document.createElement('textarea');
+    ta.className = 'tw-mm-mermaid-import-input';
+    ta.spellcheck = false;
+    ta.placeholder = '粘贴 Mermaid 文本，例如：\nflowchart LR\n  n0["想法 A"]\n  n1["想法 B"]\n  n0 --- n1';
+    const hint = document.createElement('div');
+    hint.className = 'tw-mm-mermaid-import-hint';
+    hint.textContent = '支持 flowchart / graph；实线 ---、虚线 -.-、箭头 --> 均可；style 颜色会保留';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'tw-mm-mermaid-import-cancel';
+    cancel.textContent = '取消';
+    cancel.addEventListener('click', () => this._closeMermaidImport());
+    const ok = document.createElement('button');
+    ok.type = 'button';
+    ok.className = 'tw-mm-mermaid-import-ok';
+    ok.textContent = '导入';
+    ok.addEventListener('click', () => this._doMermaidImport());
+    const row = document.createElement('div');
+    row.className = 'tw-mm-mermaid-import-actions';
+    row.appendChild(cancel);
+    row.appendChild(ok);
+    pop.appendChild(label);
+    pop.appendChild(ta);
+    pop.appendChild(hint);
+    pop.appendChild(row);
+    (this._el || document.body).appendChild(pop);
+    // Cmd/Ctrl+Enter 直接导入：粘贴长文本后不必再去点按钮
+    ta.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); this._doMermaidImport(); }
+    });
+    // 浮层内交互不冒泡到画布（否则会触发平移 / 取消选中）
+    pop.addEventListener('pointerdown', (e) => e.stopPropagation());
+    pop.addEventListener('click', (e) => e.stopPropagation());
+    pop.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
+    this._mmImport = pop;
+    this._mmImportInput = ta;
+    return pop;
+  },
+
+  /** 打开导入浮层：居中定位，清空上次输入并聚焦 */
+  _openMermaidImport() {
+    const pop = this._ensureMermaidImport();
+    pop.hidden = false;
+    const lr = this._el ? this._el.getBoundingClientRect() : { width: 800, height: 600 };
+    const w = 420, h = 300;
+    const left = (lr.width - w) / 2;
+    const top = (lr.height - h) / 2;
+    pop.style.left = Math.round(Math.max(8, Math.min(Math.max(8, lr.width - w - 8), left))) + 'px';
+    pop.style.top = Math.round(Math.max(8, Math.min(Math.max(8, lr.height - h - 8), top))) + 'px';
+    if (!this._mmImportOutside) {
+      this._mmImportOutside = (e) => {
+        const path = e.composedPath ? e.composedPath() : [];
+        if (path.indexOf(pop) >= 0) return;
+        // 缩放条上的导入键由 onImport 自己做 toggle：若这里也关，会「先关再开」并清空已输入文本
+        if (this._zoomUI && this._zoomUI.el && path.indexOf(this._zoomUI.el) >= 0) return;
+        this._closeMermaidImport();
+      };
+      this._mmImportKey = (e) => { if (e.key === 'Escape') this._closeMermaidImport(); };
+    }
+    document.addEventListener('pointerdown', this._mmImportOutside, true);
+    document.addEventListener('keydown', this._mmImportKey, true);
+    if (this._mmImportInput) {
+      this._mmImportInput.value = '';
+      this._mmImportInput.focus();
+    }
+  },
+
+  /** 关闭导入浮层并注销 document 监听 */
+  _closeMermaidImport() {
+    const pop = this._mmImport;
+    if (!pop || pop.hidden) return;
+    pop.hidden = true;
+    if (this._mmImportOutside) document.removeEventListener('pointerdown', this._mmImportOutside, true);
+    if (this._mmImportKey) document.removeEventListener('keydown', this._mmImportKey, true);
+  },
+
+  /** 浮层「导入」按钮：取文本 → 解析入库，成功才关闭 */
+  _doMermaidImport() {
+    const ta = this._mmImportInput;
+    const text = ta ? ta.value : '';
+    if (!String(text).trim()) { this._msg('请先粘贴 Mermaid 文本'); return; }
+    if (this._importMermaidText(text)) this._closeMermaidImport();
+  },
+
+  /**
+   * 把 Mermaid 文本解析成子弹并**追加**到当前画布。
+   *  - 只对「本次导入的这批」做布局，现有子弹的坐标一根都不动（导入不应打乱已排好的图）；
+   *  - 画布已有内容时把新图整体挪到现有内容右侧，避免叠在一处；
+   *  - 导入后把视口对准这批新子弹 —— 否则新图落在文档坐标的远处（纵向恒在布局原点附近），
+   *    用户当前视野不在那里就完全看不到，表现为「导入成功但画布上什么都没有」；
+   *  - 整批作为一步撤销（_mutate 在变更前留档）。
+   * @returns {boolean} 是否真的导入了内容
+   */
+  _importMermaidText(text) {
+    const parsed = MindmapImportMermaid.parse(text);
+    if (!parsed || !parsed.nodes.length) { this._msg('没有识别到 Mermaid 节点'); return false; }
+
+    const before = this._nodes.length;
+    const idMap = new Map();   // Mermaid 别名（n0/nA…）→ 真实节点 id
+    const newNodes = parsed.nodes.map((n) => {
+      const id = MindmapDoc.newId();
+      idMap.set(n.key, id);
+      return { id, text: n.text, x: 0, y: 0, color: n.color || '', note: '' };
+    });
+    // 新子弹 id 集合：导入后用它把视口对准这批（不靠选区，免得污染用户的选择状态）
+    const newIds = newNodes.map((n) => n.id);
+    const newLinks = [];
+    parsed.links.forEach((l) => {
+      const from = idMap.get(l.from);
+      const to = idMap.get(l.to);
+      if (!from || !to || from === to) return;   // 悬空端点 / 自环：丢弃（normalize 也会拦，但先滤更省）
+      newLinks.push({ from, to, route: 'straight', bend: 0, dash: l.dash === 'dashed' ? 'dashed' : 'solid' });
+    });
+
+    // 新子图自己排一次版：有结构的图用树状，纯散点用网格
+    const pos = MindmapLayout.compute(
+      MindmapLayout.isStructured(newNodes, newLinks) ? 'tree' : 'grid',
+      newNodes, newLinks
+    );
+    // 已有内容 → 把新图平移到现有最右子弹的右侧（避免与已有子弹重叠）
+    let dx = 0;
+    if (before && pos.size) {
+      let maxX = -Infinity;
+      this._nodes.forEach((n) => { if (Number.isFinite(n.x) && n.x > maxX) maxX = n.x; });
+      let minNewX = Infinity;
+      pos.forEach((p) => { if (p.x < minNewX) minNewX = p.x; });
+      if (Number.isFinite(maxX) && Number.isFinite(minNewX)) dx = maxX + 280 - minNewX;
+    }
+    newNodes.forEach((n) => {
+      const p = pos.get(n.id);
+      if (p) { n.x = p.x + dx; n.y = p.y; }
+    });
+
+    this._mutate(() => {
+      // 合并后统一净化：去重 id、丢自环/重复连线、补齐字段
+      const merged = MindmapDoc.normalize([...this._nodes, ...newNodes], [...this._links, ...newLinks]);
+      this._nodes = merged.nodes;
+      this._links = merged.links;
+      if (!before) this._view = null;   // 空画布首次导入：让 render 后重新居中
+    });
+    this._scheduleSave();
+    this.render();
+    // 无论空/非空，都把视口对准新导入的这批：纵向不再锚在布局原点，
+    // 否则用户在画布别处作业时，导入结果会落在视野之外（本次缺陷的根因）。
+    this._focusNodes(newIds);
+
+    const total = this._nodes.length;
+    this._msg(total > this.NODE_CAP
+      ? `已导入 ${newNodes.length} 颗（总数 ${total}，已达软上限，继续添加可能影响性能）`
+      : `已导入 ${newNodes.length} 颗子弹`);
+    return true;
   },
 
   /** 生成 1x 预览；与最终复制只差 scale，不新增第二套渲染口径 */
@@ -1004,6 +1183,34 @@ export const MindmapFeature = {
   buildMarkdown(selIds) {
     // 逻辑已抽离到纯模块 MindmapExport.build（见 mindmapExport.js）：此处仅作公开 API 委托壳
     return MindmapExport.build(this._nodes, this._links, selIds);
+  },
+
+  /** 思维子弹图 → Mermaid flowchart 文本：纯逻辑委托给 MindmapMermaidExport.build。
+   *  框选多颗 → 仅选中分支；单选 → 整图（与 buildMarkdown 同口径）。 */
+  buildMermaid(selIds) {
+    return MindmapMermaidExport.build(this._nodes, this._links, selIds);
+  },
+
+  /** 这段文本是否应按「整段 Mermaid 导入」处理（而不是当作一颗子弹的正文）。
+   *  打字机输入框是用户心里的唯一输入口，粘贴整段图时必须能被识别。 */
+  isMermaidText(text) {
+    return MindmapImportMermaid.looksLikeMermaid(text);
+  },
+
+  /** 导入的公开壳（打字机输入框路径调用；内部实现见 _importMermaidText） */
+  importMermaidText(text) {
+    return this._importMermaidText(text);
+  },
+
+  /** 工具条「复制为 Mermaid」：不落库、不弹目录，直接进剪贴板 */
+  async _exportMermaidSelection() {
+    const marquee = (this._selSet && this._selSet.size) ? Array.from(this._selSet) : null;
+    const data = this.buildMermaid(marquee);
+    if (!data || !data.content) { this._msg('没有可导出的子弹'); return; }
+    if (!this._ctrl || typeof this._ctrl._exportMindmapMermaid !== 'function') {
+      this._msg('当前环境不支持 Mermaid 复制'); return;
+    }
+    return this._ctrl._exportMindmapMermaid(data.content);
   },
 
   /** 返回当前选中的子弹 id 数组（单选 _selId 与框选 _selSet 的并集）；无选中返回 []。 */
@@ -2082,6 +2289,7 @@ export const MindmapFeature = {
       this._scheduleSave();
       this._linkLayer.render();       // 移除与该子弹相关的连线元素
       this._paintSelection();
+      this._updateToolbar();          // 已无选中 → 收起工具条，避免留在空位
       this._msg('已删除该子弹，其连线一并移除');
     });
   },
@@ -2115,6 +2323,10 @@ export const MindmapFeature = {
       this._refreshEmpty();
       this._scheduleSave();
       this._linkLayer.render();       // 一次性重画剩余连线
+      // 清掉高亮并收起浮动工具条：否则删完工具条仍挂在已消失的位置
+      // （_paintSelection 只同步选中态、不碰工具条，必须显式刷新）
+      this._paintSelection();
+      this._updateToolbar();
       this._msg(`已删除 ${ids.length} 颗子弹，其连线一并移除`);
     });
   },
@@ -2402,6 +2614,43 @@ export const MindmapFeature = {
     if (this._selSet) this._selSet.forEach((id) => ids.add(id));
     if (this._selId) ids.add(this._selId);
     return ids;
+  },
+
+  /** 把视口对准指定的一批子弹（居中；放不下才缩小，绝不放大）。
+   *  用途：导入后让用户看见结果。不改选区、不写文档，只改 view。
+   *  为什么不能只靠 _centerView：那是「整张图」的居中，导入的新图与旧图相距很远时会把镜头拉到全图，
+   *  新图反而缩成一团；这里只框这批新子弹。 */
+  _focusNodes(ids) {
+    if (!this._canvas || !ids || !ids.length) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    ids.forEach((id) => {
+      const n = this._nodeById(id);
+      if (!n) return;
+      const el = this._els.get(id);
+      const w = (el && el.offsetWidth) || MindmapDoc.EST_W;
+      const h = (el && el.offsetHeight) || MindmapDoc.EST_H;
+      minX = Math.min(minX, n.x); maxX = Math.max(maxX, n.x + w);
+      minY = Math.min(minY, n.y); maxY = Math.max(maxY, n.y + h);
+    });
+    if (minX === Infinity) return;
+    const vw = this._canvas.clientWidth || 0;
+    const vh = this._canvas.clientHeight || 0;
+    if (!vw || !vh) return;
+    const pad = 80;                                   // 留边：别让子弹贴边
+    const s0 = CanvasViewport.scaleOf(this._view);
+    const need = Math.min(
+      (vw - pad * 2) / Math.max(1, maxX - minX),
+      (vh - pad * 2) / Math.max(1, maxY - minY)
+    );
+    // 只在内容放不下时缩小；能放下就保持用户当前缩放（不擅自放大，避免惊吓）
+    const s = (need < s0) ? CanvasViewport.clamp(need) : s0;
+    this._view = {
+      x: Math.round(vw / 2 - s * (minX + maxX) / 2),
+      y: Math.round(vh / 2 - s * (minY + maxY) / 2),
+      scale: s,
+    };
+    this._applyView();
+    this._scheduleSave();
   },
 
   /** 应用指定模式的一键自动布局（覆盖手动坐标）。

@@ -216,6 +216,7 @@ function deleteFixture(ids) {
     _scheduleSave: jest.fn(),
     _linkLayer: { render: jest.fn() },
     _paintSelection: jest.fn(),
+    _updateToolbar: jest.fn(),   // 删除后收起浮动工具条（_deleteSel/_deleteMulSel 都会调）
     _msg: jest.fn(),
     _exitConnectMode: jest.fn(),
     _selId: ids[0],

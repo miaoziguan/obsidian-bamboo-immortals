@@ -44,6 +44,8 @@ describe('protocol.js 协议单一事实源', () => {
       'action:openStats', 'action:openSettings',
       // 关闭视图前的落盘通知（防丢数据）：未登记会被 parseAppMessage 静默丢弃
       'app:beforeDetach',
+      // 资料箱状态即时同步
+      'dossier:status-changed',
     ];
     for (const t of must) expect(APP_MESSAGE_TYPES).toContain(t);
   });

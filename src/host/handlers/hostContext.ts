@@ -87,6 +87,7 @@ export interface HostContext {
     safeModulePath(raw: string, label?: string): string;
     /** 重扫模块（安装/卸载/列清单前） */
     rescanModules(): Promise<void>;
+    ensureModuleFresh(id: string): Promise<void>;
     /** 模块安装版本记录表 */
     getModuleInstalled(): Record<string, { version?: string }>;
     /** 写入单条安装记录并落盘 */
@@ -148,6 +149,8 @@ export interface HostContext {
     getMaterialDir(): string;
     /** 删除 vault 文件（不存在时静默跳过），返回是否真的删了 */
     removeVaultFileIfExists(path: string): Promise<boolean>;
+    /** 把 vault 文件移进 Obsidian 回收站（可恢复），不存在返回 false */
+    trashVaultFile(path: string): Promise<boolean>;
     /** 读取 vault 文本（不存在返回 null） */
     readVaultTextIfExists(path: string): Promise<string | null>;
     /** 重扫主题（安装/卸载后） */

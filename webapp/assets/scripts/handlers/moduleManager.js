@@ -425,6 +425,8 @@ export const ModuleManager = {
             renderMarkdown: (opts) => mgr.moduleRenderMarkdown(opts),
             /** 写入 vault 文件（博客模块「一键应用竹杖芒鞋排版」用） */
             writeFile: (path, content) => mgr.moduleWriteFile(path, content),
+            /** 资料毕业：伴生笔记转正归档 + 原文移入回收站（宿主原子操作） */
+            graduate: (path, archiveDir) => mgr.moduleGraduate(path, archiveDir),
             /** 在宿主自建的竹杖芒鞋式阅读视图打开文章（中央视图） */
             openReader: (path) => mgr.moduleOpenReader(path),
             /**

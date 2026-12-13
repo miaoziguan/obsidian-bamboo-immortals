@@ -233,6 +233,8 @@ export async function renderSelectionPng(
     /** 顶部日期：默认显示，格式 YYYY年M月D日 HH:mm；dateEnabled=false 或格式为空则不画 */
     dateEnabled?: boolean; dateFormat?: string; date?: Date;
     /** 归一了 N 处西文标点时回调（供 UI 决定是否提示；N=0 不调用） */
+    /** 附记（批注）：在出处下方以小字左对齐绘制，与金句正文分层；空则不画 */
+    annotation?: string;
     onPunctNormalized?: (changes: number) => void;
   }
 ): Promise<{ base64: string; width: number; height: number }> {
@@ -287,7 +289,13 @@ export async function renderSelectionPng(
   /* 参考构图：正文从约 1/4 高度起、出处紧随其后，下方留约 30% 空白给页脚。
      画布 = 内容区 × 1.35（放大下部留白），正文起点 = 画布高 × 22%。 */
   const bodyH = lines.length * lineH + sourceGap + sourceSize * 1.6;
-  const contentH = Math.round(pad * 0.9 + bodyH + footerGap + footerSize);
+  /* 附记预算：每条批注按 2 行估（引用+想法），小字号；有附记时画布增高，避免压到页脚 */
+  const annotationText = (opts?.annotation || '').trim();
+  const annoSize = Math.round(w * 0.021);
+  const annoLineH = Math.round(annoSize * 1.6);
+  const annoLines = annotationText ? annotationText.split(/\n/).filter((l) => l.trim()).length : 0;
+  const annoH = annotationText ? Math.round(sourceSize * 1.2 + annoSize * 0.5 + annoLines * annoLineH + annoSize) : 0;
+  const contentH = Math.round(pad * 0.9 + bodyH + annoH + footerGap + footerSize);
   /* 高度完全由内容决定，不再设 w*1.6 上限 —— 上限会把 sourceY 顶出画布（出处消失）。
      长文本卡片变长是正确行为，短文本由下方 Math.max 保证不扁。 */
   const h = opts?.height ?? Math.max(Math.round(w * 0.9), Math.round(contentH * 1.35));
@@ -352,6 +360,26 @@ export async function renderSelectionPng(
   const source = sourceTitle || '竹林博客';
   const sourceText = source.length > 30 ? source.slice(0, 29) + '…' : source;
   ctx.fillText(sourceText, pad + ruleW + Math.round(sourceSize * 0.7), sourceY);
+  /* 附记（批注）：出处下方、页脚上方，小字左对齐；顶部一条细分隔线与金句正文分层 */
+  if (annotationText) {
+    const annoTop = sourceY + Math.round(sourceSize * 3);
+    const annoFont = serif(400, annoSize);
+    ctx.font = annoFont;
+    ctx.fillStyle = palette.inkSoft;
+    const annoMaxW = w - pad * 2;
+    let ay = annoTop + Math.round(annoSize * 0.5);
+    ctx.fillStyle = palette.inkSoft;
+    for (const raw of annotationText.split(/\n/)) {
+      const line = raw.trim();
+      if (!line) continue;
+      const wrapped = layoutLines(ctx, line, annoMaxW);
+      for (const wl of wrapped) {
+        if (ay + annoLineH > footerY - footerSize) break;
+        ctx.fillText(wl, pad, ay);
+        ay += annoLineH;
+      }
+    }
+  }
   const footer = (opts?.footer ?? '竹林修仙传 · 读书札记').trim();
   if (footer) drawCenteredRuleLine(ctx, footer, footerY, footerSize, w, pad, palette.inkSoft, palette.rule);
 

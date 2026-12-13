@@ -258,6 +258,20 @@ export class BridgeStorage {
       : (event.source === expectedSource ? event.data : null));
     if (!data) return;
 
+    // 资料箱状态变更：宿主在阅读视图改了 frontmatter 后广播，这里转成 DOM 事件给模块监听。
+    // 用 CustomEvent 而非 EventBus：模块侧不保证加载 EventBus，而 window 事件零依赖。
+    if (data.type === 'dossier:status-changed') {
+      window.dispatchEvent(new CustomEvent('bamboo:dossier-status-changed', { detail: data.payload || {} }));
+      return;
+    }
+
+    // 资料箱文件变更：vault 内增删改名/改动（宿主已按资料箱根目录过滤 + 500ms 防抖）。
+    // 模块据此静默刷新列表，解决「分屏编辑 / git pull / 外部编辑器改动」时列表不更新的问题。
+    if (data.type === 'dossier:vault-changed') {
+      window.dispatchEvent(new CustomEvent('bamboo:dossier-vault-changed', { detail: data.payload || {} }));
+      return;
+    }
+
     // 【防丢数据】宿主即将销毁本 iframe（关闭视图 / 插件重载）：
     // 立即把主存储防抖窗口内未落盘的改动写出（关闭视图不触发 pagehide，故由宿主显式通知）。
     if (data.type === 'app:beforeDetach') {
@@ -1253,6 +1267,20 @@ export class BridgeStorage {
     } catch (e) {
       console.warn('[Bridge] 模块写文件失败:', path, e && e.message);
       return false;
+    }
+  }
+
+  /** 模块能力：资料毕业——伴生笔记转正归档 + 原文移入回收站（宿主原子操作） */
+  async moduleGraduate(path, archiveDir) {
+    await this.ensureReady();
+    try {
+      const resp = await this._send('module:graduate', { path, archiveDir: archiveDir || '炼化成果' });
+      return resp && resp.ok ? resp : { ok: false, error: '宿主未返回成功' };
+    } catch (e) {
+      // 保留宿主的具体错误（原文不存在/同名冲突/路径非法等），否则模块只能显示「宿主未处理」
+      const msg = e && e.message ? e.message : '未知错误';
+      console.warn('[Bridge] 模块毕业失败:', path, msg);
+      return { ok: false, error: msg };
     }
   }
 

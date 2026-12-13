@@ -93,8 +93,15 @@ export const CanvasZoomUI = {
         + '<svg class="tw-zoom-icon-order-off" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="M10 9.5 12 8v8"/><path d="M3.5 20.5 20.5 3.5"/></svg>'
         + '</button>'
       : '';
+    // 从 Mermaid 导入（思维子弹专属）：打开粘贴浮层，把文本解析成子弹追加到画布。
+    // 与 onNotes 同一套 adapter 协议 —— 只有传 onImport 的档位才生成，其它档不出现。
+    // 为什么放在缩放条而不是浮动工具条：工具条**无选中即隐藏**，而「导出到笔记→改完贴回来」
+    // 时画布往往非空且没有选中，入口会消失；常驻的缩放条才覆盖得到这个主流程。
+    const importBtn = (typeof adapter.onImport === 'function')
+      ? '<button type="button" class="tw-zoom-btn tw-zoom-import" data-act="import" title="从 Mermaid 文本导入（追加到当前画布）" aria-label="从 Mermaid 文本导入"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11v6"/><path d="m9 14 3 3 3-3"/></svg></button>'
+      : '';
     // 顺序：结构类开关（配色 / 连线 / 数字徽章）聚在一起，搜索键保持最右（既有惯例）。
-    bar.innerHTML = notesBtn + tintBtn + handBtn + `
+    bar.innerHTML = importBtn + notesBtn + tintBtn + handBtn + `
       <button type="button" class="tw-zoom-btn" data-act="out"  title="缩小" aria-label="缩小">−</button>
       <button type="button" class="tw-zoom-val" data-act="reset" title="点击重置为 100%" aria-label="重置缩放为 100%">100%</button>
       <button type="button" class="tw-zoom-btn" data-act="in"   title="放大" aria-label="放大">+</button>
@@ -176,6 +183,7 @@ export const CanvasZoomUI = {
         else if (act === 'order-badges' && typeof adapter.onToggleOrderBadges === 'function') adapter.onToggleOrderBadges();
         else if (act === 'light' && typeof adapter.onLight === 'function') adapter.onLight();
         else if (act === 'search' && typeof adapter.onSearch === 'function') adapter.onSearch();
+        else if (act === 'import' && typeof adapter.onImport === 'function') adapter.onImport();
       } catch (err) { /* 缩放控件失败不应影响画布 */ }
       sync();
     });

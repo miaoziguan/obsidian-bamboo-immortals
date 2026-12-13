@@ -1150,6 +1150,17 @@ export const ModeController = {
     }
   },
 
+  /** 工具条「复制为 Mermaid」：只把 flowchart 文本塞进剪贴板，不落库、不下载、不打开笔记。
+   *  用与只读预览相同的 copyPreviewText（含 data: iframe 下 clipboard API 不可用时的 execCommand 降级）。 */
+  async exportMindmapMermaid(ctx, content) {
+    const { ctrl } = ctx;
+    const text = typeof content === 'string' ? content : '';
+    if (!text) { ctrl._showScreenMsg('没有可复制的图表', 1200); return false; }
+    const ok = await copyPreviewText(ctrl._el, text);
+    ctrl._showScreenMsg(ok ? '已复制 Mermaid 图表，粘贴到笔记即可出图' : '复制失败，请检查剪贴板权限', 2200);
+    return ok;
+  },
+
   // (was _exportMindmap)
   async exportMindmap(ctx) {
     const { state, ctrl } = ctx;

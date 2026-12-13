@@ -1,4 +1,5 @@
 import type { HostContext, RouteHandler } from './hostContext';
+import { graduateNoteText, refineNotePath } from '../../utils/annotationNotes';
 
 /**
  * 竹杖芒鞋「模块」相关消息处理器（从 AppAPI.handleMessage 拆出）。
@@ -19,6 +20,7 @@ export type ModuleHost = Pick<HostContext,
     | 'safeAssetId'
     | 'moduleDir'
     | 'rescanModules'
+    | 'ensureModuleFresh'
     | 'getModuleInstalled'
     | 'setModuleInstalled'
     | 'clearModuleRecords'
@@ -37,6 +39,7 @@ export type ModuleHost = Pick<HostContext,
     | 'readVaultText'
     | 'writeVaultText'
     | 'removeVaultFileIfExists'
+    | 'trashVaultFile'
     | 'resolveModuleFile'
     | 'openVaultFileInTab'
     | 'resolveWikiLink'
@@ -128,7 +131,9 @@ const handleModuleLoad: RouteHandler<ModuleHost> = async (ctx, id, payload) => {
         ctx.respondError(id, 'module:load 缺少 id');
         return;
     }
+    /* 缓存为空 → 全量扫描；否则只检查该模块文件是否比缓存新（改磁盘免重启） */
     if (ctx.getModuleIds().length === 0) await ctx.rescanModules();
+    else await ctx.ensureModuleFresh(mid);
     const code = ctx.getModuleCode(mid);
     if (code !== undefined) {
         ctx.respond(id, { ok: true, code });
@@ -156,7 +161,7 @@ const handleModuleLoadData: RouteHandler<ModuleHost> = async (ctx, id, payload) 
     ctx.respond(id, { ok: true, data: ctx.getModuleData(mid) || null });
 };
 
-/** 模块能力：列目录（仅 .md，上限 500 文件 / 深度 5，按 mtime 倒序） */
+/** 模块能力：列目录（仅 .md，上限 10000 文件 / 深度 20，按 mtime 倒序） */
 const handleModuleListFiles: RouteHandler<ModuleHost> = async (ctx, id, payload) => {
     const rawFolder = typeof payload.folder === 'string' ? payload.folder : '';
     let folder: string;
@@ -168,9 +173,12 @@ const handleModuleListFiles: RouteHandler<ModuleHost> = async (ctx, id, payload)
     }
     try {
         const out: { path: string; name: string; mtime: number; ctime: number; size: number }[] = [];
-        // 上限保护：误把 vault 根目录当博客目录时，不至于一次吞掉整个库
-        const MAX_FILES = 500;
-        const MAX_DEPTH = 5;
+        /* 上限只是防病态（误把 vault 根当资料目录、或库有数万文件时一次性序列化打爆 IPC），
+           不是给正常使用设的门槛：个人 vault 的 md 通常几百到几千，实测 773 个文件
+           整个循环（含每文件 stat 内存查询）仅约 1ms，几乎零成本。
+           原值 500/5 会在资料超过 500 篇时静默截断且无任何提示，已放宽到事实上不设限。 */
+        const MAX_FILES = 10000;
+        const MAX_DEPTH = 20;
         const queue: { p: string; d: number }[] = [{ p: folder, d: 0 }];
         while (queue.length > 0 && out.length < MAX_FILES) {
             const cur = queue.shift();
@@ -311,6 +319,103 @@ const handleModuleWriteFile: RouteHandler<ModuleHost> = async (ctx, id, payload)
 };
 
 /**
+ * 模块能力：资料「毕业」——把已炼化的伴生笔记转正并移入归档目录，原文移入回收站。
+ *
+ * 这是一个专用原子操作，不是通用删除能力：宿主计算伴生笔记路径、清理工作流标记、
+ * 写归档笔记、再把原文与旧笔记移进 Obsidian 回收站（可恢复）。
+ * 模块只传原文路径与归档目录，拿不到通用 delete 权限。
+ */
+const handleModuleGraduate: RouteHandler<ModuleHost> = async (ctx, id, payload) => {
+    const p = typeof payload.path === 'string' ? payload.path : '';
+    if (!p) {
+        ctx.respondError(id, 'module:graduate 缺少 path');
+        return;
+    }
+    let np: string;
+    try {
+        np = ctx.safeModulePath(p, '原文路径');
+    } catch (e) {
+        ctx.respondError(id, e instanceof Error ? e.message : '非法路径');
+        return;
+    }
+    const rawArchive = (typeof payload.archiveDir === 'string' && payload.archiveDir.trim())
+        ? payload.archiveDir.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+        : '炼化成果';
+    let archiveDir: string;
+    let notePath: string;
+    try {
+        /* 安全红线：模块传来的归档目录不可信，必须和原文走同一套路径校验
+           （拦截 .. 与 Obsidian 配置目录），否则第三方模块可借毕业路由越界写文件。
+           伴生笔记路径由 moduleData 推导，同样要过校验——不能因为「是我们自己算的」就豁免。 */
+        archiveDir = ctx.safeModulePath(rawArchive, '毕业归档目录');
+        /* 伴生笔记路径与阅读视图同源：从 dossier 设置推导，避免两处算法漂移 */
+        const dossier = (ctx.getModuleData('dossier') || {}) as { noteRoot?: string; rootFolder?: string };
+        const noteRoot = typeof dossier.noteRoot === 'string' ? dossier.noteRoot.trim() : '';
+        const rootFolder = typeof dossier.rootFolder === 'string' ? dossier.rootFolder.trim() : '';
+        notePath = ctx.safeModulePath(refineNotePath(np, noteRoot, rootFolder), '伴生笔记路径');
+    } catch (e) {
+        ctx.respondError(id, e instanceof Error ? e.message : '非法归档路径');
+        return;
+    }
+    try {
+        if (!(await ctx.vaultFileExists(np))) {
+            ctx.respondError(id, '原文不存在');
+            return;
+        }
+        if (!(await ctx.vaultFileExists(notePath))) {
+            ctx.respondError(id, '伴生笔记不存在，无法毕业');
+            return;
+        }
+
+        /* 归档目标 = 归档目录 + 原文件名（去掉 .md），保留 basename 便于识别 */
+        const base = (np.split('/').pop() || '').replace(/\.md$/i, '');
+        const target = `${archiveDir}/${base}.md`;
+        if (await ctx.vaultFileExists(target)) {
+            ctx.respondError(id, '归档目录已存在同名笔记，请先处理');
+            return;
+        }
+
+        const raw = await ctx.readVaultText(notePath);
+        if (raw === null) {
+            ctx.respondError(id, '读取伴生笔记失败');
+            return;
+        }
+        /* 转换失败不落盘：原文与旧笔记都保持原样 */
+        const graduated = graduateNoteText(raw);
+        await ctx.writeVaultText(target, graduated);
+
+        /* 归档写成功后才 trash 原件。trash 失败/文件已不存在时如实回报，
+           不能静默吞掉还报 ok —— 否则用户以为毕业完成，实际留下重复内容且无法重试
+           （重试会被上面的同名检查挡住）。partial=true 时 UI 要提示用户手动处理原件。 */
+        const trashErrors: string[] = [];
+        let sourceTrashed = false, noteTrashed = false;
+        try {
+            sourceTrashed = await ctx.trashVaultFile(np);
+            if (!sourceTrashed) trashErrors.push('原文已不存在或不在 vault 内');
+        } catch (e) {
+            trashErrors.push('原文移入回收站失败：' + (e instanceof Error ? e.message : '未知错误'));
+        }
+        try {
+            noteTrashed = await ctx.trashVaultFile(notePath);
+            if (!noteTrashed) trashErrors.push('伴生笔记已不存在或不在 vault 内');
+        } catch (e) {
+            trashErrors.push('伴生笔记移入回收站失败：' + (e instanceof Error ? e.message : '未知错误'));
+        }
+
+        ctx.respond(id, {
+            ok: true,
+            target,
+            sourceTrashed,
+            noteTrashed,
+            partial: trashErrors.length > 0,
+            trashErrors,
+        });
+    } catch (e) {
+        ctx.respondError(id, e instanceof Error ? e.message : '毕业失败');
+    }
+};
+
+/**
  * 模块能力：把 vault 文件路径解析成 webview 可加载的资源 URL。
  * 模块运行在 webview 里，拿不到 Obsidian 的 getResourcePath；头像/封面等 vault 内图片
  * 必须经宿主换成 app:// 资源地址才能渲染。只读操作，不写盘。
@@ -354,6 +459,7 @@ export const moduleRoutes: Record<string, RouteHandler<ModuleHost>> = {
     'module:htmlToMarkdown': handleModuleHtmlToMarkdown,
     'module:openFile': handleModuleOpenFile,
     'module:writeFile': handleModuleWriteFile,
+    'module:graduate': handleModuleGraduate,
     'module:resolveResource': handleModuleResolveResource,
     'module:openReader': handleModuleOpenReader,
 };

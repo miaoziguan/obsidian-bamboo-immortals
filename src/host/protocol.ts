@@ -134,6 +134,7 @@ export const ALL_MESSAGE_TYPES = [
   'scroll:feature',
   'scroll:zen',
   'theme:syncPaletteEnabled',
+  'theme:nativeBgChanged', // 悬浮菜单「显示原色」：webapp 点击后请求宿主广播给所有视图
   'nav:prevDay',
   'nav:nextDay',
   'nav:today',

@@ -1808,6 +1808,10 @@ body:not(.dark) .tw-light { mix-blend-mode: normal; }
 :host(.dark) .tw-light-mode:not(.on) .tw-light-mode-name,
 body.dark .tw-light-mode:not(.on) .tw-light-mode-name { color: #e8ebe9; }
 
+/* 「显示原色」只关「页面级渐变背景」（--bg-gradient-* 在 nativeBg.js 里设 transparent），
+   不碰画中卷意境系统：顶光/底光/柔光水波/台灯/雨雪/纸光这些是意境功能本身画的效果层，
+   若一并隐藏，意境面板开关可用但画面看不到效果（等于功能失效）。故这里不再隐藏它们。 */
+
 /* 背景光层：位于卡片之下，仅 backdrop 模式显示。
    柔光水波 = 几团大尺度椭圆光斑缓慢漂移；--tw-water-scale 控制光斑大小（密度），
    密度超过 60 时再淡入两层小光斑。默认 60 即原版观感。 */

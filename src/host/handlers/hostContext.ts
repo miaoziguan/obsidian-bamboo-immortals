@@ -76,6 +76,8 @@ export interface HostContext {
     applyPaletteToObsidian(hue: number, lightnessOffset: number, isDark: boolean, saturation: number): void;
     /** 广播主题（含可选调色）给所有已打开视图 */
     broadcastTheme(isDark: boolean, palette?: { hue: number; lightnessOffset: number; saturation: number }): void;
+    /** 原样广播一条消息给所有已打开视图（如 theme:nativeBgChanged） */
+    broadcastRaw(type: string, payload?: unknown): void;
 
     // ---- 画中卷文本文件协议（list/get/write/delete，含路径遍历防护）----
     handleFileOp(id: string, type: string, payload: unknown): Promise<void>;

@@ -144,6 +144,7 @@ const CONTRACT: string[] = [
     'theme:appDarkMode',
     'theme:load',
     'theme:syncPalette',
+    'theme:nativeBgChanged',
 ].sort();
 
 describe('AppAPI 跨边界契约（全部入站类型分发）', () => {

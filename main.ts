@@ -3,6 +3,7 @@ import { DailyReviewView, VIEW_TYPE_DAILY_REVIEW } from './src/views/DailyReview
 import { AppHost } from './src/host/AppHost';
 import { WebappController } from './src/host/WebappController';
 import { ThemeBridge } from './src/bridge/ThemeBridge';
+import { TranslucencyGuard } from './src/host/TranslucencyGuard';
 import { LicenseStore } from './src/license/licenseStore';
 import { setHostAppVersion } from './src/host/AppAPI';
 import {
@@ -90,6 +91,8 @@ export default class BambooReviewPlugin extends Plugin {
    * 视图 onClose 据此判断本次关闭来自卸载而非用户操作，不清除 reviewViewOpen 标记。
    */
   pluginUnloading = false;
+  /** 插件启用期间关闭 Obsidian 半透明（实测为明暗切换闪烁/色块根因），卸载时恢复原值 */
+  private translucencyGuard!: TranslucencyGuard;
   /** 重载后的面板恢复只执行一次（onLayoutReady 可能多次触发） */
   private reviewViewRecovered = false;
   /** 打开模块视图的并发守卫：openModuleAt 是 async，重入时两次调用都会判成「没开过」
@@ -98,9 +101,20 @@ export default class BambooReviewPlugin extends Plugin {
   /** 已注入「导入为新卡片组」入口的 more-options 菜单（1.16 菜单结构切换期的幂等防护） */
   private readonly _importItemMenus = new WeakSet<Menu>();
 
+
   async onload(): Promise<void> {
     // 加载设置
     await this.loadSettings();
+
+    // 插件启用期间关闭 Obsidian 半透明：实测半透明是明暗切换色块/闪烁的根因。
+    // 卸载时恢复用户原值（TranslucencyGuard.disable）。
+    this.translucencyGuard = new TranslucencyGuard(this.app);
+    this.translucencyGuard.enable();
+
+    // 清理老版本写入 body 的窗口底色行内变量：交给 Obsidian 主题接管，
+    // 修复明暗切换时颜色渐变滞后（老值以行内样式覆盖主题色）
+    ThemeBridge.clearLegacyBackgroundVars();
+
 
     // ───── 激活门控（License Gate）─────
     // 设计：插件始终正常注册（视图/命令/Ribbon 全在），门控落在 webapp 内部。
@@ -443,6 +457,8 @@ export default class BambooReviewPlugin extends Plugin {
     // 它们不在 restoreAllDefaults 范围内（不受同步开关约束、随滑块始终生效），
     // 卸载时需单独抹掉，否则会在 Obsidian body 上留残留行内变量。
     ThemeBridge.clearReaderPalette();
+    // 恢复用户启用插件前的 Obsidian 半透明设置
+    this.translucencyGuard?.disable();
   }
 
   /**

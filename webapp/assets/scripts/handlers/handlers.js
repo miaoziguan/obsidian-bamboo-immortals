@@ -314,6 +314,15 @@ ActionDispatcher.registerMany({
         void Handlers.toggleObsidianTheme();
         if (typeof FABManager !== 'undefined') FABManager.close();
     },
+    'fab-glass-bypass': () => {
+        // 「显示原色」：关掉我们自己画的两层背景（webapp 渐变 + 宿主窗口光晕），
+        // 露出 Obsidian 原生配色。走 dispatcher 统一接线（与其它 FAB 按钮一致），
+        // 不依赖脆弱的内联 onclick。
+        console.log('[nativeBg] dispatched');
+        if (typeof FABManager !== 'undefined' && typeof FABManager.toggleNativeBg === 'function') {
+            void FABManager.toggleNativeBg();
+        }
+    },
     'fab-white-noise': () => { 
         if (typeof WhiteNoiseManager !== 'undefined') WhiteNoiseManager.togglePanel(); 
         if (typeof FABManager !== 'undefined') FABManager.close();

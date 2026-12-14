@@ -223,6 +223,21 @@
     background: var(--surface-solid);
 }
 
+/* 「显示原色」开关：body.native-bg 由 shadowBootstrap mirror 成 :host(.native-bg)。
+   关掉 webapp 自己画的三层背景，让 iframe 真正透明，露出 Obsidian 原生主题底色：
+     · ::after  —— --bg-gradient-* 主渐变（变量已被 nativeBg.js 设为 transparent，双保险）
+     · ::before —— 独立的多层漫反射光影（亮/暗各一套，硬编码 gradient，不走 bg-gradient 变量）
+     · :host    —— surface-solid 实底兜底
+   只作用于背景层，不改任何前景可读性。 */
+:host(.native-bg)::after,
+:host(.native-bg)::before,
+:host(.native-bg.dark)::before {
+    display: none;
+}
+:host(.native-bg) {
+    background: transparent;
+}
+
 :host::-webkit-scrollbar {
     display: none;
     width: 0;
@@ -370,7 +385,8 @@ html.recoloring:not(#recoloring), html.recoloring:not(#recoloring) *, html.recol
     position: relative;
     word-wrap: break-word;
     overflow-wrap: break-word;
-    border: 1px solid rgba(var(--white-rgb), 0.3);
+    /* 背景大卡片不描边：只靠背景色 + 外阴影划分边界 */
+    border: 0;
 }
 
 /* === 性能优化：动画元素 GPU 合成层提示 ===

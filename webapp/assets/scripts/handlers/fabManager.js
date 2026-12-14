@@ -1,4 +1,5 @@
 import { byId, $, getDomRoot } from '../utils/domRef.js';
+import { setNativeBg, isNativeBg } from '../utils/nativeBg.js';
 export const FABManager = {
     container: null,
     mainBtn: null,
@@ -35,9 +36,36 @@ export const FABManager = {
         this._syncPrivacyButton();
         // 强度调节面板（-/+ 步进 + 滑杆即时调），挂在 FAB 菜单内，不进设置面板。
         this.setupPrivacyControls();
+        // 「显示原色」状态由 bridge._applySavedPalette 统一恢复（覆盖所有视图，
 
         // 暴露到 window，供内联 onclick 同步按钮态与关闭菜单
         window.FABManager = this;
+    },
+
+    /** 「显示原色」开关：关掉 webapp 自己画的主题渐变（body.native-bg → :host(.native-bg)），
+     *  让 iframe 露出 Obsidian 原生配色。nativeBg 持久化，跨视图/重载保持。 */
+    async toggleNativeBg() {
+        // 去重：dispatcher 的 click/keydown 双监听器可能对同一次点击派发两次，
+        // 不拦会让状态翻两遍净等于没变。用时间戳锁住 250ms 内的重复调用。
+        const now = Date.now();
+        if (this._nativeBgLock && now - this._nativeBgLock < 250) return;
+        this._nativeBgLock = now;
+        const on = !isNativeBg();
+        setNativeBg(on);
+        this.updateGlassBypassButton(on);
+        this.close();
+        try {
+            const sm = window.storageManager;
+            if (sm && typeof sm.putSetting === 'function') {
+                await sm.putSetting('nativeBg', on ? 'true' : 'false');
+            }
+            // 请求宿主广播给其它已打开视图，避免各自要等重启才同步
+            if (sm && typeof sm.notifyNativeBgChanged === 'function') {
+                await sm.notifyNativeBgChanged(on);
+            }
+        } catch (e) {
+            if (typeof console !== 'undefined') console.warn('[FAB] nativeBg 持久化失败:', e && e.message);
+        }
     },
 
     /** 隐私按钮点击 → 翻转模糊态。
@@ -79,6 +107,18 @@ export const FABManager = {
             panel.hidden = !on;
             this.syncPrivacyLevel();
         }
+    },
+
+    /** 同步「显示原色」按钮视觉态。on=true 表示正在旁通渐变（露出 Ob 本色）。
+     *  由本按钮点击回执调用。 */
+    updateGlassBypassButton(on) {
+        const btn = this.actions && this.actions.querySelector('[data-action="fab-glass-bypass"]');
+        if (!btn) return;
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        btn.classList.toggle('active', !!on);
+        btn.setAttribute('aria-label', on ? '恢复窗口渐变（当前为 Obsidian 原色）' : '显示 Obsidian 原色（隐藏窗口渐变）');
+        const text = btn.querySelector('#glassBypassText');
+        if (text) text.textContent = on ? '恢复渐变' : '显示原色';
     },
 
     /** 同步强度控件的读数（滑杆位置 + 数值徽标），**不改变面板可见性**。

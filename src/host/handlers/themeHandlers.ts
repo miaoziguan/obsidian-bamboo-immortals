@@ -15,6 +15,7 @@ export type ThemeHost = Pick<HostContext,
     | 'shouldSyncPaletteToObsidian'
     | 'applyPaletteToObsidian'
     | 'broadcastTheme'
+    | 'broadcastRaw'
     | 'isObsidianDark'
     | 'switchObsidianTheme'
     >;
@@ -44,8 +45,12 @@ const handleThemeSyncPalette: RouteHandler<ThemeHost> = async (ctx, id, payload)
     // 放在开关判断之外——「将调色同步到 Obsidian」只管原生界面那 7 个变量，
     // 插件自有视图跟随主视图调色属内部一致性要求（与下方 broadcastTheme 同理）。
     ctx.applyReaderPalette(p.hue, p.lightnessOffset, sat);
+    // 明暗用宿主 body 的当前真实值，不用消息里的 p.isDark：
+    // 各视图缓存的 isDark 可能滞后于宿主实际主题，用旧值会覆盖新主题色。
+    const realDark = ctx.isObsidianDark();
+    // 调色联动开关开启时，把配色同步到 Obsidian 原生界面（整盘界面融为一体）
     if (ctx.shouldSyncPaletteToObsidian()) {
-        ctx.applyPaletteToObsidian(p.hue, p.lightnessOffset, p.isDark, sat);
+        ctx.applyPaletteToObsidian(p.hue, p.lightnessOffset, realDark, sat);
     }
     // 应用内调色（含明暗、色相与饱和度）→ 广播给所有已打开视图（含画中卷独立 iframe）。
     // 色相/明度/饱和度必须一并下发：画中卷等独立 iframe 视图内没有 DisplayManager，
@@ -54,7 +59,8 @@ const handleThemeSyncPalette: RouteHandler<ThemeHost> = async (ctx, id, payload)
     // 注意：此处不受 syncPaletteToObsidian 开关控制——那个开关管的是
     // 「webapp 调色是否写回 Obsidian 原生界面」，而「所有视图跟随主视图调色」
     // 是插件内部一致性要求，始终生效。
-    ctx.broadcastTheme(p.isDark, {
+    // 同样用真实明暗广播，避免把某视图的旧 isDark 扩散给其它视图
+    ctx.broadcastTheme(realDark, {
         hue: p.hue,
         lightnessOffset: p.lightnessOffset,
         saturation: sat,
@@ -89,9 +95,20 @@ const handleThemeAppDarkMode: RouteHandler<ThemeHost> = async (ctx, id, payload)
     ctx.respond(id, { ok: true });
 };
 
+/**
+ * 悬浮菜单「显示原色」：webapp 点击后广播给所有已打开视图，让各视图立即同步背景，
+ * 不必等重启重新初始化读持久化设置。用 _post 单向通知，无需回执。
+ */
+const handleNativeBgChanged: RouteHandler<ThemeHost> = async (ctx, id, payload) => {
+    const on = !!(payload as { on?: unknown } | null)?.on;
+    ctx.broadcastRaw('theme:nativeBgChanged', { on });
+    ctx.respond(id, { ok: true });
+};
+
 export const themeRoutes: Record<string, RouteHandler<ThemeHost>> = {
     'theme:load': handleThemeLoad,
     'theme:syncPalette': handleThemeSyncPalette,
     'module:toggleTheme': handleModuleToggleTheme,
     'theme:appDarkMode': handleThemeAppDarkMode,
+    'theme:nativeBgChanged': handleNativeBgChanged,
 };

@@ -33,5 +33,11 @@
     overflow: hidden;
 }
 .scroll-workbench[hidden] { display: none; }
+/* 「显示原色」：native-bg 由 shadowBootstrap 从 body mirror 到 :host，
+   后代选择器命中工作台，关掉它自己的渐变让 iframe 透出 Obsidian 底色。 */
+:host(.native-bg) .scroll-workbench,
+.native-bg .scroll-workbench {
+    background: transparent;
+}
 
 

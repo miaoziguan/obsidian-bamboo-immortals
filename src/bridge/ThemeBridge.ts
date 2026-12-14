@@ -11,6 +11,13 @@ export class ThemeBridge {
      *  而非只有最后绑定的那个（此前单例只记录最后一个 this.iframe，导致先开的视图收不到）。 */
     private static iframes = new Set<HTMLIFrameElement>();
 
+    /** CSS 变量写入根：优先 <html>（避开 Obsidian 主题对 body.style 的整体重写），
+     *  无 documentElement（测试 mock / 异常上下文）时回退 body。 */
+    private static cssRoot(): CSSStyleDeclaration {
+      const d = activeDocument;
+      return (d.documentElement && d.documentElement.style) || d.body.style;
+    }
+
     private iframe: HTMLIFrameElement | null = null;
     private _paletteSyncTimer: number | null = null;
     /** Leading-edge 标记：防抖窗口内首次调用已立即应用，后续 trailing 合并（UI Audit 4.5.3）*/
@@ -41,10 +48,16 @@ export class ThemeBridge {
     ThemeBridge.iframes.add(iframe);
   }
 
-  /** 最近一次由 webapp 同步来的应用内调色（色相/明度），供初始推送/重放时补齐，
-   *  使画中卷等独立 iframe 首屏即跟随主视图手动调色，而非停在默认竹青绿。 */
+  /** 进程级共享的最新调色：调色发生在主视图实例，但模块/画中卷等独立视图在 bindIframe
+   *  时用的是自己的 AppAPI.themeBridge（其 _lastPalette 为空），若只读实例字段则首帧
+   *  pushTheme 不带 hue → 依赖 payload.hue 的模块（窗帘/滤水）停在兜底色、不跟随配色。
+   *  故把"最近一次调色"提升为静态共享，任一实例 applyPalette 都写入，所有实例首帧共享。 */
+  private static _sharedPalette: { hue: number; lightnessOffset: number; saturation: number; isDark: boolean } | null = null;
+
+  /** 最近一次由 webapp 同步来的应用内调色（色相/明度），供初始推送/重放时补齐。
+   *  优先本实例缓存，回退进程级共享值——保证新打开的视图首帧即跟随已有调色。 */
   get currentPalette(): { hue: number; lightnessOffset: number; saturation: number; isDark: boolean } | null {
-    return this._lastPalette;
+    return this._lastPalette ?? ThemeBridge._sharedPalette;
   }
 
   detachIframe(iframe?: HTMLIFrameElement): void {
@@ -525,9 +538,11 @@ export class ThemeBridge {
     const last = ThemeBridge._lastReaderPalette;
     if (last && last.hue === h && last.lightnessOffset === lo && last.saturation === sat) return;
     ThemeBridge._lastReaderPalette = { hue: h, lightnessOffset: lo, saturation: sat };
-    activeDocument.body.style.setProperty('--bm-hue', String(h));
-    activeDocument.body.style.setProperty('--bm-lightness-offset', lo + '%');
-    activeDocument.body.style.setProperty('--bm-saturation-scale', String(sat / 100));
+    // 写 <html> 而非 body：Obsidian 官方主题切明暗时会重写整个 body.style
+    // （updateTheme→updateStatus→enhance.js），夹带抹掉插件变量造成闪烁；html.style 不被主题碰。
+    ThemeBridge.cssRoot().setProperty('--bm-hue', String(h));
+    ThemeBridge.cssRoot().setProperty('--bm-lightness-offset', lo + '%');
+    ThemeBridge.cssRoot().setProperty('--bm-saturation-scale', String(sat / 100));
   }
 
   /** 清除阅读视图调色变量（插件卸载时调用，避免在 Obsidian body 上留残留行内变量） */
@@ -535,7 +550,8 @@ export class ThemeBridge {
     if (!ThemeBridge._lastReaderPalette) return;
     ThemeBridge._lastReaderPalette = null;
     for (const key of ThemeBridge.READER_VARS) {
-      activeDocument.body.style.removeProperty(key);
+      ThemeBridge.cssRoot().removeProperty(key);
+      activeDocument.body.style.removeProperty(key); // 兼容清理历史写在 body 上的旧值
     }
   }
 
@@ -548,6 +564,7 @@ export class ThemeBridge {
     if (this._paletteSyncTimer) window.clearTimeout(this._paletteSyncTimer);
     this._suppressed = false; // 新调色请求到来 → 解除抑制
     this._lastPalette = { hue, lightnessOffset, saturation, isDark }; // 缓存，供 Obsidian 切换明暗时重算
+    ThemeBridge._sharedPalette = { hue, lightnessOffset, saturation, isDark }; // 共享给新打开视图首帧
 
     // Leading edge：窗口内首次调用立即应用（消除滑块拖拽首帧延迟）
     if (!this._paletteLeading) {
@@ -563,11 +580,13 @@ export class ThemeBridge {
       return;
     }
 
-    // Trailing edge：窗口内已有调用（拖拽中）→ 50ms 后应用最后一次变形的值并复位 leading 标记
+    // Trailing edge：窗口内已有调用（拖拽中）→ 50ms 后应用最后一次变形的值并复位 leading 标记。
+    // 明暗取「触发时的当前值」而非闭包里的 isDark：若这 50ms 内发生明暗切换，
+    // 回调用的必须是新模式的颜色，否则会把旧 isDark 的颜色写回 body → 偶发闪烁。
     this._paletteSyncTimer = window.setTimeout(() => {
       this._paletteLeading = false;
       this._paletteSyncTimer = null;
-      this._applyPaletteNow(hue, lightnessOffset, isDark, saturation);
+      this._applyPaletteNow(hue, lightnessOffset, this.isDarkMode(), saturation);
     }, 50);
   }
 
@@ -582,12 +601,48 @@ export class ThemeBridge {
     this._applyPaletteNow(this._lastPalette.hue, this._lastPalette.lightnessOffset, isDark, this._lastPalette.saturation);
   }
 
-  /** 立即写入调色变量到 Obsidian body（受 _suppressed 抑制）*/
+  /** 明令不写 body 的变量：窗口整体底色交给 Obsidian 主题自己管。
+   *  computeObsidianVars 仍需算它们做文字对比度，但不能以行内样式锁死——
+   *  官方主题切明暗自带过渡，行内 --background-* 会覆盖主题色造成「颜色跟不上趟」，
+   *  而 4 个视图各写一次更会加剧滞后。强调色/文字色仍由调色同步负责。 */
+  private static readonly NO_WRITE_VARS = [
+    '--background-primary', '--background-secondary',
+    // 文字色也交回 Obsidian 主题：行内 --text-normal/--text-muted 在明暗切换时要等
+    // css-change 重算，期间旧文字色配新背景 → 顶部 tab 等区域出现「颜色断层」。
+    '--text-normal', '--text-muted',
+  ] as const;
+
+  /** 立即写入 7 个调色变量（受 _suppressed 抑制）。
+   *  写 <html> 而非 body：Obsidian 官方主题切明暗会整体重写 body.style，
+   *  夹带其中的插件变量被反复抹掉/写回会造成闪烁；html.style 不受主题 rewrite 影响。
+   *  清除 body 上的同名历史值，避免旧值残留覆盖新写入。 */
   private _applyPaletteNow(hue: number, lightnessOffset: number, isDark: boolean, saturation = 100): void {
     if (this._suppressed) return; // restoreDefaults 在防抖窗口内被调用
     const vars = ThemeBridge.computeObsidianVars(hue, lightnessOffset, isDark, saturation);
+    const html = ThemeBridge.cssRoot();
     for (const [key, value] of Object.entries(vars)) {
-      activeDocument.body.style.setProperty(key, value);
+      html.setProperty(key, value);
+      activeDocument.body.style.removeProperty(key); // 清理历史写在 body 上的旧值
+    }
+  }
+
+  /** 一次性清理历史遗留的原生颜色行内变量。
+   *  插件已彻底停止往 Obsidian 原生界面写色，这里把老版本写过的一切变量从 html/body 清掉，
+   *  让原生配色完全回到 Obsidian 主题手上（消除明暗切换断层/闪烁/色块）。 */
+  static clearLegacyBackgroundVars(): void {
+    if (typeof activeDocument === 'undefined' || !activeDocument.body) return;
+    const all = new Set<string>([
+      ...ThemeBridge.INJECTED_VARS,
+      ...ThemeBridge.NO_WRITE_VARS,
+      ...ThemeBridge.READER_VARS,
+      '--bm-hue', '--bm-lightness-offset', '--bm-saturation-scale',
+    ]);
+    for (const key of all) {
+      ThemeBridge.cssRoot().removeProperty(key);
+      activeDocument.body.style.removeProperty(key);
+      if (activeDocument.documentElement) {
+        activeDocument.documentElement.style.removeProperty(key);
+      }
     }
   }
 
@@ -602,7 +657,8 @@ export class ThemeBridge {
     this._paletteLeading = false;
     this._lastPalette = null; // 清空调色缓存：同步关闭后不再随主题切换重算
     for (const key of ThemeBridge.INJECTED_VARS) {
-      activeDocument.body.style.removeProperty(key);
+      ThemeBridge.cssRoot().removeProperty(key);
+      activeDocument.body.style.removeProperty(key); // 兼容清理历史 body 旧值
     }
   }
 
@@ -626,5 +682,44 @@ export class ThemeBridge {
   static restoreAllDefaults(): void {
     ThemeBridge.registry.forEach((bridge) => bridge.restoreDefaults());
     ThemeBridge.default.restoreDefaults();
+    ThemeBridge._sharedPalette = null; // 同步关闭：清掉共享调色，新视图首帧不再带旧调色
+  }
+
+  /**
+   * 明暗切换时统一重算：4 个视图各有一个 ThemeBridge 实例，若每个都各自
+   * reapplyOnThemeChange，会连续写 4 次 body 行内变量，且各自 50ms trailing 定时器
+   * 可能在切换后才回写旧色 → 偶发闪烁 + 颜色断层。这里取消所有实例的 pending 定时器，
+   * 再用「当前 body 明暗」只写一次，消除竞态。
+   */
+  private static _reapplyScheduled = false;
+  static reapplyAllOnThemeChange(): void {
+    // 4 个视图的 css-change 会在同一帧各调一次：合并到 microtask，只执行一次写入
+    if (ThemeBridge._reapplyScheduled) return;
+    ThemeBridge._reapplyScheduled = true;
+    queueMicrotask(() => {
+      ThemeBridge._reapplyScheduled = false;
+      ThemeBridge._reapplyAllNow();
+    });
+  }
+
+  private static _reapplyAllNow(): void {
+    const isDark = activeDocument.body.classList.contains('theme-dark');
+    const all = new Set<ThemeBridge>(ThemeBridge.registry);
+    all.add(ThemeBridge.default);
+    // 先取消所有实例的防抖定时器，防止切换后旧 isDark 的 trailing 回写
+    all.forEach((bridge) => {
+      if (bridge._paletteSyncTimer) {
+        window.clearTimeout(bridge._paletteSyncTimer);
+        bridge._paletteSyncTimer = null;
+      }
+      bridge._paletteLeading = false;
+    });
+    // 只用最近一次调色值写一次（取任一有缓存的实例）
+    let src: ThemeBridge | null = null;
+    for (const bridge of all) if (bridge._lastPalette) { src = bridge; break; }
+    if (!src || !src._lastPalette) return;
+    const p = src._lastPalette;
+    all.forEach((bridge) => { bridge._lastPalette = { ...p, isDark }; });
+    src._applyPaletteNow(p.hue, p.lightnessOffset, isDark, p.saturation);
   }
 }

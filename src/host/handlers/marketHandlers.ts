@@ -97,7 +97,7 @@ const handleMarketUninstall: RouteHandler<MarketHost> = async (ctx, id, payload)
         ctx.broadcastThemeManifests();
         ctx.respond(id, { ok: true });
     } catch (e) {
-        ctx.respondError(id, e instanceof Error ? e.message : '主题卸载失败');
+      ctx.respondError(id, e instanceof Error ? e.message : '主题卸载失败');
     }
 };
 

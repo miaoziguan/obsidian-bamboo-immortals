@@ -12,6 +12,7 @@
 import { bootstrapLicenseGate } from '../utils/licenseGate.js';
 // 精简视图（画中卷）内没有 DisplayManager，收到主题调色时用它直接写 CSS 变量
 import { setGlobalCssVar } from '../utils/domRef.js';
+import { setNativeBg } from '../utils/nativeBg.js';
 // 画中卷等无 DisplayManager 的 iframe 也复用此工具，重算由色相派生的 20 个 RGB 通道，
 // 使寻呼机（使用 --*-rgb 静态通道）跟随主题色相与明度。
 import { applyDerivedRgb } from '../utils/palette.js';
@@ -176,6 +177,18 @@ export class BridgeStorage {
    * 避免与 ensureReady()/initPromise 产生任何时序耦合。
    */
   async _applySavedPalette() {
+    // 「显示原色」启动恢复：nativeBg 存于 VaultStorage，宿主已在 app:ready 的 settings
+    // 快照里带回，命中缓存则零 IPC。body.native-bg 由 shadowBootstrap mirror 到 :host，
+    // 同时关掉 webapp 渐变(base.css)与画中卷工作台渐变(scroll-workbench.css)，露出 Ob 本色。
+    try {
+      const raw = await this.getSetting('nativeBg');
+      const on = raw === true || raw === 'true' || raw === '1';
+      setNativeBg(on);
+      if (on && typeof window.FABManager?.updateGlassBypassButton === 'function') {
+        window.FABManager.updateGlassBypassButton(true);
+      }
+    } catch { /* 读取失败：保持默认（渐变开启） */ }
+
     if (typeof window.DisplayManager !== 'undefined') return; // 主视图自行处理
     try {
       const [hue, lightness] = await Promise.all([
@@ -329,6 +342,17 @@ export class BridgeStorage {
     // 调色联动开关更新
     if (data.type === 'theme:syncPaletteEnabled' && data.payload) {
       this.syncPaletteToObsidian = data.payload.enabled;
+      return;
+    }
+
+    // 「显示原色」广播：宿主转发给所有视图后，各 iframe 立即同步背景与按钮态
+    if (data.type === 'theme:nativeBgChanged' && data.payload) {
+      const on = !!data.payload.on;
+      setNativeBg(on);
+      if (typeof window !== 'undefined' && window.FABManager &&
+          typeof window.FABManager.updateGlassBypassButton === 'function') {
+        window.FABManager.updateGlassBypassButton(on);
+      }
       return;
     }
 
@@ -939,6 +963,17 @@ export class BridgeStorage {
       return await this._send('app:toggleObsidianTheme', payload);
     } catch (e) {
       console.warn('[Bridge] app:toggleObsidianTheme 不可用:', e && e.message);
+      return null;
+    }
+  }
+
+  /** 「显示原色」点击后请求宿主广播给所有视图（当前视图已本地生效，这里只为同步其它视图） */
+  async notifyNativeBgChanged(on) {
+    try {
+      await this.ensureReady();
+      return await this._send('theme:nativeBgChanged', { on: !!on });
+    } catch (e) {
+      console.warn('[Bridge] theme:nativeBgChanged 不可用:', e && e.message);
       return null;
     }
   }

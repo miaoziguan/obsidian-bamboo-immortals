@@ -114,6 +114,8 @@ export const APP_MESSAGE_TYPES = [
   'scroll:feature',
   'scroll:zen',
   'theme:syncPaletteEnabled',
+  // 悬浮菜单「显示原色」：webapp → host 请求广播；host → 所有 webapp 广播，各视图立即同步
+  'theme:nativeBgChanged',
   'nav:prevDay',
   'nav:nextDay',
   'nav:today',

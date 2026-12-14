@@ -438,6 +438,7 @@ export class AppAPI {
         if (palette) ThemeBridge.broadcastTheme(isDark, palette);
         else ThemeBridge.broadcastTheme(isDark);
       },
+      broadcastRaw: (type, payload) => self.themeBridge.broadcastRaw(type, payload),
       handleFileOp: (id, type, p) => self.handleFileOp(id, type, p),
       fetchMarketJson: (which, refresh) => self._fetchMarketJson(
         which === 'theme'
@@ -815,12 +816,10 @@ export class AppAPI {
   /** Obsidian 明暗变化时触发（由各视图的 css-change 事件调用） */
   onThemeChanged(): void {
     this.themeBridge.pushTheme();
-    // 若开「将调色同步到 Obsidian」，随 Obsidian 明暗重算行内调色变量，
-    // 避免旧模式算出的颜色残留覆盖新主题（applyPalette 写的是行内样式，优先级高于主题 CSS）。
+    // 明暗变化时用宿主真实明暗重算调色变量，避免旧模式的值残留覆盖新主题；
+    // 统一静态入口 + microtask 去重，4 个视图同时触发只写一次
     if (this.settings.syncPaletteToObsidian) {
-      this.themeBridge.reapplyOnThemeChange(
-        activeDocument.body.classList.contains('theme-dark')
-      );
+      ThemeBridge.reapplyAllOnThemeChange();
     }
   }
 

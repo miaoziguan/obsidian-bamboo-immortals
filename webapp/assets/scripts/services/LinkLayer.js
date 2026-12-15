@@ -176,6 +176,11 @@ export class LinkLayer {
         return g;
       };
       this.getLinks().forEach((l) => {
+        // 端点处于入场/退场动画中（如新卡 tw-feed 的 translateY）时 rect 是中间态，
+        // 此刻画出的是悬空错位的线。宿主可用 isDrawable 声明该端点暂不可画，
+        // 动画结束再触发一次 render 即可在终态位置画出第一笔。
+        if (typeof this.opts.isDrawable === 'function'
+          && (!this.opts.isDrawable(l.from) || !this.opts.isDrawable(l.to))) return;
         const ga = geomOf(l.from);
         const gb = geomOf(l.to);
         if (ga && gb) items.push({ l, ga, gb });

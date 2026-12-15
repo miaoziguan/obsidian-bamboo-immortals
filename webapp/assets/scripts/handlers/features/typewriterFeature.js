@@ -475,6 +475,12 @@ export const TypewriterFeature = {
       removeLinksOf: (id) => this._removeLinksOfData(id),
       // 【P8 视口剔除】连线端点几何源：挂载卡读活 DOM、离屏卡读几何缓存，使剔除卸载 DOM 后连线不断
       getGeom: (id) => this._getGeom(id),
+      // 入场动画（tw-feed 的 translateY）中的卡 rect 是中间态，连线端点会画到半空；
+      // 动画期间跳过相关连线，等 animationend 重绘时才在终态位置画出第一笔。
+      isDrawable: (id) => {
+        const card = this._mountedCards && this._mountedCards.get(id);
+        return !(card && card.classList && card.classList.contains('tw-feed'));
+      },
       onChange: () => this._scheduleSave(),
       anchorClass: 'tw-card-link',
       decorateAnchor: (a) => this._applyKnobSize(a),
@@ -3090,8 +3096,19 @@ export const TypewriterFeature = {
 
     // 吐纸入场：从打印口下方弹入就位（.tw-feed 关键帧在 base.css）。
     // 仅新打的便签挂此 class；_restore 重建历史便签不挂，故重开不重放动画。
+    // 【连线漂移根因】tw-feed 的 translateY(300px)→0 会改变 getBoundingClientRect，
+    // 而连线端点正是读 rect（getGeom）；动画中途的重绘会把端点画在半空，动画结束后
+    // 若不重绘，线就停在漂移位置（用户「动一下」触发重绘才归位）。故 animationend
+    // 移除 class 后必须补测几何 + 重绘连线，让端点回到最终落位。
     card.classList.add('tw-feed');
-    card.addEventListener('animationend', () => card.classList.remove('tw-feed'), { once: true });
+    const onFeedEnd = (ev) => {
+      if (ev && (ev.target !== card || ev.animationName !== 'tw-feed')) return;
+      card.removeEventListener('animationend', onFeedEnd);
+      card.classList.remove('tw-feed');
+      if (typeof this._measureCard === 'function') this._measureCard(card);
+      if (typeof this._scheduleRenderLinks === 'function') this._scheduleRenderLinks();
+    };
+    card.addEventListener('animationend', onFeedEnd);
 
     const textEl = card.querySelector('.tw-card-text');
 

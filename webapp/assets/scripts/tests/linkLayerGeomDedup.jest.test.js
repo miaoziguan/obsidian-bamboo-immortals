@@ -65,3 +65,28 @@ describe('LinkLayer.render 几何去重', () => {
     expect(calls).toBe(11);   // 旧实现为 20
   });
 });
+
+describe('LinkLayer.render isDrawable（动画期间不画连线）', () => {
+  test('端点处于动画中 → 该连线整条跳过；结束后恢复绘制', () => {
+    const links = [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }];
+    let drawableA = false;   // a 正在入场动画中
+    const built = [];
+    const layer = new LinkLayer({
+      container: document.body,
+      getLinks: () => links,
+      getGeom: () => ({ cx: 0, cy: 0, hw: 10, hh: 10, rot: 0 }),
+      isDrawable: (id) => (id === 'a' ? drawableA : true),
+    });
+    layer.ensureLayer = () => document.createElementNS(SVGNS, 'svg');
+    layer.buildLink = (svg, it) => { built.push(it.l.from + '>' + it.l.to); return { path: { parentNode: null } }; };
+    layer.applyGeom = () => {};
+
+    layer.render();
+    expect(built).toEqual(['b>c']);   // 含 a 的线没画在动画中间态
+
+    built.length = 0;
+    drawableA = true;                  // 动画结束，终态位置
+    layer.render();
+    expect(built).toEqual(['a>b', 'b>c']);
+  });
+});

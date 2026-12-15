@@ -203,6 +203,7 @@ function spawnStub(mode, opts) {
     _createCardEl: () => card,
     _spawnAnchorCard: jest.fn(() => null),
     _measureCard: jest.fn(),
+    _scheduleRenderLinks: jest.fn(),
     _refreshWriteOrder: jest.fn(),
     _showScreenMsg: jest.fn(),
     _ensureAudio: jest.fn(),
@@ -219,6 +220,33 @@ function spawnStub(mode, opts) {
   TypewriterFeature._spawn.call(fake, '正文', 'p', opts);
   return fake;
 }
+
+describe('_spawn：入场动画结束补重绘连线（防端点漂移）', () => {
+  test('tw-feed 动画结束 → 移除 class、重测几何、重绘连线', () => {
+    const f = spawnStub('write');
+    const card = f._createCardEl();
+    expect(card.classList.contains('tw-feed')).toBe(true);
+    f._measureCard.mockClear();
+    f._scheduleRenderLinks.mockClear();
+    const ev = new Event('animationend', { bubbles: true });
+    Object.defineProperty(ev, 'animationName', { value: 'tw-feed' });
+    card.dispatchEvent(ev);
+    expect(card.classList.contains('tw-feed')).toBe(false);
+    expect(f._measureCard).toHaveBeenCalledWith(card);
+    expect(f._scheduleRenderLinks).toHaveBeenCalledTimes(1);
+  });
+
+  test('非 tw-feed 动画不提前触发（防连线画在动画中途位置）', () => {
+    const f = spawnStub('write');
+    const card = f._createCardEl();
+    f._scheduleRenderLinks.mockClear();
+    const ev = new Event('animationend', { bubbles: true });
+    Object.defineProperty(ev, 'animationName', { value: 'other-anim' });
+    card.dispatchEvent(ev);
+    expect(card.classList.contains('tw-feed')).toBe(true);
+    expect(f._scheduleRenderLinks).not.toHaveBeenCalled();
+  });
+});
 
 describe('_spawn：批量导入跳过锚点计算', () => {
   test('单张新建（不传 skipWriteOrder）仍算锚点', () => {

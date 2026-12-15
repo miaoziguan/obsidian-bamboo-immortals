@@ -10,10 +10,13 @@ export const MindmapExport = {
    * @param {Array} nodes 子弹数组 {id,text,x,y}
    * @param {Array} links 连线数组 {from,to}
    * @param {Array|Set} [selIds] 仅导出选中分支（单选/框选）；空则导出整图
+   * @param {Object} [opts] asOutlineCard=true：直供写作模式单卡——无 frontmatter/标题，
+   *   备注折成缩进子行（不出现 `>`，否则写作档会把它切成另一块卡）
    * @returns {{content:string, title:string}}
    */
-  build(nodes, links, selIds) {
+  build(nodes, links, selIds, opts) {
     if (!nodes.length) return { content: '', title: '' };
+    const asCard = !!(opts && opts.asOutlineCard);
     const idSet = (selIds && (Array.isArray(selIds) ? selIds.length : selIds.size))
       ? new Set(Array.isArray(selIds) ? selIds : Array.from(selIds))
       : null;
@@ -35,15 +38,24 @@ export const MindmapExport = {
       const t = (n && n.text ? String(n.text) : '').replace(/\r?\n/g, ' ').trim();
       return t || '（未填）';
     };
-    // 备注：作为列表项下的缩进 blockquote（多行逐行加 >）；不显示在画布，只进导出
+    // 备注：默认作为列表项下的缩进 blockquote（多行逐行加 >）；不显示在画布，只进导出。
+    // asOutlineCard 下改折成缩进子行——写作档的列表卡会把 `> ` 当成另一种块类型而切出第二张卡。
     const noteLines = (n, depth) => {
       const note = (n && typeof n.note === 'string') ? n.note.trim() : '';
       if (!note) return;
       const indent = '  '.repeat(depth + 1);
-      note.split(/\r?\n/).forEach((ln) => {
-        const t = ln.replace(/\s+$/, '');
-        lines.push(indent + (t ? '> ' + t : '>'));
-      });
+      if (asCard) {
+        // 每行都带「备注：」前缀：反向解析器靠它无歧义地折回 note（否则续行会被当子弹）
+        note.split(/\r?\n/).forEach((ln) => {
+          const t = ln.replace(/\s+$/, '');
+          if (t) lines.push(indent + '- 备注：' + t);
+        });
+      } else {
+        note.split(/\r?\n/).forEach((ln) => {
+          const t = ln.replace(/\s+$/, '');
+          lines.push(indent + (t ? '> ' + t : '>'));
+        });
+      }
     };
     const visited = new Set();
     const lines = [];
@@ -63,7 +75,8 @@ export const MindmapExport = {
     roots.forEach((r) => renderNode(r, 0));
     const orphans = scopeNodes.filter((n) => !visited.has(n.id)).map((n) => n.id);
     if (orphans.length) {
-      lines.push('', '## 未连接');
+      // 大纲卡不要 `## 未连接` 标题（它会在写作档里自成一张 h2 卡）；游离子弹直接平铺成列表项
+      if (!asCard) lines.push('', '## 未连接');
       orphans.forEach((id) => {
         lines.push('- ' + oneLine(byId.get(id)));
         noteLines(byId.get(id), 0);
@@ -86,6 +99,7 @@ export const MindmapExport = {
     ];
     if (idSet) front.push('导出范围: 仅选中分支');
     front.push('---', '');
+    if (asCard) return { content: lines.join('\n'), title };  // 写作档单卡：只要纯列表正文
     const header = ['# 思维子弹导图大纲', ''];
     return { content: front.concat(header, lines).join('\n'), title };
   },

@@ -160,6 +160,8 @@ export const ModeController = {
       // ① 取消挂起的防抖落盘：它会在切档「之后」才触发，届时档位已变，
       //    就会拿新档的 key 去写旧档的卡片 —— 文档串味最隐蔽的一条路径。
       if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
+      // 吸管是便签档的临时态：切档即退出，避免 tw-eyedrop-on / target 高亮残留到新档
+      if (ctrl._exitEyedropper) ctrl._exitEyedropper();
 
       // ② 离开当前档：草稿各自带走；半截编辑先提交，避免文本挂在即将隐藏/清空的 DOM 上
       // 离开当前档：草稿各自带走。用 ctrl._mode（此刻仍是「被离开的档」）作为键，

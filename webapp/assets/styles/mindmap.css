@@ -235,24 +235,6 @@
   font-size: var(--type-sm);
   color: var(--text-tertiary);
 }
-.tw-mm-empty .tw-mm-seed {
-  margin-top: 1.2em;
-  padding: 0.5em 1em;
-  border: 1px solid rgba(var(--primary-rgb), 0.4);
-  border-radius: var(--radius-control);
-  background: var(--card-bg);
-  color: var(--text-primary);
-  font-size: var(--type-sm);
-  cursor: pointer;
-  pointer-events: auto;          /* 按钮自己收事件 */
-}
-.tw-mm-empty .tw-mm-seed:hover { box-shadow: var(--shadow-card); }
-.tw-mm-empty-note {
-  margin: 0.6em 0 0;
-  font-size: var(--type-xs);
-  color: var(--text-tertiary);
-}
-
 /* ===== 每颗子弹可单独着色（由 JS 写 --mm-accent 局部变量） ===== */
 .tw-mm-node {
   border-color: var(--mm-accent, var(--border-light));

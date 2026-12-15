@@ -60,6 +60,14 @@
   --tw-rule-rgb: 26, 26, 26;
 }
 
+/* 吸管模式：画布光标提示取材；目标卡描边，来源卡 hover 高亮 */
+.tw-canvas.tw-eyedrop-on, .tw-canvas.tw-eyedrop-on .tw-card { cursor: crosshair; }
+.tw-card.tw-eyedrop-target { outline: 2px dashed rgb(var(--primary-rgb)); outline-offset: 2px; }
+.tw-canvas.tw-eyedrop-on .tw-card:not(.tw-eyedrop-target):hover { outline: 2px solid rgb(var(--primary-rgb)); outline-offset: 2px; }
+/* 吸管钮自身的激活态：进入模式后持续高亮，明示「正在吸取」 */
+.tw-card-eyedropper.is-active { color: rgb(var(--primary-rgb)); background: rgba(var(--primary-rgb), 0.14); }
+:host(.dark) .tw-card-eyedropper.is-active { color: #a8dca8; background: rgba(130, 195, 130, 0.16); }
+
 /* ===== 便签档作用域（tw-mode-notes）=====
    只写便签档专属的呈现。此前这些写在基类 .tw-card 上，会顺带成为写作档的默认值
    （3.28.21「便签定宽」即因此外溢：删掉 max-width 后写作档的 max-content 失去上限，
@@ -204,7 +212,7 @@
   top: auto;
   bottom: 100%;
 }
-.tw-card-del, .tw-card-paper, .tw-card-font, .tw-card-move, .tw-card-lv, .tw-card-split, .tw-card-export, .tw-card-export-png {
+.tw-card-del, .tw-card-paper, .tw-card-font, .tw-card-move, .tw-card-lv, .tw-card-split, .tw-card-export, .tw-card-export-png, .tw-card-to-mindmap, .tw-card-eyedropper {
   
   width: clamp(18px, calc(20px * var(--tw-scale, 1)), 24px);
   height: clamp(18px, calc(20px * var(--tw-scale, 1)), 24px);
@@ -226,7 +234,7 @@
   cursor: pointer;
   transition: background var(--duration-instant) ease, color var(--duration-instant) ease, transform var(--duration-instant) ease;
 }
-.tw-card-del svg, .tw-card-paper svg, .tw-card-font svg, .tw-card-move svg, .tw-card-lv svg, .tw-card-split svg, .tw-card-export svg, .tw-card-export-png svg {
+.tw-card-del svg, .tw-card-paper svg, .tw-card-font svg, .tw-card-move svg, .tw-card-lv svg, .tw-card-split svg, .tw-card-export svg, .tw-card-export-png svg, .tw-card-to-mindmap svg, .tw-card-eyedropper svg {
   width: clamp(16px, calc(18px * var(--tw-scale, 1)), 22px);
   height: clamp(16px, calc(18px * var(--tw-scale, 1)), 22px);
   flex: none;
@@ -281,17 +289,17 @@
 .tw-card-del:hover { color: rgb(var(--danger-rgb)); }
 /* 导出与删除同为「语义色 hover」，但一律不铺底 —— 与同排裸图标钮一致（曾唯一带 background 填充，显异类）。
    语义色由令牌自身随明暗切换（亮 --primary-rgb=90,154,90 / 暗 130,195,130），无需另写暗色 hover。 */
-.tw-card-export:hover, .tw-card-export-png:hover { color: rgb(var(--primary-rgb)); }
+.tw-card-export:hover, .tw-card-export-png:hover, .tw-card-to-mindmap:hover, .tw-card-eyedropper:hover { color: rgb(var(--primary-rgb)); }
 .tw-card-font:hover, .tw-card-paper:hover, .tw-card-split:hover { color: #2f3a2c; }
 
-.tw-card-del:active, .tw-card-paper:active, .tw-card-font:active, .tw-card-split:active, .tw-card-export:active, .tw-card-export-png:active { transform: scale(0.92); }
+.tw-card-del:active, .tw-card-paper:active, .tw-card-font:active, .tw-card-split:active, .tw-card-export:active, .tw-card-export-png:active, .tw-card-to-mindmap:active, .tw-card-eyedropper:active { transform: scale(0.92); }
 .tw-card-font:disabled {
   opacity: 0.28;
   cursor: default;
   background: transparent;
   transform: none;
 }
-.tw-card-del:focus-visible, .tw-card-paper:focus-visible, .tw-card-font:focus-visible, .tw-card-move:focus-visible, .tw-card-lv:focus-visible, .tw-card-split:focus-visible, .tw-card-export:focus-visible, .tw-card-export-png:focus-visible {
+.tw-card-del:focus-visible, .tw-card-paper:focus-visible, .tw-card-font:focus-visible, .tw-card-move:focus-visible, .tw-card-lv:focus-visible, .tw-card-split:focus-visible, .tw-card-export:focus-visible, .tw-card-export-png:focus-visible, .tw-card-to-mindmap:focus-visible, .tw-card-eyedropper:focus-visible {
   outline: 2px solid rgb(var(--primary-rgb));
   outline-offset: 1px;
 }
@@ -1721,7 +1729,7 @@
 .tw-canvas.tw-mode-write .tw-card-export-png { display: none; }
 /* 到边界置灰（首卡不能再上移、H1 不能再提升、引用/列表不参与升降）——
    别让「点了没反应」变成没有解释的失灵。 */
-.tw-card-move[disabled], .tw-card-lv[disabled] { opacity: 0.3; cursor: default; }
+.tw-card-move[disabled], .tw-card-lv[disabled], .tw-card-to-mindmap[disabled] { opacity: 0.3; cursor: default; }
 .tw-canvas.tw-mode-write .tw-card-text {
   font-family: var(--tw-font-global);
   color: var(--tw-write-ink);
@@ -2399,7 +2407,7 @@
   border-color: transparent;
   box-shadow: none;
 }
-:host(.dark) .tw-card-del, :host(.dark) .tw-card-paper, :host(.dark) .tw-card-font, :host(.dark) .tw-card-move, :host(.dark) .tw-card-lv, :host(.dark) .tw-card-split, :host(.dark) .tw-card-export, :host(.dark) .tw-card-export-png { color: #cdc8bb; }
+:host(.dark) .tw-card-del, :host(.dark) .tw-card-paper, :host(.dark) .tw-card-font, :host(.dark) .tw-card-move, :host(.dark) .tw-card-lv, :host(.dark) .tw-card-split, :host(.dark) .tw-card-export, :host(.dark) .tw-card-export-png, :host(.dark) .tw-card-to-mindmap, :host(.dark) .tw-card-eyedropper { color: #cdc8bb; }
 :host(.dark) .tw-card-paper:hover, :host(.dark) .tw-card-font:hover, :host(.dark) .tw-card-split:hover { color: #f2efe6; }
 
 /* ===== LOD（Level of Detail）分级渲染 =====

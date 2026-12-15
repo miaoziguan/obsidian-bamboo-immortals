@@ -1,7 +1,7 @@
 // CardViewManager — 从 typewriterFeature 巨型单例（B1 解耦）抽出的子系统。
 // 方法体逐字搬运，所有内部调用经 ctrl._xxx 由 feature 委托壳自动解析回原对象。
 // 共享常量（裸名引用由本 import 提供；测试 harness 剥离 import 时由 twConfig 挂 globalThis 兜底）
-import { ICON_LAYERS, ICON_FONT, ICON_GRID, ICON_PRINT, ICON_X, ICON_FONT_DOWN, ICON_FONT_UP, ICON_PAPER, ICON_EXPORT, ICON_EXPORT_PNG, ICON_PREVIEW, ICON_MOVE_UP, ICON_MOVE_DOWN, ICON_LV_UP, ICON_LV_DOWN, ICON_ROTATE, ICON_SPLIT } from './twConfig.js';
+import { ICON_FONT, ICON_GRID, ICON_PRINT, ICON_X, ICON_FONT_DOWN, ICON_FONT_UP, ICON_PAPER, ICON_EXPORT, ICON_EXPORT_PNG, ICON_PREVIEW, ICON_MOVE_UP, ICON_MOVE_DOWN, ICON_LV_UP, ICON_LV_DOWN, ICON_ROTATE, ICON_SPLIT } from './twConfig.js';
 import { STACK_STEP, STACK_LEVELS, TYPE_SPEED, MAX_LEN, NOTE_CAP, WRITE_FLOW_GAP, SAVE_DEBOUNCE, LOD_DENSITY, ZOOM_MIN, ZOOM_MAX, ZOOM_STEP } from './twConfig.js';
 import { FONT_SCALES, FONT_SCALE_DEFAULT_IDX, FONT_SCALE_LABELS } from './twConfig.js';
 import { FONTS, FONT_LABELS, FONT_FEEDBACK, DEFAULT_FONT } from './twConfig.js';
@@ -18,6 +18,12 @@ import { UndoStack } from '../../services/undoStack.js';
 import { isFromTextEntry } from '../../utils/domRef.js';
 import { fitCardText } from '../../utils/cardTextFit.js';
 import { FLOWING_PAPER_SET, FONT_MAX_IDX_FIXED } from './twConfig.js';
+
+// 与 mindmapFeature 同款：大纲 ⇄ 思维子弹双向转换按钮共用图标（测试 harness 剥离 import，故本地定义）
+const ICON_OUTLINE_MIND = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h10M4 10h10M4 15h7"/><path d="M15 20v-8l5 4-5 4z"/></svg>';
+// 便签档吸管：从另一张卡吸取纸样 + 字体（测试 harness 剥离 import，故本地定义）
+// Lucide 官方 pipette 图标（与 ICON_X/ICON_LAYERS 等同一图标库的 path，不手写）
+const ICON_EYEDROPPER = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 9-8.414 8.414A2 2 0 0 0 3 18.828v1.344a2 2 0 0 1-.586 1.414A2 2 0 0 1 3.828 21h1.344a2 2 0 0 0 1.414-.586L15 12"/><path d="m18 9 .4.4a1 1 0 1 1-3 3l-3.8-3.8a1 1 0 1 1 3-3l.4.4 3.4-3.4a1 1 0 1 1 3 3z"/><path d="m2 22 .414-.414"/></svg>';
 
 export const CardViewManager = {
   // (was _createCardEl)
@@ -67,6 +73,7 @@ export const CardViewManager = {
       <button type="button" class="tw-card-level" aria-label="切换结构级别"></button>
       <div class="tw-card-tools">
         <button type="button" class="tw-card-paper" aria-label="切换便签样式">${ICON_PAPER}</button>
+        ${ctrl._mode === 'notes' ? '<button type="button" class="tw-card-eyedropper" aria-label="吸取样式" title="吸取另一张便签的纸样与字体">' + ICON_EYEDROPPER + '</button>' : ''}
         <button type="button" class="tw-card-move tw-card-move-up" aria-label="上移（文章顺序）">${ICON_MOVE_UP}</button>
         <button type="button" class="tw-card-move tw-card-move-down" aria-label="下移（文章顺序）">${ICON_MOVE_DOWN}</button>
         <button type="button" class="tw-card-lv tw-card-lv-up" aria-label="提升层级">${ICON_LV_UP}</button>
@@ -75,6 +82,7 @@ export const CardViewManager = {
         <button type="button" class="tw-card-font tw-card-font-up" aria-label="放大字号">${ICON_FONT_UP}</button>
         <button type="button" class="tw-card-split" aria-label="按段落拆分">${ICON_SPLIT}</button>
         <button type="button" class="tw-card-export" aria-label="导出为 Markdown">${ICON_EXPORT}</button>
+        ${ctrl._mode === 'write' ? '<button type="button" class="tw-card-to-mindmap" aria-label="生成思维子弹">' + ICON_OUTLINE_MIND + '</button>' : ''}
         <button type="button" class="tw-card-export-png" aria-label="导出为 PNG 图片" title="导出为 PNG 图片（点击选择方式 · 长按/右键按默认执行）">${ICON_EXPORT_PNG}</button>
         <button type="button" class="tw-card-del" aria-label="移除卡片">${ICON_X}</button>
       </div>`;
@@ -140,6 +148,16 @@ export const CardViewManager = {
       e.stopPropagation();
       // hover 浮现的导出钮：把当前卡（或框选的多张）导出为 Markdown 落库 Vault
       ctrl._exportCard(card);
+    });
+    const eyedropBtn = card.querySelector('.tw-card-eyedropper');
+    if (eyedropBtn) eyedropBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      ctrl._toggleEyedropper(card);
+    });
+    const toMmBtn = card.querySelector('.tw-card-to-mindmap');
+    if (toMmBtn) toMmBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      ctrl._sendCardToMindmap(card);
     });
     const pngBtn = card.querySelector('.tw-card-export-png');
     if (pngBtn) {
@@ -261,6 +279,7 @@ export const CardViewManager = {
     }
     ctrl._refreshLevelSteps(card);   // 层级变了：± 钮的可用态与「→ 下一级」提示要跟着变
     ctrl._notes = WritingDoc.setLevel(ctrl._notes, card.dataset.id, lv);
+    if (typeof ctrl._refreshToMindmap === 'function') ctrl._refreshToMindmap(card);   // 级别变了：转导图钮可用态跟着变
     ctrl._invalidateGeo(card.dataset.id);   // 级别改了 padding/行高/最大宽度 → 几何失效
     return lv;
   
@@ -311,6 +330,30 @@ export const CardViewManager = {
     }
     ctrl._refreshTip();
   
+  },
+  // (was none) 写作档「生成思维子弹」钮的可用态：只有列表/待办卡（ul/ol/task）能解析成子弹，
+  // 其余类型（正文/标题/引用/表格/代码）解析器认不出列表项，点了只会切档后报错 —— 置灰并说明原因。
+  refreshToMindmap(ctx, card) {
+    const { ctrl } = ctx;
+    const btn = card.querySelector && card.querySelector('.tw-card-to-mindmap');
+    if (!btn) return;
+    const lv = card.dataset.level || 'p';
+    const note = (ctrl._notes || []).find((n) => n.id === card.dataset.id);
+    // 建卡瞬间模型/文本可能尚未落定：模型缺项时退回读卡内投影文本兜底
+    const txt = note
+      ? String(note.text || '').trim()
+      : String((card.querySelector('.tw-card-text') || {}).textContent || '').trim();
+    const ok = (lv === 'ul' || lv === 'ol' || lv === 'task') && !!txt;
+    btn.disabled = !ok;
+    if (ok) {
+      btn._tipText = '把这张大纲卡转成一组思维子弹（新建导图组）';
+    } else if (/^h[1-6]$/.test(lv)) {
+      btn._tipText = '标题卡没有列表项，无法转成思维子弹（先点级别徽章切换为列表类型）';
+    } else {
+      const label = LEVEL_LABELS[lv] || lv;
+      btn._tipText = '只有列表 / 待办卡能转成思维子弹（当前：' + label + '，点级别徽章可切换类型）';
+    }
+    if (typeof ctrl._refreshTip === 'function') ctrl._refreshTip();
   },
   // (was _bindLevelSwitch)
   bindLevelSwitch(ctx, card) {
@@ -756,6 +799,7 @@ export const CardViewManager = {
       [card.querySelector('.tw-card-font-down'), '缩小字号'],
       [card.querySelector('.tw-card-font-up'), '放大字号'],
       [card.querySelector('.tw-card-split'), '按段落拆分'],
+      [card.querySelector('.tw-card-to-mindmap'), '把这张大纲卡转成一组思维子弹（新建导图组）'],
       [card.querySelector('.tw-card-del'), '移除便签'],
     ];
     targets.forEach(([el, fallback]) => {

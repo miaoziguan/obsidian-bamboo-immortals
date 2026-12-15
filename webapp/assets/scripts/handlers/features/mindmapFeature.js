@@ -4,6 +4,7 @@ import { MindmapLayout } from './mindmapLayout.js';
 import { MindmapExport } from './mindmapExport.js';
 import { MindmapMermaidExport } from './mindmapExportMermaid.js';
 import { MindmapImportMermaid } from './mindmapImportMermaid.js';
+import { MindmapImportOutline } from './mindmapImportOutline.js';
 import { noteCardBox } from './mindmapNoteCard.js';
 import { LinkLayer } from '../../services/LinkLayer.js';
 // 文本输入来源判定（Shadow DOM 安全）：见 utils/domRef 的 isFromTextEntry 注释
@@ -15,9 +16,14 @@ import { CanvasZoomUI } from '../../services/CanvasZoomUI.js';
 import { CanvasGestures } from '../../services/CanvasGestures.js';
 import { CanvasKeys } from '../../services/CanvasKeys.js';
 import { SpatialIndex } from '../../services/SpatialIndex.js';
+import { MAX_LEN } from './twConfig.js';
 
 // 节点上的「备注」标记：实心倒三角，放在胶囊右端、文字右侧（见 .tw-mm-note-mark）
 const ICON_NOTE_MARK = '<svg viewBox="0 0 12 12" width="9" height="9" aria-hidden="true"><path d="M1.6 3.6h8.8L6 9.6z" fill="currentColor"/></svg>';
+// 与 twConfig.ICON_OUTLINE_MIND 同款：写作卡悬浮条的同名按钮用它，双向转换共用一套视觉
+const ICON_OUTLINE_MIND = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h10M4 10h10M4 15h7"/><path d="M15 20v-8l5 4-5 4z"/></svg>';
+// 剪贴板自定义类型：同类型导图组间复制粘贴携带颜色/坐标/备注；跨档只用 text/plain 大纲
+const BOARD_MIME = 'application/x-bamboo-outline';
 
 /**
  * mindmapFeature — 思维子弹（**独立文档**：子弹自由拖动 + 子弹之间自由连线）
@@ -25,7 +31,8 @@ const ICON_NOTE_MARK = '<svg viewBox="0 0 12 12" width="9" height="9" aria-hidde
  * 数据边界（用户选定的方案 B）：
  *   - 便签：卡片/位置/尺寸/旋转/连线/平移，全在 TypewriterStore 的便签那套 key 里；
  *   - 子弹：nodes:{id,text,x,y} + links:{from,to} + 自己的一份视野平移，只在 KEY_MINDMAP 里。
- *   两边各自增删改、互不可见；唯一的一次性往来是用户主动点「沿便签连线生成子弹」。
+ *   两边各自增删改、互不可见；跨档往来由剪贴板复制粘贴（导图选区 ↔ 便签/写作卡）
+ *   与选区工具条「发送到写作模式」（导图→写作大纲卡）承担。
  *
  * 模型（默认自由拖拽；用户可主动点第三个机身键做「一键自动布局」，是可选动作而非强制）：
  *   - **位置即数据**：每颗子弹有 x/y，拖动就改数据、落盘；一键布局只是用户主动触发的坐标重排；
@@ -62,7 +69,7 @@ export const MindmapFeature = {
   // ── 状态归属（D3 定界）──
   // 思维子弹模式是一个「独立文档子系统」：其文档状态（_nodes/_links/_view/_sel*/_style/_groupId）
   // 刻意不并入便签的 NotesState，而是自持于本单例。原因：
-  //   ① 它经 ctx 边界对齐宿主，但只取 ctx.ctrl 的宿主行为（_refreshScreenMeta / getSeedSource / _showScreenMsg），
+  //   ① 它经 ctx 边界对齐宿主，但只取 ctx.ctrl 的宿主行为（_refreshScreenMeta / _showScreenMsg），
   //      自身数据真源即此处，不依赖 NotesState；
   //   ② 导出/布局这类纯逻辑又进一步抽离到独立纯模块 MindmapLayout / MindmapExport（见 D2），
   //      本文件只持有「状态 + DOM + 交互」。
@@ -142,9 +149,7 @@ export const MindmapFeature = {
       </div>
       <div class="tw-mm-empty" hidden>
         <p class="tw-mm-empty-title">思维子弹还是空的</p>
-        <p class="tw-mm-empty-sub">输入文字按回车打印子弹 · Shift+双击空白落点新建<br>拖节点自由移动 · 拖右侧圆点（或按住 Shift/Alt 拖节点）连线<br>Shift+空白拖拽框选 · Delete 删除选中</p>
-        <button type="button" class="tw-mm-seed" hidden>沿便签连线生成子弹（一次性）</button>
-        <p class="tw-mm-empty-note" hidden>只会读一次便签的连线来搭骨架，之后两边互不影响</p>
+        <p class="tw-mm-empty-sub">输入文字按回车打印子弹 · Shift+双击空白落点新建<br>拖节点自由移动 · 拖右侧圆点（或按住 Shift/Alt 拖节点）连线<br>Shift+空白拖拽框选 · Delete 删除选中<br>从便签复制后在画布粘贴（Ctrl/⌘+V）可从便签导入</p>
       </div>`;
     // 【必须插在机身之前】wrap 是列向 flex：画布(flex:1) → 机身(flex:none) → [导图层]。
     // 若把导图层 append 在机身后，隐藏画布后顺序就变成「机身 → 导图层」，机身会被顶到顶部。
@@ -301,6 +306,8 @@ export const MindmapFeature = {
       { act: 'png', icon: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 18 5-5 4 4 3-3 4 4"/></svg>', title: '预览选区 PNG（含已展开的备注）' },
       // 复制为 Mermaid：整图/框选分支 → flowchart 文本，粘贴进笔记由 Obsidian 内置 Pele 渲染
       { act: 'mermaid', icon: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="5" r="2"/><circle cx="19" cy="19" r="2"/><path d="M7 5h5a3 3 0 0 1 3 3v8a3 3 0 0 0 2 3"/></svg>', title: '复制为 Mermaid 图表（粘贴到笔记自动出图）' },
+      // 跨档：选中分支 → 写作模式的一张大纲卡（备注折成缩进子行，长选区先确认）
+      { act: 'sendWriteOutline', icon: ICON_OUTLINE_MIND, title: '发送到写作模式（生成一张大纲卡）' },
     ];
     acts.forEach(({ act, icon, title }) => {
       const b = document.createElement('button');
@@ -367,6 +374,7 @@ export const MindmapFeature = {
         else this._openPngPreview();
       }
       else if (act === 'mermaid') this._exportMermaidSelection();
+      else if (act === 'sendWriteOutline') this._sendToWriteOutline();
       if (e.detail > 0) b.blur();           // 鼠标点击后交还焦点：否则空格会再次 dup / del 选中
     });
   },
@@ -1138,6 +1146,161 @@ export const MindmapFeature = {
     this.render();
     this._applyStyleClass();
   },
+  /** 写作档大纲卡 → 新建思维导图组（与 buildOutlineCard 互为往返）。
+   *  解析器只认字；这里负责生成真实 id、用 migrateFromTree 拿树形布局、把 note 贴回节点。 */
+  async importOutlineAsNewGroup(text, title) {
+    const built = MindmapFeature._buildGraphFromOutline(text);
+    if (!built) { this._msg('没有识别到大纲列表项'); return false; }
+
+    // 与 newGroup 同款防御：半截编辑/展开的备注卡片先写回旧组再换组
+    if (this._editId) this._commitEdit();
+    if (this._noteCards && this._noteCards.size) this._closeAllNoteEditors();
+    this._saveNow();
+    const g = await TypewriterStore.createMindmapGroup(title || '大纲导入');
+    this._groupId = g.id;
+    this._nodes = []; this._links = []; this._view = null;
+    this._style = MM_STYLE_AVAILABLE[0];
+    if (this._undoStack) this._undoStack.reset();
+    this._mutate(() => { this._nodes = built.nodes; this._links = built.links; });
+    this.render();
+    this._applyStyleClass();
+    this._scheduleSave();
+    const ids = built.nodes.map((n) => n.id);
+    this._focusNodes(ids);
+    const groupTitle = (g && g.title) || title || '大纲导入';
+    const head = `已新建导图组〈${groupTitle}〉：${ids.length} 颗子弹`;
+    this._msg(built.skipped ? `${head}，跳过 ${built.skipped} 行非列表内容` : head);
+    return true;
+  },
+
+  /** 大纲文本 → 可直接落图的 {nodes, links, skipped}（新建组与画布粘贴共用）。 */
+  _buildGraphFromOutline(text, noteStyle) {
+    // noteStyle：便签专用——前置裸标题作根（同级兄弟不连线）
+    const parsed = noteStyle ? MindmapImportOutline.parseNote(text) : MindmapImportOutline.parse(text);
+    if (!parsed.rows.length) return null;
+    const idMap = new Map();
+    const treeNodes = parsed.rows.map((r) => {
+      const id = MindmapDoc.newId();
+      idMap.set(r.key, id);
+      return { id, text: r.text, parent: r.parentKey ? idMap.get(r.parentKey) : null };
+    });
+    const seeded = MindmapDoc.migrateFromTree(treeNodes);
+    const byId = new Map(seeded.nodes.map((n) => [n.id, n]));
+    parsed.rows.forEach((r) => {
+      if (!r.note) return;
+      const n = byId.get(idMap.get(r.key));
+      if (n) n.note = r.note;
+    });
+    const pos = MindmapLayout.compute(
+      MindmapLayout.isStructured(seeded.nodes, seeded.links) ? 'tree' : 'grid',
+      seeded.nodes, seeded.links
+    );
+    seeded.nodes.forEach((n) => {
+      const p = pos.get(n.id);
+      if (p) { n.x = p.x; n.y = p.y; }
+    });
+    return { nodes: seeded.nodes, links: seeded.links, skipped: parsed.skipped };
+  },
+
+  /** 复制当前选中的子弹：text/plain = 大纲（跨档用），自定义类型 = 完整结构（同类型组间保真）。 */
+  onBoardCopy(e) {
+    const dt = e && e.clipboardData;
+    if (!dt || typeof dt.setData !== 'function') return false;
+    const ids = this.getSelectedIds ? this.getSelectedIds() : [];
+    if (!ids.length) return false;                        // 无选中不劫持系统复制
+    const built = this.buildOutlineCard ? this.buildOutlineCard(ids) : null;
+    if (!built || !built.content.trim()) return false;
+    const idSet = new Set(ids);
+    const nodes = ids.map((id) => this._nodeById && this._nodeById(id)).filter(Boolean);
+    const links = (this._links || []).filter((l) => idSet.has(l.from) && idSet.has(l.to));
+    e.preventDefault();
+    dt.setData('text/plain', built.content);
+    dt.setData(BOARD_MIME, JSON.stringify({ kind: 'mindmap', nodes, links, title: built.title }));
+    this._msg('已复制 ' + ids.length + ' 颗子弹（可粘到写作档或其他导图组）');
+    return true;
+  },
+
+  /** 画布粘贴：优先自定义类型（保真），否则只认列表语法的纯文本；非列表忽略。 */
+  onBoardPaste(e) {
+    const dt = e && e.clipboardData;
+    if (!dt || typeof dt.getData !== 'function') return false;
+    let nodes = null;
+    let links = null;
+    let fromBoard = false;
+    const raw = dt.getData(BOARD_MIME);
+    if (raw) {
+      try {
+        const board = JSON.parse(raw);
+        if (board && board.kind === 'mindmap' && Array.isArray(board.nodes) && board.nodes.length) {
+          nodes = board.nodes; links = Array.isArray(board.links) ? board.links : [];
+          fromBoard = true;
+        } else if (board && board.kind === 'notes' && Array.isArray(board.cards) && board.cards.length) {
+          // 便签 → 子弹：逐卡分流。大纲/带层级结构的展开成一组子弹并按缩进连成树；
+          // 普通文本仍是一卡一子弹（seedFromCards 网格排布）。两类的结果汇总后一次性并入。
+          const accNodes = [];
+          const accLinks = [];
+          board.cards.forEach((c) => {
+            const text = (c && c.text) || '';
+            const id = String((c && c.id) || Math.random());
+            if (MindmapImportOutline.looksLikeOutline(text)) {
+              const built = MindmapFeature._buildGraphFromOutline(text, true);   // noteStyle：标题作根+兄弟链
+              if (built) { accNodes.push(...built.nodes); accLinks.push(...built.links); return; }
+            }
+            const seeded = MindmapDoc.seedFromCards([{ id, text }], []);
+            accNodes.push(...seeded.nodes); accLinks.push(...seeded.links);
+          });
+          nodes = accNodes; links = accLinks;
+          fromBoard = true;
+        }
+      } catch (_) { /* 坏载荷退回纯文本 */ }
+    }
+    if (!nodes) {
+      const plain = dt.getData('text/plain') || '';
+      if (!plain.trim() || !/^\s*[-*+]\s+/m.test(plain)) return false;   // 非列表：不误转
+      const built = MindmapFeature._buildGraphFromOutline(plain);
+      if (!built) return false;
+      nodes = built.nodes; links = built.links;
+    }
+    e.preventDefault();
+    MindmapFeature._mergeBoardGraph.call(this, nodes, links);
+    this._msg('已粘贴 ' + nodes.length + ' 颗子弹' + (fromBoard ? '（含样式与备注）' : ''));
+    return true;
+  },
+
+  /** 把一批子弹并入当前导图组：重映射 id、平移到现有最右子弹右侧、一步撤销、落盘。 */
+  _mergeBoardGraph(inNodes, inLinks) {
+    const idMap = new Map();
+    const newNodes = (inNodes || []).map((n, i) => {
+      const id = MindmapDoc.newId();
+      idMap.set((n && n.id) || i, id);
+      return {
+        id, text: (n && n.text) || '', x: (n && n.x) || 0, y: (n && n.y) || 0,
+        color: (n && n.color) || '', note: (n && n.note) || '',
+      };
+    });
+    const newLinks = (inLinks || []).map((l) => ({
+      from: idMap.get(l.from), to: idMap.get(l.to),
+      route: l.route || 'straight', bend: l.bend || 0, dash: l.dash || 'solid',
+    })).filter((l) => l.from && l.to && l.from !== l.to);
+
+    let dx = 0;
+    if (this._nodes.length && newNodes.length) {
+      let maxX = -Infinity;
+      this._nodes.forEach((n) => { if (Number.isFinite(n.x) && n.x > maxX) maxX = n.x; });
+      let minX = Infinity;
+      newNodes.forEach((n) => { if (Number.isFinite(n.x) && n.x < minX) minX = n.x; });
+      if (Number.isFinite(maxX) && Number.isFinite(minX)) dx = maxX + 280 - minX;
+    }
+    newNodes.forEach((n) => { n.x += dx; });
+    const merged = MindmapDoc.normalize([...this._nodes, ...newNodes], [...this._links, ...newLinks]);
+    const newIds = newNodes.map((n) => n.id);
+    this._mutate(() => { this._nodes = merged.nodes; this._links = merged.links; });
+    this._scheduleSave();
+    this.render();
+    this._focusNodes(newIds);
+    return newIds;
+  },
+
   /** 删除一个组：落盘后清索引与文档，载入新的当前组 */
   async deleteGroup(id) {
     // 防御：同 switchGroup —— 先把半截编辑写回「当前组」再落盘，避免删除动作顺带丢掉未提交文本
@@ -1183,6 +1346,39 @@ export const MindmapFeature = {
   buildMarkdown(selIds) {
     // 逻辑已抽离到纯模块 MindmapExport.build（见 mindmapExport.js）：此处仅作公开 API 委托壳
     return MindmapExport.build(this._nodes, this._links, selIds);
+  },
+
+  /** 选中分支 → 写作模式大纲卡的正文：纯列表，无 frontmatter/标题，备注折成缩进子行。 */
+  buildOutlineCard(selIds) {
+    return MindmapExport.build(this._nodes, this._links, selIds, { asOutlineCard: true });
+  },
+
+  /** 选区工具条「发送到写作模式」。
+   *  先在同步段抓完选区快照再 await 切档——离开导图会 deactivate 清空 _selSet。 */
+  async _sendToWriteOutline() {
+    const ids = this.getSelectedIds();
+    if (!ids.length) { this._msg('请先选中要发送的子弹'); return false; }
+    const { content, title } = this.buildOutlineCard(ids);
+    if (!content.trim()) { this._msg('没有可发送的大纲内容'); return false; }
+    // 单卡不自动拆分：超过常规单卡字数先让用户确认，避免一次性生成一张超长卡却不知情
+    if (content.length > MAX_LEN) {
+      const warn = '大纲约 ' + content.length + ' 字，将生成一张不自动拆分的卡片。仍要发送吗？';
+      if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(warn)) {
+        return false;
+      }
+    }
+    let ok = false;
+    try {
+      if (this._ctrl && typeof this._ctrl._sendMindmapOutlineToWrite === 'function') {
+        // 新组名带方向后缀；成功提示由委托方在组真正建好后统一给出（含组名）
+        const groupTitle = ((title && String(title).trim()) || '思维子弹') + '·大纲';
+        ok = await this._ctrl._sendMindmapOutlineToWrite(content, groupTitle, ids.length);
+      }
+    } catch (err) {
+      if (typeof console !== 'undefined' && console.warn) console.warn('[Mindmap] send outline failed', err);
+    }
+    if (!ok) this._msg('发送失败，画布可能正忙');
+    return ok;
   },
 
   /** 思维子弹图 → Mermaid flowchart 文本：纯逻辑委托给 MindmapMermaidExport.build。
@@ -1549,9 +1745,7 @@ export const MindmapFeature = {
   /** 同步空态显隐（增量增删后调用，避免每步都跑全量 render） */
   _refreshEmpty() {
     if (!this._empty) return;
-    const empty = this._nodes.length === 0;
-    this._empty.hidden = !empty;
-    if (empty) this._syncSeedButton();
+    this._empty.hidden = this._nodes.length !== 0;
   },
 
   /** 全量渲染：同步节点 DOM → 按存储坐标落位 → 画连线。
@@ -2778,30 +2972,7 @@ export const MindmapFeature = {
     return next === 'straight' ? '直线' : '曲线';
   },
 
-  // ===== 空态与一次性种子 =====
-
-  _syncSeedButton() {
-    const btn = this._empty.querySelector('.tw-mm-seed');
-    const note = this._empty.querySelector('.tw-mm-empty-note');
-    const src = this._ctrl && this._ctrl.getSeedSource ? this._ctrl.getSeedSource() : null;
-    const cards = (src && src.cards) || [];
-    const show = cards.length > 0;
-    btn.hidden = !show;
-    note.hidden = !show;
-    if (!show) return;
-    btn.textContent = `沿便签连线生成子弹（读 ${cards.length} 张便签，一次性）`;
-    btn.onclick = (e) => { e.stopPropagation(); this._seedFromNotes(src); };
-  },
-
-  /** 一次性：把便签卡片 → 子弹、便签连线 → 子弹连线。只读便签、不回写，之后两边再无往来 */
-  _seedFromNotes(src) {
-    const { nodes, links } = MindmapDoc.seedFromCards(src.cards, src.links);
-    if (!nodes.length) { this._msg('便签为空，无法生成'); return; }
-    this._mutate(() => { this._nodes = nodes; this._links = links; this._view = null; });  // 播种可撤销（B1）
-    this._scheduleSave();
-    this.render();
-    this._msg('已沿便签连线生成子弹（此后两边互不影响）');
-  },
+  // ===== 空态 =====
 
   _msg(text) {
     if (this._ctrl && typeof this._ctrl._showScreenMsg === 'function') {

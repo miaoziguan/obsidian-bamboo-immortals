@@ -29,6 +29,19 @@ const isTableDelim = (s) => hasTablePipe(s) && TABLE_DELIM_RE.test(s);
 // GFM 围栏代码块：与 ViewportCuller 的投影判定同源（同样各存一份，理由同上）。
 // 闭合行必须与开围栏同字符、长度不小于开围栏，且不带语言标记。
 const FENCE_LINE_RE = /^\s*(`{3,}|~{3,})(.*)$/;
+
+// 有序列表识别：中文用户习惯「1.内容」不空格，GFM 严格要求「1. 内容」。
+// 这里放宽到编号后空格可选，但排除纯小数行（1.5 / 3.14）避免误判；detectLevel 与 splitDraft 共用。
+const OL_LINE_RE = /^\d{1,3}[.)](.*)$/;
+const isOlLine = (s) => {
+  const m = OL_LINE_RE.exec(String(s == null ? '' : s).replace(/^[ \t]+/, ''));
+  if (!m) return false;
+  const rest = m[1].trim();
+  if (!rest) return false;
+  if (/^\d+(?:\.\d+)*$/.test(rest)) return false;   // 纯数字/小数（1.5）
+  if (/^\d+\s/.test(rest)) return false;            // 小数 + 描述（1.5 不是有序）
+  return true;
+};
 function isFenceClose(line, mark) {
   const m = FENCE_LINE_RE.exec(line);
   return !!(m && m[1].charAt(0) === mark.charAt(0)
@@ -363,7 +376,7 @@ export const WritingDoc = {
     if ((m = /^[-*]\s+(.*)$/.exec(first))) { lines[0] = m[1]; return { level: 'ul', text: lines.join('\n') }; }
     // 有序列表的编号是信息而非装饰：剥掉首行 `1. ` 会让卡片显示成「2. 3. 4.」缺 1，
     // 导出也拿不回原编号。与 task/table/code 一样保留完整 markdown。
-    if (/^\d+[.)]\s+/.test(first)) return { level: 'ol', text };
+    if (isOlLine(first)) return { level: 'ol', text };
     return { level: 'p', text };
   },
 
@@ -397,7 +410,7 @@ export const WritingDoc = {
     const listKind = (s) => {
       if (/^[-*]\s+\[( |x|X)\]\s+/.test(s)) return 'task';
       if (/^[-*]\s+/.test(s)) return 'ul';
-      if (/^\d+[.)]\s+/.test(s)) return 'ol';
+      if (isOlLine(s)) return 'ol';
       return '';
     };
     // 有空行 → 空行内的连续普通行是「软换行」，同属一段；无空行 → 每行自成一段（规则④）

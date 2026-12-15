@@ -219,4 +219,47 @@ describe('MindmapExport.build', () => {
     expect(content).toContain('    > 第一行');
     expect(content).toContain('    > 第二行');
   });
+
+  test('asOutlineCard：纯列表，无 frontmatter/标题，备注折成缩进子行', () => {
+    const nodes = [
+      { id: 'a', text: '根', note: '这是根备注' },
+      { id: 'b', text: '左', note: '第一行\n第二行' },
+      { id: 'c', text: '右' },
+    ];
+    const links = [{ from: 'a', to: 'b' }, { from: 'a', to: 'c' }];
+    const { content, title } = MindmapExport.build(nodes, links, null, { asOutlineCard: true });
+    expect(content.split('\n')).toEqual([
+      '- 根',
+      '  - 备注：这是根备注',
+      '  - 左',
+      '    - 备注：第一行',
+      '    - 备注：第二行',   // 每行都带前缀，反向解析器才能无歧义折回 note
+      '  - 右',
+    ]);
+    expect(content.startsWith('---')).toBe(false);
+    expect(content).not.toContain('# 思维子弹导图大纲');
+    expect(content).not.toContain('> ');   // 写作档列表卡遇到 `> ` 会另起一块
+    expect(title).toBe('根');
+  });
+
+  test('asOutlineCard：仍按 selIds 过滤，游离子弹不产生 h2 标题', () => {
+    const nodes = [
+      { id: 'a', text: '根' }, { id: 'b', text: '不相关' }, { id: 'c', text: '右' },
+    ];
+    const links = [{ from: 'a', to: 'c' }];
+    const scoped = MindmapExport.build(nodes, links, ['a', 'c'], { asOutlineCard: true });
+    expect(scoped.content.split('\n')).toEqual(['- 根', '  - 右']);
+    expect(scoped.content).not.toContain('不相关');
+
+    // a→b、c→d、d→c：roots 只有 a，c/d 成孤儿
+    const cyclic = [
+      { id: 'a', text: '甲' }, { id: 'b', text: '乙' },
+      { id: 'c', text: '丙' }, { id: 'd', text: '丁' },
+    ];
+    const cycLinks = [{ from: 'a', to: 'b' }, { from: 'c', to: 'd' }, { from: 'd', to: 'c' }];
+    const r = MindmapExport.build(cyclic, cycLinks, null, { asOutlineCard: true });
+    expect(r.content).not.toContain('## 未连接');
+    expect(r.content).toContain('- 丙');
+    expect(r.content).toContain('- 丁');
+  });
 });

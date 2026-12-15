@@ -216,8 +216,8 @@ export const MindmapDoc = {
   },
 
   /**
-   * 一次性种子：便签 → 子弹（网格排布）+ 连线（沿用便签的连线，方向由 from→to 保留）。
-   * 只在用户显式点击时执行，只读便签、不回写。
+   * 便签 → 子弹（网格排布）+ 连线（沿用便签的连线，方向由 from→to 保留）。
+   * 现由剪贴板粘贴路径使用（普通文本便签落成单颗子弹）；只读输入、不回写。
    */
   seedFromCards(cards, links) {
     const list = (cards || []).filter((c) => c && c.id);

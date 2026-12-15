@@ -25,6 +25,10 @@ describe('WritingDoc.detectLevel（级别嗅探单一真源）', () => {
     // （曾把首行 `1. ` 当装饰剥掉，卡片显示成「2. 3. 4.」缺 1）
     expect(WritingDoc.detectLevel('1. 有')).toEqual({ level: 'ol', text: '1. 有' });
     expect(WritingDoc.detectLevel('1) 有')).toEqual({ level: 'ol', text: '1) 有' });
+    // 中文习惯「1.内容」不空格：同样按 ol 识别（编号原样保留）
+    expect(WritingDoc.detectLevel('1.支持导出便签png到指定目录。'))
+      .toEqual({ level: 'ol', text: '1.支持导出便签png到指定目录。' });
+    expect(WritingDoc.detectLevel('10)第十项')).toEqual({ level: 'ol', text: '10)第十项' });
   });
   test('普通段落 → p，且前缀不被误剥', () => {
     expect(WritingDoc.detectLevel('普通文本')).toEqual({ level: 'p', text: '普通文本' });

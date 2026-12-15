@@ -486,7 +486,8 @@ function makeListRow(line, kind) {
   const indentRaw = (/^[ \t]*/.exec(line) || [''])[0];
   const depth = Math.floor(indentRaw.replace(/\t/g, '  ').length / 2);
   const body = line.slice(indentRaw.length);
-  const m = /^([-*]|\d+[.)])\s+(.*)$/.exec(body);
+  // 有序列表允许「1.内容」不空格（中文习惯）；ul 仍要求空格，避免把连字符词误判成列表
+  const m = /^([-*]\s+|\d+[.)])\s*(.*)$/.exec(body);
   const row = document.createElement('div');
   row.className = 'tw-md-list';
   // inline !important：本环境 calc(var()) 的深度换算不可靠，且不能被类规则盖掉
@@ -890,6 +891,7 @@ export const ViewportCuller = {
     card.style.bottom = 'auto';
     const textEl = card.querySelector('.tw-card-text');
     renderCardText(textEl, note);
+    if (typeof ctrl._refreshToMindmap === 'function') ctrl._refreshToMindmap(card);   // 文本落定后刷新转导图钮可用态
     ctrl._canvas.appendChild(card);
     if (!state.mountedCards) state.mountedCards = new Map();
     if (!state.geo) state.geo = new GeoCache();

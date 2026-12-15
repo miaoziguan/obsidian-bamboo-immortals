@@ -137,7 +137,7 @@ export const CardInteractions = {
 
 **已收口、但属特例的子模块**：
 - `MindmapFeature`（`handlers/features/mindmapFeature.js`，单例，独立文档子系统）：其 `mount(ctx, wrap)` 入口已改为接收
-  `ctx = { state, ctrl }`，仅从 `ctx.ctrl` 取宿主行为（`_refreshScreenMeta` / `getSeedSource` / `_showScreenMsg`），
+  `ctx = { state, ctrl }`，仅从 `ctx.ctrl` 取宿主行为（`_refreshScreenMeta` / `_showScreenMsg`），
   其余仍由自身 `this._nodes/_links` 等字段维护独立文档状态（不走 NotesState）。属「边界对齐 ctx、内部自治」式收口，
   不参与「数据走 state」部分。
 

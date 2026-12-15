@@ -66,6 +66,9 @@ import { LEVELS, LEVEL_LABELS, LEVEL_FEEDBACK, LEVEL_GROUPS, LEVEL_LADDER } from
 import { rankNotes, excerpt } from '../../utils/cardSearch.js';
 import { prepareImport } from '../../utils/noteImport.js';
 
+// 剪贴板自定义类型（与 mindmapFeature 同字面量）：同类型组间保真；跨档只用 text/plain
+const BOARD_MIME = 'application/x-bamboo-outline';
+
 // 画布光效（顶光/底光）：三档共用一套参数，挂在功能根上，不随画布 transform 移动。
 const TW_LIGHT_DEFAULT = {
   mode: 'off',
@@ -266,6 +269,7 @@ export const TypewriterFeature = {
     this._marquee = null;              // 框选矩形 DOM
     this._marqueeRect = null;          // 框选矩形几何
     this._selKeyHandler = null;        // 删除/缩放快捷键监听
+    this._eyedrop = null;              // 吸管模式：{ targetId, targetCard }，进入时才挂激活态监听
     this._themeMo = null;              // 机型明暗开关 MutationObserver
     this._undoStack = null;            // 撤销/重做栈（仅便签这份文档）
     this._tip = null;                  // 提示条 DOM
@@ -318,6 +322,7 @@ export const TypewriterFeature = {
     this._flushPendingPrint();   // 恢复期按过回车 → 现在补打（文本仍在输入框，不会丢）
     this._bindFlushGuards();   // 落盘兜底：页面隐藏/卸载前 flush 防抖窗口内未落盘的编辑
     this._bindFileDropGuards();   // 拖入图片：画布委托插入 + 整页防「拖文件=导航」
+    this._bindBoardClipboard();   // 剪贴板跨档复制粘贴（画布 Ctrl+C/V，输入框内不受影响）
     this._mounted = true;
     this._settleMountWaiters(true);
   },
@@ -361,6 +366,8 @@ export const TypewriterFeature = {
     if (this._saveTimer) { clearTimeout(this._saveTimer); this._saveTimer = null; }
     this._unbindFlushGuards();   // 解绑落盘兜底监听（避免重复绑定/泄漏）
     this._unbindFileDropGuards();   // 解绑拖入图片监听（画布委托 + 整页兜底）
+    this._unbindBoardClipboard();   // 解绑剪贴板监听（对称摘除，避免重挂载后多重触发）
+    this._unbindEyedropper();       // 解绑吸管监听（对称摘除，退出残留态）
     // 必须在下面的 DOM 清理之前发起：_saveNow 依赖 _collectNotes（读画布与状态）
     const flushing = Promise.resolve(this._saveNow()).catch(() => { /* 失败已有用户可见提示 */ });
     TypewriterStore.invalidateWritingIndex();   // 卸载后 settings 可能被外部改写，丢弃索引缓存
@@ -452,6 +459,9 @@ export const TypewriterFeature = {
     this._el = wrap;
     this._ensureDocCorner();
     this._canvas = wrap.querySelector('.tw-canvas');
+    // 吸管的点选监听必须挂在 canvas 上（与卡片同一 shadowRoot，避免 document 侧 retarget 丢命中），
+    // 因此要在 _canvas 赋值之后绑定 —— 放在 mount 早期会拿到 null 而退回 document，形同虚设。
+    this._bindEyedropper();
     // 纸上光：只监听编辑焦点/输入与视口变化，不逐字重排 DOM。
     this._paperGlowDetach = this._bindPaperGlow();
     // 连线层（与思维子弹共用 LinkLayer：便签卡片之间的关联连线）
@@ -2560,6 +2570,87 @@ export const TypewriterFeature = {
     }
   },
 
+  /** 写作卡模型正文 → 大纲解析器要的 Markdown：列表卡（ul/ol/task）的首行 marker
+   *  会被 WritingDoc.detectLevel 当装饰剥掉（如 ul 卡正文是「根\n  - 子」），
+   *  而大纲解析靠 marker 识别列表项 —— 不补回会把首行当非列表跳过、丢掉根节点，
+   *  子项因找不到上层祖先而变成并列根节点（层级整体上移）。逐行补前缀口径与
+   *  ModeController.buildCardsMarkdown 导出一致；非列表卡原样返回。 */
+  _outlineTextFromCard(raw, level) {
+    const src = String(raw == null ? '' : raw);
+    if (!src.trim()) return src;
+    const isUd = (b) => /^[-*+]\s+/.test(b);
+    const isOlItem = (b) => {
+      const m = /^\d{1,3}[.)](.*)$/.exec(b);
+      if (!m) return false;
+      const rest = m[1].trim();
+      return !!rest && !/^\d+(?:\.\d+)*$/.test(rest) && !/^\d+\s/.test(rest);
+    };
+    if (level === 'ul') {
+      return src.split('\n').map((line) => {
+        if (!line.trim()) return line;
+        const indent = (/^[ \t]*/.exec(line) || [''])[0];
+        const body = line.slice(indent.length).trim();
+        return isUd(body) || isOlItem(body) ? indent + body : indent + '- ' + body;
+      }).join('\n');
+    }
+    if (level === 'ol') {
+      let n = 0;
+      return src.split('\n').map((line) => {
+        if (!line.trim()) return line;
+        const indent = (/^[ \t]*/.exec(line) || [''])[0];
+        const body = line.slice(indent.length).trim();
+        if (isOlItem(body) || isUd(body)) return indent + body;
+        n += 1;
+        return indent + n + '. ' + body;
+      }).join('\n');
+    }
+    if (level === 'task') {
+      return src.split('\n').map((line) => {
+        if (!line.trim()) return line;
+        const indent = (/^[ \t]*/.exec(line) || [''])[0];
+        const body = line.slice(indent.length).trim();
+        return /^[-*+]\s+\[[ xX]\]\s+/.test(body) ? indent + body : indent + '- [ ] ' + body;
+      }).join('\n');
+    }
+    return src;
+  },
+
+  /** 写作档大纲卡 → 新建思维导图组（与 _sendMindmapOutlineToWrite 互为往返）。
+   *  入口：卡片 hover 工具条按钮（仅 write 档渲染）。切档会重建 DOM 并清选区，
+   *  所以必须先在同步段从模型抓到该卡正文，再 await 切档。 */
+  async _sendCardToMindmap(card) {
+    if (this._mode !== 'write') { this._showScreenMsg('仅在写作模式可用', 1400); return false; }
+    const id = card && card.dataset && card.dataset.id;
+    const note = id ? this._notes.find((n) => n.id === id) : null;
+    if (!note || typeof note.text !== 'string' || !note.text.trim()) {
+      this._showScreenMsg('卡片没有可转换的内容', 1400);
+      return false;
+    }
+    // 只有列表/待办卡能解析成子弹：其它类型提前拒绝，别切档后再报错（钮也置灰了）
+    const lv = note.level || 'p';
+    if (!(lv === 'ul' || lv === 'ol' || lv === 'task')) {
+      this._showScreenMsg('只有列表 / 待办卡能转成思维子弹', 1400);
+      return false;
+    }
+    // 同步快照，切档后再取就晚了；列表卡先按卡级补回首行/缺省 marker 再解析
+    const text = TypewriterFeature._outlineTextFromCard(note.text, note.level);
+    const firstLine = text.split(/\r?\n/).find((l) => l.trim()) || '';
+    // 新组名带来源与方向后缀，便于在组列表里一眼认出是派生稿（与剪贴板并入区分开）
+    const title = (firstLine.replace(/^([-*+]|\d+[.)])\s+/, '').trim().slice(0, 24) || '大纲导入') + '·导图';
+    const ready = await this._whenMounted();
+    if (!ready) { this._showScreenMsg('画布还没准备好，请稍后再试', 1600); return false; }
+    await ModeController.setMode({ state: this._state, ctrl: this }, 'mindmap');
+    if (this._mode !== 'mindmap') { this._showScreenMsg('正在切换，请稍后再试', 1600); return false; }
+    let ok = false;
+    try {
+      ok = await MindmapFeature.importOutlineAsNewGroup(text, title);
+    } catch (err) {
+      if (typeof console !== 'undefined' && console.warn) console.warn('[Typewriter] outline → mindmap failed', err);
+    }
+    if (!ok) this._showScreenMsg('转换失败，请检查大纲格式', 1600);
+    return ok;
+  },
+
   /** 单张便签 → PNG 图片。
    *  入口：卡片 hover 工具条的 PNG 按钮弹出的三项菜单（见 CardViewManager.ensurePngMenu）。
    *  action: 'save' 仅落盘 | 'copy' 仅复制剪贴板 | 'both' 两者；不传时读原生设置 pngExportAction。
@@ -2797,6 +2888,44 @@ export const TypewriterFeature = {
     return true;
   },
 
+  /** 思维子弹选区 → 写作模式大纲卡：单块注入，得到恰好一张 ul 卡（不切块、不建连线链）。
+   *  与 _importNoteSnapshot 同款编排：先等挂载就绪、再切档并复查、再建组；
+   *  选区快照由调用方在切档前抓完（切档会 deactivate 导图清空选区）。
+   *  这里刻意不过 prepareImport：正文由我们自己的节点文本生成，不该被 HTML 剥离改写。
+   *  title 由调用方带方向后缀（·大纲）；count 为选中的子弹数，仅用于成功提示。 */
+  async _sendMindmapOutlineToWrite(md, title, count) {
+    const ready = await this._whenMounted();
+    if (!ready) {
+      if (this._el) this._showScreenMsg('画布还没准备好，请稍后再试', 1600);
+      else if (typeof Toast !== 'undefined' && Toast && typeof Toast.showToast === 'function') {
+        Toast.showToast('画布还没准备好，请稍后再试', 'error');
+      }
+      return false;
+    }
+    const text = String(md == null ? '' : md).trim();
+    if (!text) { this._showScreenMsg('没有可发送的大纲内容', 1600); return false; }
+    if (this._mode !== 'write') {
+      await ModeController.setMode({ state: this._state, ctrl: this }, 'write');
+      if (this._mode !== 'write') {          // 正在读写/忙碌，切档被拒
+        this._showScreenMsg('正在切换，请稍后再试', 1600);
+        return false;
+      }
+    }
+    const groupTitle = String(title == null ? '' : title).trim() || '思维子弹·大纲';
+    const created = await ModeController.createWritingGroup({ state: this._state, ctrl: this }, {
+      title: groupTitle,
+      notePath: null,
+      chunks: [{ text, level: 'ul' }],   // 单块 → createWritingGroup 走 _spawn 分支，恰好一张卡
+    });
+    if (!created) {                          // 被模式/忙碌锁拒绝
+      this._showScreenMsg('画布正忙，请稍后再发送', 1600);
+      return false;
+    }
+    const n = Number.isFinite(Number(count)) ? Number(count) : 0;
+    this._showScreenMsg('已新建写作组〈' + groupTitle + '〉：1 张大纲卡' + (n > 0 ? '（' + n + ' 颗子弹）' : ''), 1800);
+    return true;
+  },
+
   /** 长文导入：把 splitDraft 切好的块序列一次性铺成文章（一步撤销、一次重排）。
    *  每块已各自定级（标题/列表/引用/正文），顺序即文章顺序；落点由 _spawn 接在文章流末尾。 */
   _importDraft(chunks) {
@@ -2869,11 +2998,13 @@ export const TypewriterFeature = {
     this._ensureAudio();
     this._playFeedSound();
     const canvas = this._canvas;
-    const font = FONTS.concat(MARKET_FONTS)[this._fontIdx];
-    const paper = PAPERS[this._paperIdx];
+    // 同类型粘贴可带原卡样式覆盖（font/paper/fontScale/rot/zoom）；普通打字仍取全局档位
+    const o = opts || {};
+    const font = o.font || FONTS.concat(MARKET_FONTS)[this._fontIdx];
+    const paper = o.paper || PAPERS[this._paperIdx];
     const date = this._now();
     const id = WritingDoc.newId();
-    const card = this._createCardEl({ id, font, paper, date, level });
+    const card = this._createCardEl({ id, font, paper, date, level, fontScale: o.fontScale, rot: o.rot, zoom: o.zoom });
 
     // 落点按模式分流：
     //  便签档 —— 以打字机中轴线吐纸，垂直停在画布中央略偏上（纸是从机器里吐出来的）。
@@ -2975,6 +3106,8 @@ export const TypewriterFeature = {
     } else {
       textEl.textContent = text;   // 测试 harness 的简化 ViewportCuller：降级为纯文本，不炸调用方
     }
+    // 建卡时模型尚未 concat 本卡，写回文本后要补刷一次「转思维子弹」钮的可用态
+    if (typeof this._refreshToMindmap === 'function') this._refreshToMindmap(card);
     // 新增卡片是结构性变更：跳过防抖立即落盘，避免「打完字立刻硬杀」丢掉整张新卡。
     if (typeof this._flushSave === 'function') this._flushSave(); else this._scheduleSave();
     // 追加到文末的新卡多半在视野之外，且此刻文本刚落定、卡片才是最终高度 ——
@@ -3188,14 +3321,6 @@ export const TypewriterFeature = {
    *  切档 = 先把画布写回「离开的那一份」，再清空画布、载入「进入的那一份」；
    *  于是两篇稿子永远不会混在一起，来回拨动也不会互相覆盖。 */
     async _setMode(mode) { return ModeController.setMode({ state: this._state, ctrl: this }, mode); },
-
-  /** 导图「沿便签连线建树」的只读数据源：只读文本与连线快照，绝不回写便签 */
-  getSeedSource() {
-    // 【P8 视口剔除】卡片文本必须来自模型真源，不能读 querySelectorAll('.tw-card')：
-    // 离屏卡被剔不在 DOM → 读 DOM 会漏掉这些卡，喂出的导图树残缺。
-    const cards = (this._notes || []).map((n) => ({ id: n.id, text: n.text || '' }));
-    return { cards, links: (this._links || []).slice() };
-  },
 
   // ===== 多选 / 框选 / 成组操作 =====
 
@@ -4048,6 +4173,9 @@ export const TypewriterFeature = {
    *  引用 / 列表不在梯子上（它们表达文本形态而非层级深度），两端置灰并说明改用类型菜单。 */
     _refreshLevelSteps(card) { return CardViewManager.refreshLevelSteps({ state: this._state, ctrl: this }, card); },
 
+  /** 写作档「生成思维子弹」钮的可用态：只有列表/待办卡可转，其余置灰并说明原因。 */
+    _refreshToMindmap(card) { return CardViewManager.refreshToMindmap({ state: this._state, ctrl: this }, card); },
+
   /** 类型控件：点一下弹出分组菜单。
    *  11 种类型若还靠「点一下换一个」循环，最坏要连点 10 次，已不可用，故改为菜单一次点选。
    *  改的只是结构角色，纸样与位置一概不动。 */
@@ -4511,6 +4639,294 @@ export const TypewriterFeature = {
       canvas._imgDropHandlers = null;
       canvas._imgDropBound = false;
     }
+  },
+
+  /** 剪贴板跨档复制粘贴：document 级监听（画布通常不可聚焦，activeElement 是 body）。
+   *  输入框/编辑态一律放行给原生行为，不打断打字与节点编辑。 */
+  _bindBoardClipboard() {
+    if (this._boardClipGuard || typeof document === 'undefined') return;
+    const onCopy = (e) => {
+      if (!this._el || !this._el.isConnected) return;
+      if (isFromTextEntry(e.target)) return;
+      if (this._mode === 'mindmap') {
+        if (typeof MindmapFeature.onBoardCopy === 'function') MindmapFeature.onBoardCopy(e);
+      } else if (this._mode === 'write' || this._mode === 'notes') {
+        this._onCardsBoardCopy(e, this._mode);
+      }
+    };
+    const onPaste = (e) => {
+      if (!this._el || !this._el.isConnected) return;
+      if (isFromTextEntry(e.target)) return;
+      if (this._mode === 'mindmap') {
+        if (typeof MindmapFeature.onBoardPaste === 'function') MindmapFeature.onBoardPaste(e);
+      } else if (this._mode === 'write') {
+        this._onWriteBoardPaste(e);
+      } else if (this._mode === 'notes') {
+        this._onNotesBoardPaste(e);
+      }
+    };
+    document.addEventListener('copy', onCopy, true);
+    document.addEventListener('paste', onPaste, true);
+    this._boardClipGuard = { onCopy, onPaste };
+  },
+
+  _unbindBoardClipboard() {
+    if (!this._boardClipGuard) return;
+    const { onCopy, onPaste } = this._boardClipGuard;
+    this._boardClipGuard = null;
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('copy', onCopy, true);
+      document.removeEventListener('paste', onPaste, true);
+    }
+  },
+
+  /** 写作档/便签档选区 → 剪贴板：plain = 卡片 Markdown，自定义类型 = 结构化卡片（组间保真）。
+   *  kind 记来源档位，目标档据此决定语义（便签→导图走播种，写作→导图走大纲解析）。 */
+  _onCardsBoardCopy(e, kind) {
+    const dt = e && e.clipboardData;
+    if (!dt || typeof dt.setData !== 'function') return false;
+    const ids = typeof this._selectedIds === 'function' ? this._selectedIds() : [];
+    if (!ids.length) return false;
+    const byId = new Map((this._notes || []).map((n) => [n.id, n]));
+    const cards = ids.map((id) => byId.get(id)).filter(Boolean)
+      .sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0));
+    if (!cards.length) return false;
+    e.preventDefault();
+    dt.setData('text/plain', cards.map((c) => c.text || '').join('\n\n'));
+    dt.setData(BOARD_MIME, JSON.stringify({
+      kind: kind || 'write',
+      cards: cards.map((c) => ({
+        text: c.text || '', level: c.level || 'p', font: c.font || '',
+        paper: c.paper || '', fontScale: c.fontScale || 1, rot: c.rot || 0,
+        zoom: c.zoom || 1, x: c.x || 0, y: c.y || 0,
+      })),
+    }));
+    this._showScreenMsg('已复制 ' + cards.length + (kind === 'notes' ? ' 张便签' : ' 张卡片'), 1400);
+    return true;
+  },
+
+  /** 兼容既有调用点：写作档复制。 */
+  _onWriteBoardCopy(e) { return TypewriterFeature._onCardsBoardCopy.call(this, e, 'write'); },
+
+  /** 便签档画布粘贴：导图按结构分流（有层级→大纲卡，平铺→纯文本卡，编号原样保留）；
+   *  便签/写作载荷逐张还原；普通文本按段落切张。 */
+  _onNotesBoardPaste(e) {
+    const dt = e && e.clipboardData;
+    if (!dt || typeof dt.getData !== 'function') return false;
+    let chunks = [];
+    let fromMindmap = false;
+    let flatMindmapText = '';
+    const raw = dt.getData(BOARD_MIME);
+    if (raw) {
+      try {
+        const board = JSON.parse(raw);
+        if (board && board.kind === 'mindmap') {
+          fromMindmap = true;   // 不按卡片载荷拆，走大纲单卡（有层级时）
+          const mmLinks = Array.isArray(board.links) ? board.links : [];
+          const mmNodes = Array.isArray(board.nodes) ? board.nodes : [];
+          if (!mmLinks.length && mmNodes.length) {
+            // 平铺无层级 → 不用大纲 bullet（避免与子弹文本自带的「1.」叠成「• 1. …」），
+            // 按行平铺成一张纯文本卡；备注接在所属节点下方，保持可读。
+            const lines = [];
+            mmNodes.forEach((n) => {
+              const t = String((n && n.text) || '').replace(/\r?\n/g, ' ').trim() || '（未填）';
+              lines.push(t);
+              const note = (n && typeof n.note === 'string') ? n.note.trim() : '';
+              if (note) {
+                note.split(/\r?\n/).forEach((ln) => {
+                  const s = ln.replace(/\s+$/, '');
+                  if (s) lines.push('备注：' + s);
+                });
+              }
+            });
+            flatMindmapText = lines.join('\n');
+          }
+        } else if (board && (board.kind === 'notes' || board.kind === 'write') && Array.isArray(board.cards)) {
+          chunks = board.cards
+            .map((c) => ({
+              text: String((c && c.text) || ''), level: (c && c.level) || 'p',
+              font: (c && c.font) || undefined,
+              paper: (c && c.paper) || undefined,
+              fontScale: Number(c && c.fontScale) || undefined,
+              rot: Number(c && c.rot) || undefined,
+              zoom: Number(c && c.zoom) || undefined,
+            }))
+            .filter((c) => c.text.trim());
+        }
+      } catch (_) { /* 坏载荷退回纯文本 */ }
+    }
+    const plain = dt.getData('text/plain') || '';
+    // 导图选区 → 便签：是否用大纲卡，按文本形态判断（不只看连线/MIME）：
+    //  - 文本项自带数字编号（1. / 2.）→ 编号已表达顺序，不再套大纲 bullet，走纯文本卡
+    //  - 无编号且有嵌套缩进 → 大纲卡（层级由缩进 bullet 表达）
+    //  - 无编号且平铺 → 纯文本卡
+    const stripBullet = (l) => l.trim().replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/, '');
+    const plainLines = plain.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const bulletLines = plainLines.filter((l) => /^[-*+]\s+/.test(l) || /^\d{1,3}[.)]\s*\S/.test(l));
+    const numberedLines = bulletLines.filter((l) => /^\d{1,3}[.)]\s*\S/.test(stripBullet(l)));
+    const hasNestedList = /^[ \t]+(?:[-*+]|\d+[.)])\s+/m.test(plain);
+    const hasNumberedItems = numberedLines.length >= 1 && numberedLines.length >= bulletLines.length / 2;
+    if (!chunks.length && flatMindmapText) {
+      // 平铺无连线：直接按行平铺（保持编号）；若原选区里有编号项，同样不套 bullet
+      chunks = [{ text: flatMindmapText, level: 'p' }];
+    } else if (!chunks.length && plain.trim()) {
+      if (hasNestedList && !hasNumberedItems) {
+        chunks = WritingDoc.splitDraft(plain, MAX_LEN);   // 无编号的层级 → 大纲卡
+      } else if (bulletLines.length >= 1) {
+        // 平铺 / 带编号项 → 一张纯文本卡，剥掉 `- ` 标记，保留原文编号
+        const flatLines = plainLines.map(stripBullet).filter(Boolean);
+        if (flatLines.length) chunks = [{ text: flatLines.join('\n'), level: 'p' }];
+      } else {
+        chunks = plainLines.map((text) => { const d = WritingDoc.detectLevel(text); return { text: d.text, level: d.level }; });
+      }
+    }
+    if (!chunks.length) return false;
+    e.preventDefault();
+    chunks.forEach((c) => this._spawn(c.text, c.level, {
+      font: c.font, paper: c.paper, fontScale: c.fontScale, rot: c.rot, zoom: c.zoom,
+    }));
+    this._showScreenMsg('已粘贴 ' + chunks.length + ' 张便签', 1600);
+    return true;
+  },
+
+  /** 写作画布直接粘贴出卡：不经输入框，追加到当前写作组文末。 */
+  _onWriteBoardPaste(e) {
+    const dt = e && e.clipboardData;
+    if (!dt || typeof dt.getData !== 'function') return false;
+    let chunks = [];
+    const raw = dt.getData(BOARD_MIME);
+    if (raw) {
+      try {
+        const board = JSON.parse(raw);
+        if (board && board.kind === 'write' && Array.isArray(board.cards)) {
+          chunks = board.cards
+            .map((c) => ({ text: String((c && c.text) || ''), level: (c && c.level) || 'p' }))
+            .filter((c) => c.text.trim());
+        }
+      } catch (_) { /* 坏载荷退回纯文本 */ }
+    }
+    if (!chunks.length) {
+      const plain = dt.getData('text/plain') || '';
+      if (!plain.trim()) return false;
+      chunks = WritingDoc.splitDraft(plain, MAX_LEN);
+    }
+    if (!chunks.length) return false;
+    e.preventDefault();
+    if (chunks.length === 1) this._spawn(chunks[0].text, chunks[0].level);
+    else this._importDraft(chunks);
+    this._showScreenMsg('已粘贴 ' + chunks.length + ' 张卡片', 1600);
+    return true;
+  },
+
+  /** 便签吸管：Esc 监听常驻；取材监听在「进入模式时直接挂到每张卡元素上」。
+   *  不依赖事件 target / composedPath —— Shadow DOM retarget 与中间捕获层的
+   *  stopImmediatePropagation 都无法拦到「挂在卡片自身」的监听。 */
+  _bindEyedropper() {
+    if (this._eyedropGuard || typeof document === 'undefined') return;
+    const onKey = (e) => {
+      if (this._eyedrop && e.key === 'Escape') {
+        e.preventDefault();
+        TypewriterFeature._exitEyedropper.call(this);
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    this._eyedropGuard = { onKey };
+  },
+
+  _unbindEyedropper() {
+    TypewriterFeature._exitEyedropper.call(this);
+    if (!this._eyedropGuard) return;
+    const { onKey } = this._eyedropGuard;
+    this._eyedropGuard = null;
+    if (typeof document !== 'undefined') document.removeEventListener('keydown', onKey, true);
+  },
+
+  /** 工具条吸管钮：再点一次退出；否则进入模式并给每张挂载卡挂取材监听。 */
+  _toggleEyedropper(card) {
+    if (this._mode !== 'notes' || !card) return false;
+    if (this._eyedrop && this._eyedrop.targetCard === card) {
+      TypewriterFeature._exitEyedropper.call(this);
+      return false;
+    }
+    if (!this._eyedropGuard && typeof TypewriterFeature._bindEyedropper === 'function') {
+      TypewriterFeature._bindEyedropper.call(this);
+    }
+    this._eyedrop = { targetId: card.dataset && card.dataset.id, targetCard: card, picks: [] };
+    const st = this._eyedrop;
+    // 给每张在屏卡直接挂 pointerdown（卡片自身是 target，无 retarget 问题）
+    const mounted = this._mountedCards ? Array.from(this._mountedCards.values()) : [];
+    mounted.forEach((c) => {
+      const onPick = (e) => {
+        if (!this._eyedrop || this._eyedrop !== st) return;
+        e.stopPropagation();
+        e.preventDefault();
+        if (c === st.targetCard) { TypewriterFeature._exitEyedropper.call(this); return; }  // 点自己 = 取消
+        const ok = TypewriterFeature._applyEyedropStyle.call(this, st.targetCard, c);
+        if (!ok && typeof this._showScreenMsg === 'function') {
+          this._showScreenMsg('那张便签没有可吸取的纸样/字体', 1600);
+        }
+        TypewriterFeature._exitEyedropper.call(this);
+      };
+      c.addEventListener('pointerdown', onPick, true);
+      st.picks.push({ card: c, onPick });
+    });
+    if (this._canvas) this._canvas.classList.add('tw-eyedrop-on');
+    if (card.classList) card.classList.add('tw-eyedrop-target');
+    const eyeBtn = card.querySelector && card.querySelector('.tw-card-eyedropper');
+    if (eyeBtn) eyeBtn.classList.add('is-active');   // 吸管钮高亮，模式态可见
+    this._showScreenMsg('吸管：点另一张便签吸取纸样与字体（Esc 取消）', 2200);
+    return true;
+  },
+
+  _exitEyedropper() {
+    if (!this._eyedrop) return;
+    const { targetCard, picks } = this._eyedrop;
+    this._eyedrop = null;
+    (picks || []).forEach(({ card, onPick }) => {
+      if (card && card.removeEventListener) card.removeEventListener('pointerdown', onPick, true);
+    });
+    if (targetCard && targetCard.classList) targetCard.classList.remove('tw-eyedrop-target');
+    const eyeBtn = targetCard && targetCard.querySelector && targetCard.querySelector('.tw-card-eyedropper');
+    if (eyeBtn) eyeBtn.classList.remove('is-active');
+    if (this._canvas) this._canvas.classList.remove('tw-eyedrop-on');
+  },
+
+  /** 读来源卡的纸样+字体，落到目标卡并写回模型、落盘。
+   *  刻意非破坏性直写模型（同 materialMarket._applyMaterialToCard）：市场素材异步注册，
+   *  经 setPaper 的「非法值回落 plain」会把已装皮肤静默销毁。字号/旋转/缩放不在吸取范围。 */
+  _applyEyedropStyle(target, source) {
+    const tid = target && target.dataset && target.dataset.id;
+    const sid = source && source.dataset && source.dataset.id;
+    // 来源样式优先读 DOM dataset，读不到再回退模型（视口剔除离屏卡 DOM 已卸载）
+    const srcNote = sid && (this._notes || []).find((n) => n.id === sid);
+    const paper = (source && source.dataset && source.dataset.paper) || (srcNote && srcNote.paper);
+    const font = (source && source.dataset && source.dataset.font) || (srcNote && srcNote.font);
+    if (!tid || (!paper && !font)) return false;
+    const id = tid;
+    if (paper) {
+      target.dataset.paper = paper;
+      target.style.setProperty('--tw-card-paper', paper);
+    }
+    if (font) target.dataset.font = font;
+    this._notes = (this._notes || []).map((n) => {
+      if (n.id !== id) return n;
+      const patch = {};
+      if (paper) patch.paper = paper;
+      if (font) patch.font = font;
+      return Object.assign({}, n, patch);
+    });
+    if (paper) {
+      const title = target.querySelector && target.querySelector('.tw-card-title');
+      if (title) title.textContent = PAPER_TITLES[paper] || PAPER_TITLES.plain;
+      if (typeof this._invalidateGeo === 'function') this._invalidateGeo(id);
+      if (typeof this._scheduleRenderLinks === 'function') this._scheduleRenderLinks();
+      if (typeof this._refreshTip === 'function') this._refreshTip();
+    }
+    if (typeof this._showScreenMsg === 'function') {
+      this._showScreenMsg('已吸取纸样' + (font ? '与字体' : ''), 1400);
+    }
+    if (typeof this._scheduleSave === 'function') this._scheduleSave();
+    return true;
   },
 
   /** 把画布现状写回「指定档位那份文档」（切档前调用）。

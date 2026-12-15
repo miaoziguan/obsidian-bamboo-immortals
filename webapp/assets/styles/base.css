@@ -48,7 +48,7 @@
    本规则定义于隐私模糊规则之后、特异性与其相同，按「后定义者胜出」可靠覆盖，无需 !important。
    已 grep 到的受影响者：confirmDialog 的 .confirm-message、目标编辑器 .tmpl-empty-hint、
    思维导图画中卷 .tw-mm-empty-*、预览合成 .tw-preview-hint、意境选择器 .scroll-pick-sub。 */
-:host(.privacy-on) :is(.modal-container, .modal-base, .modal-panel, .fab-container, .fab-actions, .tooltip) *, :host(.privacy-on) :is(.confirm-message, .tmpl-empty-hint, .tw-mm-empty-title, .tw-mm-empty-sub, .tw-mm-empty-note, .tw-preview-hint, .scroll-pick-sub), body.privacy-on :is(.modal-container, .modal-base, .modal-panel, .fab-container, .fab-actions, .tooltip) *, body.privacy-on :is(.confirm-message, .tmpl-empty-hint, .tw-mm-empty-title, .tw-mm-empty-sub, .tw-mm-empty-note, .tw-preview-hint, .scroll-pick-sub) {
+:host(.privacy-on) :is(.modal-container, .modal-base, .modal-panel, .fab-container, .fab-actions, .tooltip) *, :host(.privacy-on) :is(.confirm-message, .tmpl-empty-hint, .tw-mm-empty-title, .tw-mm-empty-sub, .tw-preview-hint, .scroll-pick-sub), body.privacy-on :is(.modal-container, .modal-base, .modal-panel, .fab-container, .fab-actions, .tooltip) *, body.privacy-on :is(.confirm-message, .tmpl-empty-hint, .tw-mm-empty-title, .tw-mm-empty-sub, .tw-preview-hint, .scroll-pick-sub) {
     filter: none;
     transition: none;
 }

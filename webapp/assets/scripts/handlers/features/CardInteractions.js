@@ -2649,6 +2649,8 @@ export const CardInteractions = {
       ctrl._applyCardText(text, upd);
     }
     ctrl._invalidateGeo(card.dataset.id);   // 编辑可能改变了卡片高度 → 几何失效
+    // 正文可能被删空/改写：写作档「转思维子弹」钮的可用态依赖 text，需随模型刷新
+    if (typeof ctrl._refreshToMindmap === 'function') ctrl._refreshToMindmap(card);
     fitCardText(card);                      // 退出编辑再自适应一次：兜住最后一次输入/组字收尾的布局变化
 
   },

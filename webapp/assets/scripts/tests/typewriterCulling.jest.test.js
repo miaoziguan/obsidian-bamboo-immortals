@@ -154,16 +154,6 @@ describe('P8 剔除态全路径审计', () => {
     // 全部卡都进入了网格（x/y 被改写）
     expect(afterY.every((n) => n.y !== beforeY.find((b) => b.id === n.id))).toBe(true);
   });
-
-  test('getSeedSource 导图播种读模型真源，剔除态不漏离屏卡', () => {
-    culledFixture();
-    // 全部卡离屏（_mountedCards 空），种子必须仍包含 3 张（旧实现 querySelectorAll 只拿可见卡）
-    const src = feature.getSeedSource();
-    expect(src.cards).toHaveLength(3);
-    expect(src.cards.map((c) => c.id).sort()).toEqual(['a', 'b', 'c']);
-    expect(src.cards.find((c) => c.id === 'a').text).toBe('甲');
-    expect(src.links).toEqual([]);
-  });
 });
 
 describe('LOD 分级渲染（对标 tldraw Level of Detail）', () => {

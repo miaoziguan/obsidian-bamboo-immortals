@@ -153,9 +153,9 @@
 >
 > 扫描范围：`webapp/assets/scripts/**/*.js`（排除 `tests/`）；打包产物 html 不计入。
 
-**合计 128 个挂载点 / 83 个文件**（其中 `__` 开头的内部标记 12 个）。
+**合计 129 个挂载点 / 84 个文件**（其中 `__` 开头的内部标记 12 个）。
 
-### 公共挂载点（116）
+### 公共挂载点（117）
 
 | 文件 | 挂载点 |
 |---|---|
@@ -165,6 +165,7 @@
 | `handlers/fabManager.js` | `window.FABManager` |
 | `handlers/features/mindmapDoc.js` | `window.MindmapDoc` |
 | `handlers/features/mindmapFeature.js` | `window.MindmapFeature` |
+| `handlers/features/mindmapImportOutline.js` | `window.MindmapImportOutline` |
 | `handlers/features/typewriterFeature.js` | `window.TypewriterFeature` |
 | `handlers/features/writingDoc.js` | `window.WritingDoc` |
 | `handlers/gestures.js` | `window.Gestures` |

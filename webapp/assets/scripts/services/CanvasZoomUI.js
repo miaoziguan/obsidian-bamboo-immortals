@@ -73,8 +73,8 @@ export const CanvasZoomUI = {
         + '<svg class="tw-zoom-icon-unlink" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a4 4 0 0 0 5.66 0l2-2a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 11a4 4 0 0 0-5.66 0l-2 2A4 4 0 0 0 12 18.66l1-1"/><path d="M3 3l18 18"/></svg>'
         + '</button>'
       : '';
-    // 卡片模糊跳转（便签 / 写作）：打开画布内的搜索浮层。
-    // 只有传 onSearch 的档位才生成 —— 导图的节点搜索走它自己的工具栏。
+    // 卡片/节点模糊跳转（便签 / 写作 / 导图）：打开画布内的搜索浮层。
+    // 只有传 onSearch 的档位才生成该键。
     const searchBtn = (typeof adapter.onSearch === 'function')
       ? '<button type="button" class="tw-zoom-btn tw-zoom-search" data-act="search" title="跳转卡片：按内容模糊搜索并定位" aria-label="搜索并跳转卡片"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg></button>'
       : '';
@@ -100,8 +100,14 @@ export const CanvasZoomUI = {
     const importBtn = (typeof adapter.onImport === 'function')
       ? '<button type="button" class="tw-zoom-btn tw-zoom-import" data-act="import" title="从 Mermaid 文本导入（追加到当前画布）" aria-label="从 Mermaid 文本导入"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11v6"/><path d="m9 14 3 3 3-3"/></svg></button>'
       : '';
+    // 分享卡 PNG（思维子弹专属）：常驻入口 —— 选区工具条无选中即隐藏，
+    // 「未框选时导出整图」的入口只能放在常驻的缩放条上（同 onImport 的动机）。
+    // 只有 adapter 传 onSharePng 时才生成，便签/写作档不出现该键。
+    const sharePngBtn = (typeof adapter.onSharePng === 'function')
+      ? '<button type="button" class="tw-zoom-btn tw-zoom-share-png" data-act="share-png" title="分享卡 PNG：框选后导出选区，未框选时导出整图" aria-label="导出分享卡 PNG"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 18 5-5 4 4 3-3 4 4"/></svg></button>'
+      : '';
     // 顺序：结构类开关（配色 / 连线 / 数字徽章）聚在一起，搜索键保持最右（既有惯例）。
-    bar.innerHTML = importBtn + notesBtn + tintBtn + handBtn + `
+    bar.innerHTML = importBtn + sharePngBtn + notesBtn + tintBtn + handBtn + `
       <button type="button" class="tw-zoom-btn" data-act="out"  title="缩小" aria-label="缩小">−</button>
       <button type="button" class="tw-zoom-val" data-act="reset" title="点击重置为 100%" aria-label="重置缩放为 100%">100%</button>
       <button type="button" class="tw-zoom-btn" data-act="in"   title="放大" aria-label="放大">+</button>
@@ -184,6 +190,7 @@ export const CanvasZoomUI = {
         else if (act === 'light' && typeof adapter.onLight === 'function') adapter.onLight();
         else if (act === 'search' && typeof adapter.onSearch === 'function') adapter.onSearch();
         else if (act === 'import' && typeof adapter.onImport === 'function') adapter.onImport();
+        else if (act === 'share-png' && typeof adapter.onSharePng === 'function') adapter.onSharePng();
       } catch (err) { /* 缩放控件失败不应影响画布 */ }
       sync();
     });

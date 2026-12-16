@@ -204,6 +204,25 @@ describe('便签档剪贴板（第三档补齐）', () => {
     expect(c2._spawn.mock.calls.map((a) => a[0])).toEqual(['第一段', '第二段']);
   });
 
+  test('粘贴多张便签：变更前 push 一次撤销栈（与写作档多块粘贴一致）', () => {
+    const c = { _spawn: jest.fn(), _showScreenMsg: jest.fn(), _undoStack: { push: jest.fn() } };
+    const board = JSON.stringify({ kind: 'notes', cards: [
+      { text: '甲', level: 'p' }, { text: '乙', level: 'p' },
+    ] });
+    expect(TypewriterFeature._onNotesBoardPaste.call(c, boardEvent('paste', { [MIME]: board }))).toBe(true);
+    expect(c._undoStack.push).toHaveBeenCalledTimes(1);
+    expect(c._spawn).toHaveBeenCalledTimes(2);
+    expect(c._undoStack.push.mock.invocationCallOrder[0])
+      .toBeLessThan(c._spawn.mock.invocationCallOrder[0]);   // 入栈的是粘贴前快照
+  });
+
+  test('粘贴单张便签：不入撤销栈（与打字出卡 / 写作档单块粘贴一致）', () => {
+    const c = { _spawn: jest.fn(), _showScreenMsg: jest.fn(), _undoStack: { push: jest.fn() } };
+    expect(TypewriterFeature._onNotesBoardPaste.call(c, boardEvent('paste', { 'text/plain': '只有一段' }))).toBe(true);
+    expect(c._spawn).toHaveBeenCalledTimes(1);
+    expect(c._undoStack.push).not.toHaveBeenCalled();
+  });
+
   test('写作 → 便签：ol 卡的编号级别保持，不被降级成正文', () => {
     const c = { _spawn: jest.fn(), _showScreenMsg: jest.fn() };
     const board = JSON.stringify({ kind: 'write', cards: [

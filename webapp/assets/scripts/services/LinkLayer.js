@@ -18,6 +18,30 @@ export const ICON_LINK = `<svg viewBox="0 0 24 24" fill="none" stroke="currentCo
 
 const SVGNS = 'http://www.w3.org/2000/svg';
 
+/** 折线点列 → 带圆角的 path：中间每个拐点用二次贝塞尔倒角，半径取相邻两段较短者的一半（上限 12px）。
+ *  首尾点不倒角（要精确落在锚点上）。段太短时自动收小半径，避免过圆/自交。 */
+function roundedPath(points) {
+  const pts = points.filter(Boolean);
+  if (pts.length < 3) return `M ${pts[0].x} ${pts[0].y} L ${pts[pts.length - 1].x} ${pts[pts.length - 1].y}`;
+  const R = 12;
+  const f = (n) => Math.round(n * 100) / 100;
+  let d = `M ${f(pts[0].x)} ${f(pts[0].y)}`;
+  for (let i = 1; i < pts.length - 1; i += 1) {
+    const prev = pts[i - 1], cur = pts[i], next = pts[i + 1];
+    const inLen = Math.hypot(cur.x - prev.x, cur.y - prev.y);
+    const outLen = Math.hypot(next.x - cur.x, next.y - cur.y);
+    const r = Math.min(R, inLen / 2, outLen / 2);
+    if (r < 1) { d += ` L ${f(cur.x)} ${f(cur.y)}`; continue; }
+    // 进点：从 cur 朝 prev 退 r；出点：从 cur 朝 next 进 r
+    const e1 = { x: cur.x - (cur.x - prev.x) / inLen * r, y: cur.y - (cur.y - prev.y) / inLen * r };
+    const e2 = { x: cur.x + (next.x - cur.x) / outLen * r, y: cur.y + (next.y - cur.y) / outLen * r };
+    d += ` L ${f(e1.x)} ${f(e1.y)} Q ${f(cur.x)} ${f(cur.y)} ${f(e2.x)} ${f(e2.y)}`;
+  }
+  const last = pts[pts.length - 1];
+  d += ` L ${f(last.x)} ${f(last.y)}`;
+  return d;
+}
+
 // 跳线路由纯几何：生产走 ESM import，副作用把模块挂到 window，
 // 供 render()（经 loadModule 剥离 import 的测试/旧上下文）以全局兜底取用。
 import { LinkRouting as _LinkRouting } from '../handlers/features/linkRouting.js';
@@ -52,6 +76,7 @@ export class LinkLayer {
     this._linkSigCache = '';
     this._ctlEls = null;
     this._hoverLink = null;
+    this._selectedLink = null;    // 点选锁定的连线（控件常驻、持续高亮）；null=未选
     this._ctlHover = false;
     this._hoverTimer = 0;
     this._linkRaf = 0;
@@ -77,6 +102,7 @@ export class LinkLayer {
     this._ctlEls = null;
     this._hitCache = null;
     this._hoverLink = null;
+    this._selectedLink = null;
     this._ctlHover = false;
     this._linkSigCache = '';
     this._svg = null;
@@ -276,6 +302,10 @@ export class LinkLayer {
       this.renderControls(l.from, l.to);
     });
     hit.addEventListener('mouseleave', () => this.scheduleEndHover());
+    hit.addEventListener('click', (e) => {
+      e.stopPropagation();   // 别让「点线」冒泡成画布的清选区 / 平移
+      this.selectLink(l.from, l.to);
+    });
     hit.addEventListener('dblclick', (e) => {
       e.stopPropagation();   // 避免冒泡到画布触发 fit-all / 新建子弹
       this.endHover();
@@ -399,16 +429,13 @@ export class LinkLayer {
     }
     if (mode === 'orth') {
       // 正交折线：沿起点法线走一小段，再直折向终点法线的延长线，最后接入终点。
-      // 用两段 L 形成 L/Z 折角；直线方向由 ua/ub（出/入边的法线）决定，天然横平竖直。
+      // 方向由 ua/ub（出/入边法线）决定，天然横平竖直；拐点用二次贝塞尔倒圆角。
       const off = Math.min(24, Math.max(10, dist * 0.2));
       const s = { x: p1.x + ua.x * off, y: p1.y + ua.y * off };
       const e = { x: p2.x + ub.x * off, y: p2.y + ub.y * off };
-      // 拐点：优先沿起点轴的延长 × 终点轴的延长相交；退化时取中点折
       const horiz = Math.abs(ua.x) > 0.5;           // 起点出边是水平还是垂直
-      const k = horiz
-        ? { x: e.x, y: s.y }
-        : { x: s.x, y: e.y };
-      const d = `M ${p1.x} ${p1.y} L ${s.x} ${s.y} L ${k.x} ${k.y} L ${e.x} ${e.y} L ${p2.x} ${p2.y}`;
+      const k = horiz ? { x: e.x, y: s.y } : { x: s.x, y: e.y };
+      const d = roundedPath([p1, s, k, e, p2]);
       return { d, tip: { x: -ub.x, y: -ub.y } };     // 入线方向 = 终点法线的反向
     }
     const k = Math.min(60, dist * 0.30);
@@ -441,6 +468,10 @@ export class LinkLayer {
 
   endHover() {
     const cur = this._hoverLink;
+    // 选中线的控件常驻：鼠标离开也不收起它（否则点选了还得一直悬停才能改线型/删除）
+    const isSelected = cur && this._selectedLink
+      && cur.from === this._selectedLink.from && cur.to === this._selectedLink.to;
+    if (isSelected) return;
     this._hoverLink = null;
     this.clearControls();
     if (cur) this.setActive(cur.from, cur.to, false);
@@ -453,6 +484,41 @@ export class LinkLayer {
       if (this._ctlHover) { this.scheduleEndHover(); return; }
       this.endHover();
     }, 80);
+  }
+
+  /** 点选锁定一条线（再点同一条取消）。选中线持续高亮、控件常驻。 */
+  selectLink(from, to) {
+    const prev = this._selectedLink;
+    const same = prev && prev.from === from && prev.to === to;
+    // 清掉上一条的选中态
+    if (prev) this._markSelected(prev.from, prev.to, false);
+    this._selectedLink = same ? null : { from, to };
+    if (this._selectedLink) {
+      this._markSelected(from, to, true);
+      this._hoverLink = { from, to };
+      this.renderControls(from, to);   // 控件常驻在选中线
+    } else {
+      this.endHover();                 // 取消选中 → 正常收起
+    }
+  }
+
+  /** 清除连线选中（宿主「点空白清选区」时调用） */
+  clearSelection() {
+    if (!this._selectedLink) return;
+    const { from, to } = this._selectedLink;
+    this._markSelected(from, to, false);
+    this._selectedLink = null;
+    this._hoverLink = null;
+    this.clearControls();
+    this.setActive(from, to, false);
+  }
+
+  /** 给一条线的可见元素加/去 is-selected（CSS 持续高亮，与 hover 的 is-active 独立） */
+  _markSelected(from, to, on) {
+    const arr = this._byPair.get(from + '>' + to);
+    if (!arr) return;
+    const group = arr[0];
+    if (group && group.classList) group.classList.toggle('is-selected', !!on);
   }
 
   /** hover 连线时在线上浮现控件（tldraw elbowMidPoint 的做法）：
@@ -680,6 +746,11 @@ export class LinkLayer {
   }
 
   removeLink(fromId, toId) {
+    // 删的是选中线 → 先清选中态，避免 _selectedLink 悬空指向已删的线
+    if (this._selectedLink && this._selectedLink.from === fromId && this._selectedLink.to === toId) {
+      this._selectedLink = null;
+      this._hoverLink = null;
+    }
     this.opts.removeLink(fromId, toId);
     this.clearControls();
     this.render();
@@ -688,6 +759,11 @@ export class LinkLayer {
 
   removeLinksOf(nodeId) {
     if (!nodeId) return;
+    if (this._selectedLink
+      && (this._selectedLink.from === nodeId || this._selectedLink.to === nodeId)) {
+      this._selectedLink = null;
+      this._hoverLink = null;
+    }
     this.opts.removeLinksOf(nodeId);
     this.clearControls();
     this.render();

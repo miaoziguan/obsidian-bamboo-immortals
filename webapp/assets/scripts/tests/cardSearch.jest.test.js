@@ -143,7 +143,7 @@ describe('缩放条入口', () => {
     expect(onSearch).toHaveBeenCalledTimes(1);
   });
 
-  test('未传 onSearch 的档位（导图）不生成搜索键', () => {
+  test('未传 onSearch 的档位不生成搜索键', () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     CanvasZoomUI.mount(host, mkAdapter());
@@ -245,5 +245,23 @@ describe('搜索浮层', () => {
     // 点真正的外部才关
     document.body.dispatchEvent(new window.Event('pointerdown', { bubbles: true, composed: true }));
     expect(box.hidden).toBe(true);
+  });
+});
+
+describe('搜索浮层背景：浮层专用令牌（不跟随「显示原色」变透明）', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const CSS = fs.readFileSync(path.join(__dirname, '..', '..', 'styles', 'notes.css'), 'utf8');
+  const rule = (CSS.match(/(?:^|\n)\.tw-card-search\s*\{[^}]*\}/) || [''])[0];
+
+  test('.tw-card-search 使用 --bamboo-popup-bg，而不是页面级 --surface-solid', () => {
+    expect(rule).toMatch(/background:\s*var\(--bamboo-popup-bg\)/);
+    expect(rule).not.toMatch(/--surface-solid/);
+  });
+
+  test('浮层令牌不在 nativeBg 的透明变量表内（「显示原色」不会把它设透明）', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'utils', 'nativeBg.js'), 'utf8');
+    expect(src).not.toContain("'--bamboo-popup-bg'");
+    expect(src).not.toContain("'--overlay-surface'");
   });
 });

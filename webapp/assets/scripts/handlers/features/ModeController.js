@@ -208,6 +208,12 @@ export const ModeController = {
         knob.title = kP.knobTitle;
       }
       if (ctrl._mode === 'mindmap') {
+        // 刻意不 await（经代码核实，非数据损坏）：
+        //   activate() 内部 load() 在写 _nodes 前有一次 await 读盘；若期间快速切走，
+        //   deactivate() 的 _saveNow 保存的是**尚未被 load 覆盖的上一份 _nodes**（即正确旧组数据），
+        //   不会丢编辑；load() 完成后只是把 _nodes 换成读到的数据，下次 activate 会重新 load。
+        //   且读失败有 _mindmapDocFailed 阻断落盘兜底。真后果仅是短暂的视图/计数不一致。
+        //   若改成 await 反而会让 chrome 切换卡在桥接 I/O 上，引入新的时序问题。故保留不等。
         MindmapFeature.activate();
       } else {
         // ③ 进入卡片档：载入这一档自己的文档，并重置撤销栈（两份卡片文档的历史不该串味）
@@ -501,7 +507,10 @@ export const ModeController = {
       await ctrl._renderDocPanel();             // 刷新列表（面板保持打开）
       if (Array.isArray(o.chunks) && o.chunks.length) {
         if (o.chunks.length === 1 && typeof ctrl._spawn === 'function') {
-          // _importDraft 要求 ≥2 块（单块走普通打印），这里对齐同一口径
+          // _importDraft 要求 ≥2 块（单块走普通打印），这里对齐同一口径。
+          // 单块走 _spawn 本身不入栈（与打字出卡一致），但「新建组 + 导入这一块」应是一步可撤销操作：
+          // 新组刚 reset 完栈，此处 push 记下空组快照 → Cmd+Z 回到空组（与多块 _importDraft 的 push 对齐）。
+          if (ctrl._undoStack && typeof ctrl._undoStack.push === 'function') ctrl._undoStack.push();
           ctrl._spawn(o.chunks[0].text, o.chunks[0].level);
           ctrl._showScreenMsg('IMPORTED 1 BLOCK', 1600);   // 与 _importDraft 的寻呼机文案同风格
         } else if (typeof ctrl._importDraft === 'function') {
@@ -661,6 +670,12 @@ export const ModeController = {
       const wasCurrent = (await TypewriterStore.getCurrentNotesGroup()).id === id;
       await TypewriterStore.deleteNotesGroup(id);
       if (wasCurrent) await ctrl._loadDoc('notes');
+      // 贴纸按便签组独立持久化（key 取当前组）：删的是当前组时已载入另一组，
+      // 必须按新组重建贴纸层，否则旧组贴纸残留（pid 指向已删卡）会在下次保存时
+      // 写进新组的 key → 跨组污染。与 switchNotesGroup / createNotesGroup 同一处理。
+      if (wasCurrent && typeof ctrl._reloadStickers === 'function') {
+        await ctrl._reloadStickers();
+      }
       if (ctrl._undoStack) ctrl._undoStack.reset();
       await ctrl._refreshDocBtnLabel();
       await ctrl._renderDocPanel();

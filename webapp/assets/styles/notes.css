@@ -690,7 +690,8 @@
   z-index: 9999;
   padding: 0.45em;
   border-radius: 0.5em;
-  background: var(--surface-solid, #fff);
+  /* 浮层专用底：--surface-solid 在「显示原色」下会变 transparent，浮层会透出画布内容 */
+  background: var(--bamboo-popup-bg);
   border: 1px solid var(--border-light);
   box-shadow: 0 8px 24px -6px rgba(var(--deep-rgb), 0.28);
 }
@@ -719,9 +720,12 @@
   border-color: rgb(var(--primary-rgb));
 }
 :host(.dark) .tw-table-picker { background: #1c1f1a; }
-/* ===== 卡片模糊跳转浮层（便签 / 写作）=====
+/* ===== 卡片/节点模糊跳转浮层（便签 / 写作 / 导图）=====
    画布内居中偏上，对齐「命令面板」的位置直觉。不用宿主 SuggestModal 的 reasons 见
-   typewriterFeature._ensureCardSearch：它会弹在 Obsidian 主窗口、抢走画布焦点。 */
+   typewriterFeature._ensureCardSearch：它会弹在 Obsidian 主窗口、抢走画布焦点。
+   背景用浮层专用令牌 --bamboo-popup-bg（不透明、跟随调色），不能用 --surface-solid：
+   后者是页面级底色，开启「显示原色」(native-bg) 时会被设为 transparent（见 utils/nativeBg.js），
+   浮层会变全透明、底下的画布内容透上来。 */
 .tw-card-search {
   position: absolute;
   top: 12%;
@@ -731,7 +735,7 @@
   width: min(34em, 86%);
   padding: 0.5em;
   border-radius: var(--radius-sm);
-  background: var(--surface-solid, #fff);
+  background: var(--bamboo-popup-bg);
   border: 1px solid var(--border-light);
   box-shadow: 0 18px 48px -12px rgba(var(--deep-rgb), 0.35);
   font-family: inherit;
@@ -1471,6 +1475,9 @@
  * 提亮（hover/选中）走组的 opacity→1，不再逐元素改 stroke/fill。 */
 .tw-link-group { opacity: var(--bm-link-opacity); transition: opacity var(--duration-fast) ease; }
 .tw-link-group.is-active { opacity: 1; }
+/* 点选锁定的线：持续高亮（与 hover 的 is-active 独立，鼠标移开不熄） */
+.tw-link-group.is-selected { opacity: 1; }
+.tw-link-group.is-selected .tw-link { stroke-width: 1.6; }
 
 .tw-link {
   fill: none;
@@ -2468,7 +2475,8 @@
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-sm);
-  background: var(--surface-solid, #fff);
+  /* 浮层专用底：--surface-solid 在「显示原色」下会变 transparent，浮动条会透出底下的卡 */
+  background: var(--bamboo-popup-bg);
   border: 1px solid rgba(16, 24, 40, 0.12);
   box-shadow: 0 6px 18px rgba(16, 24, 40, 0.18);
   transform: translateX(-50%);          /* 以选区中点为锚居中 */

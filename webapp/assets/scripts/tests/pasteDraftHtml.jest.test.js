@@ -87,20 +87,103 @@ describe('整篇富文本粘贴到输入框', () => {
     expect(input.value).toBe('纯文本兜底');
   });
 
-  test('超出输入框上限：按剩余空间截断并提示', async () => {
+  test('超出输入框上限：按剩余空间截断并明示（不再静默）', async () => {
     window.storageManager = { moduleHtmlToMarkdown: jest.fn(async () => 'a'.repeat(50)) };
     const input = mkInput('12345');
     input.maxLength = 10;
     const msg = run(input, '<p>x</p>', 'x');
     await flush();
     expect(input.value.length).toBe(10);
-    expect(msg).not.toHaveBeenCalled();
+    expect(msg).toHaveBeenCalledWith(expect.stringContaining('超出部分已截断'), 1600);
 
     const full = mkInput('1234567890');
     full.maxLength = 10;
     const msg2 = run(full, '<p>x</p>', 'x');
     await flush();
-    expect(msg2).toHaveBeenCalled();       // 没有剩余空间 → 提示而不插
+    expect(msg2).toHaveBeenCalledWith('最多 10 字', 1400);   // 没有剩余空间 → 提示而不插
     expect(full.value).toBe('1234567890');
+  });
+});
+
+describe('输入框粘贴超限明示（便签 / 写作纯文本）', () => {
+  function mkLimited(value, maxLen, sel) {
+    const input = document.createElement('textarea');
+    input.value = value;
+    input.maxLength = maxLen;
+    document.body.appendChild(input);
+    input.setSelectionRange(sel ? sel[0] : value.length, sel ? sel[1] : value.length);
+    return input;
+  }
+  function pasteEvent(plain, html) {
+    return {
+      clipboardData: {
+        getData: (t) => (t === 'text/plain' ? plain : (t === 'text/html' ? (html || '') : '')),
+      },
+      preventDefault: jest.fn(),
+    };
+  }
+  function mkFake(mode, input, msg) {
+    return {
+      _mode: mode,
+      _input: input,
+      _showScreenMsg: msg,
+      _guardPlainPasteOverflow: TypewriterFeature._guardPlainPasteOverflow,
+      _pasteHtmlToInput: TypewriterFeature._pasteHtmlToInput,
+    };
+  }
+
+  test('便签档：粘贴超限 → 按剩余空间截断并提示', () => {
+    const input = mkLimited('abc', 5);
+    const msg = jest.fn();
+    const fake = mkFake('notes', input, msg);
+    const e = pasteEvent('123456');
+    TypewriterFeature._onInputPaste.call(fake, e);
+    expect(e.preventDefault).toHaveBeenCalled();
+    expect(input.value).toBe('abc12');
+    expect(msg).toHaveBeenCalledWith('输入框最多 5 字，超出部分已截断', 1600);
+  });
+
+  test('便签档：放得下 → 不拦截（交还浏览器默认粘贴）', () => {
+    const input = mkLimited('abc', 5);
+    const msg = jest.fn();
+    const fake = mkFake('notes', input, msg);
+    const e = pasteEvent('12');
+    TypewriterFeature._onInputPaste.call(fake, e);
+    expect(e.preventDefault).not.toHaveBeenCalled();
+    expect(input.value).toBe('abc');
+    expect(msg).not.toHaveBeenCalled();
+  });
+
+  test('便签档：已满 → 提示最多 N 字且不插入', () => {
+    const input = mkLimited('12345', 5);
+    const msg = jest.fn();
+    const fake = mkFake('notes', input, msg);
+    const e = pasteEvent('abc');
+    TypewriterFeature._onInputPaste.call(fake, e);
+    expect(e.preventDefault).toHaveBeenCalled();
+    expect(input.value).toBe('12345');
+    expect(msg).toHaveBeenCalledWith('最多 5 字', 1400);
+  });
+
+  test('选中文本被替换时按选中范围计算剩余空间', () => {
+    const input = mkLimited('abcde', 5, [1, 4]);   // 选中 bcd → 替换后最多还能放 3 字
+    const msg = jest.fn();
+    const fake = mkFake('notes', input, msg);
+    const e = pasteEvent('XYZ12');
+    TypewriterFeature._onInputPaste.call(fake, e);
+    expect(e.preventDefault).toHaveBeenCalled();
+    expect(input.value).toBe('aXYZ' + 'e');        // 只放得下 3 字
+    expect(msg).toHaveBeenCalledWith('输入框最多 5 字，超出部分已截断', 1600);
+  });
+
+  test('写作档纯文本粘贴超限 → 同样拦截并提示', () => {
+    const input = mkLimited('', 10);
+    const msg = jest.fn();
+    const fake = mkFake('write', input, msg);
+    const e = pasteEvent('abcdefghijklm');
+    TypewriterFeature._onInputPaste.call(fake, e);
+    expect(e.preventDefault).toHaveBeenCalled();
+    expect(input.value).toBe('abcdefghij');
+    expect(msg).toHaveBeenCalledWith('输入框最多 10 字，超出部分已截断', 1600);
   });
 });

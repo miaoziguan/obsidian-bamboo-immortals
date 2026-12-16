@@ -27,7 +27,9 @@ export const MODE_POLICY = {
     id: 'notes',
     docKind: 'notes',                    // 文档种类（TypewriterStore 的分组键）
     screen: { title: '凝墨成笺', ph: '输入文字打印便签...' },
-    input: { maxLen: MAX_LEN },          // 输入框上限：写不下即截
+    // 输入框上限：写不下即截。注意：便签档粘贴超长文本走浏览器默认 maxlength 截断，**无任何提示**
+    // （写作档超长 HTML 粘贴同样在「剩余空间不足」时静默 slice；见 _pasteHtmlToInput）。
+    input: { maxLen: MAX_LEN },
     cardMaxLen: MAX_LEN,                 // 单卡编辑上限：便签框小，超了要用户自己拆
     meta: '#twMetaNotes',                // 元信息条：FONT · PAPER
     ownsStickers: true,                  // 贴纸 / 素材市场属于便签档（P1 装饰层归属）
@@ -67,7 +69,9 @@ export const MODE_POLICY = {
     buttons: {
       paper: { title: '整篇预览：按连线顺序查看合成后的 Markdown（只读，不落盘）', aria: '整篇预览', icon: ICON_PREVIEW, action: '_openPreviewModal' },
       font: { title: '把卡片连成整篇 Markdown 并新建笔记', aria: '生成 Markdown 笔记', icon: ICON_EXPORT, action: '_saveSnapshot' },
-      arrange: { title: '排版轮换：顺流竖排 ⇄ 分幕（按同级标题切块并网格排布；点击切换，选中≥2张时只排选中组）', aria: '排版轮换（顺流竖排 / 分幕）', icon: ICON_GRID, action: '_cycleWriteLayout' },
+      // 整篇动作：与便签档的「一键排版」不同，写作档的排版轮换刻意忽略选区（见 _cycleWriteLayout 的
+      // ignoreSelection 注释：只排选中卡会把它们从 (0,0) 重新铺起、压在其它卡上）。文案不得承诺选区行为。
+      arrange: { title: '排版轮换：顺流竖排 ⇄ 分幕（按同级标题切块并网格排布；点击切换，作用于整篇）', aria: '排版轮换（顺流竖排 / 分幕）', icon: ICON_GRID, action: '_cycleWriteLayout' },
       print: { title: '打印' },
     },
   },

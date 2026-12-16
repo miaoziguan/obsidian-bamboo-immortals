@@ -44,7 +44,9 @@ function jumpPath(p1, p2, tList) {
     const b = { x: p1.x + t1 * dx, y: p1.y + t1 * dy };
     // 到 a 的直线段
     d += ` L ${a.x} ${a.y}`;
-    // 拱桥：用三次贝塞尔近似半圆（控制点沿法向外推 R*1.33）
+    // 拱桥：单段三次贝塞尔近似半圆（行业 jumpover 的常规造型）。
+    // 两端控制点同抬法向分量形成饱满半圆；接缝处与直线有小折角，是电路图跳线的标准观感，
+    // 比「切线连续但拐成 S 钩」的两段式更好看（2026-12-15 实测回退）。
     const lift = R * 1.33;
     const c1 = { x: a.x + ux * half * 0.3 + nx * lift, y: a.y + uy * half * 0.3 + ny * lift };
     const c2 = { x: b.x - ux * half * 0.3 + nx * lift, y: b.y - uy * half * 0.3 + ny * lift };

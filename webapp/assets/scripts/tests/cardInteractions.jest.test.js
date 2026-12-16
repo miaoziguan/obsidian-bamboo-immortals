@@ -1186,3 +1186,41 @@ describe('选择出口：Cmd/Ctrl+A 与 Esc', () => {
     expect(ctrl._clearSelection).not.toHaveBeenCalled();
   });
 });
+
+describe('单条连线新增/删除可撤销', () => {
+  function linkCtrl(mode, links) {
+    return {
+      _mode: mode,
+      _links: links.slice(),
+      _undoStack: { push: jest.fn() },
+      _refreshWriteOrder: jest.fn(),
+    };
+  }
+
+  test('addLink 入栈一次，且不重复建线', () => {
+    const c = linkCtrl('notes', []);
+    expect(CardInteractions.addLink({ state: {}, ctrl: c }, 'a', 'b')).toBe(true);
+    expect(c._links).toHaveLength(1);
+    expect(c._undoStack.push).toHaveBeenCalledTimes(1);
+    // 重复 add 同一对：不入栈
+    expect(CardInteractions.addLink({ state: {}, ctrl: c }, 'b', 'a')).toBe(false);
+    expect(c._undoStack.push).toHaveBeenCalledTimes(1);
+  });
+
+  test('addLink 自连/空 id 不入栈', () => {
+    const c = linkCtrl('notes', []);
+    expect(CardInteractions.addLink({ state: {}, ctrl: c }, 'a', 'a')).toBe(false);
+    expect(CardInteractions.addLink({ state: {}, ctrl: c }, '', 'b')).toBe(false);
+    expect(c._undoStack.push).not.toHaveBeenCalled();
+  });
+
+  test('removeLink 入栈一次；无该连线不留空撤销帧', () => {
+    const c = linkCtrl('notes', [{ from: 'a', to: 'b' }]);
+    CardInteractions.removeLink({ state: {}, ctrl: c }, 'a', 'b');
+    expect(c._links).toHaveLength(0);
+    expect(c._undoStack.push).toHaveBeenCalledTimes(1);
+    // 再删一次不存在：不入栈
+    CardInteractions.removeLink({ state: {}, ctrl: c }, 'a', 'b');
+    expect(c._undoStack.push).toHaveBeenCalledTimes(1);
+  });
+});

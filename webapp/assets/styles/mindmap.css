@@ -146,6 +146,12 @@
   outline-offset: 5px;
 }
 
+/* 节点搜索跳转命中高亮：与便签/写作档卡片 .is-search-hit 同一视觉语言（outline，不用阴影） */
+.tw-mm-node.is-search-hit {
+  outline: 2px solid rgb(var(--primary-rgb));
+  outline-offset: 2px;
+}
+
 /* —— 状态 —— */
 .tw-mm-node.is-sel {
   outline: none;

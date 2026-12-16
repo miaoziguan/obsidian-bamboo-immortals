@@ -388,7 +388,8 @@
 
 /* 展开状态下的子项目区域 - 纯白色不透明背景 */
 .goal-item-list:not(.collapsed) {
-    background: var(--surface-solid);
+    /* 浮层式面板底色（「纯白不透明」的意图在「显示原色」下也要成立）：不用页面级 --surface-solid */
+    background: var(--bamboo-popup-bg);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
     border-radius: 0 0 var(--radius-xl) var(--radius-xl);

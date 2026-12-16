@@ -194,7 +194,7 @@ test('单击 PNG 按钮打开预览，不直接复制', () => {
   document.body.replaceChildren();
 });
 
-test('再次单击 PNG 按钮收起浮层，第三次再打开', () => {
+test('再次单击 PNG 按钮仍保持打开（与搜索键一致），点浮层外才关闭', () => {
   const layer = document.createElement('div');
   document.body.appendChild(layer);
   const mm = makeMM();
@@ -204,10 +204,14 @@ test('再次单击 PNG 按钮收起浮层，第三次再打开', () => {
   const btn = layer.querySelector('button[data-act="png"]');
   btn.click();
   expect(mm._pngPreview.hidden).toBe(false);
-  btn.click();
-  expect(mm._pngPreview.hidden).toBe(true);
+  // 真实事件里外部 pointerdown 会先关闭，随后 click 再打开 → 重开；此处直接 click 视为再打开
   btn.click();
   expect(mm._pngPreview.hidden).toBe(false);
+  // 点浮层外关闭（document 捕获阶段）
+  const outside = document.createElement('div');
+  document.body.appendChild(outside);
+  outside.dispatchEvent(new window.Event('pointerdown', { bubbles: true, composed: true }));
+  expect(mm._pngPreview.hidden).toBe(true);
   mm._closePngPreview();
   document.body.replaceChildren();
 });
@@ -230,11 +234,64 @@ test('预览浮层只有显式复制按钮，点缩略图不复制', () => {
   document.body.replaceChildren();
 });
 
-test('无选区时不触发导出，只给可操作提示', async () => {
+test('无选区时回退整图导出（与 Markdown / Mermaid 同口径）', async () => {
   const mm = makeMM();
   mm._selId = null;
   mm._selSet = new Set();
   await mm._exportSelectionPng();
+  expect(mm._ctrl._exportMindmapPng).toHaveBeenCalledTimes(1);
+  const payload = mm._ctrl._exportMindmapPng.mock.calls[0][0];
+  expect(payload.selectedIds).toEqual(['a', 'b']);
+  expect(payload.title).toBe('甲方');
+  expect(payload.noteTexts.get('a')).toBe('展开的备注');
+  expect(payload.collapsedNoteCount).toBe(1);
+});
+
+test('整图回退跳过无正文节点；画布上没有可导出子弹时只给可操作提示', async () => {
+  const mm = makeMM();
+  mm._selId = null;
+  mm._selSet = new Set();
+  mm._nodes = [
+    { id: 'a', text: '甲方' },
+    { id: 'blank', text: '   ' },
+    { id: 'b', text: '乙方' },
+  ];
+  mm._noteCards.clear();
+  await mm._exportSelectionPng();
+  const payload = mm._ctrl._exportMindmapPng.mock.calls[0][0];
+  expect(payload.selectedIds).toEqual(['a', 'b']);
+
+  mm._ctrl._exportMindmapPng.mockClear();
+  mm._nodes = [{ id: 'blank', text: '   ' }];
+  await mm._exportSelectionPng();
   expect(mm._ctrl._exportMindmapPng).not.toHaveBeenCalled();
-  expect(mm._msg).toHaveBeenCalledWith('请先框选要分享的子弹');
+  expect(mm._msg).toHaveBeenCalledWith('还没有可导出的子弹');
+});
+
+test('缩放条 onSharePng 常驻入口：传了才生成，点击切换预览浮层', () => {
+  global.CanvasViewport = { scaleOf: () => 1, clamp: (v) => v, getScale: () => 1 };
+  const { CanvasZoomUI } = loadModule('services/CanvasZoomUI.js', ['CanvasZoomUI']);
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const onSharePng = jest.fn();
+  const adapter = {
+    getCanvas: () => document.createElement('div'),
+    getView: () => ({ x: 0, y: 0, scale: 1 }),
+    setView: () => {}, zoomAtCenter: () => {}, reset: () => {}, fit: () => {},
+    onSharePng,
+  };
+  const ui = CanvasZoomUI.mount(host, adapter);
+  const btn = ui.el.querySelector('[data-act="share-png"]');
+  expect(btn).not.toBeNull();
+  btn.click();
+  expect(onSharePng).toHaveBeenCalledTimes(1);
+
+  // 未传 onSharePng（便签/写作档）→ 不生成该键
+  const host2 = document.createElement('div');
+  document.body.appendChild(host2);
+  const adapter2 = Object.assign({}, adapter);
+  delete adapter2.onSharePng;
+  const ui2 = CanvasZoomUI.mount(host2, adapter2);
+  expect(ui2.el.querySelector('[data-act="share-png"]')).toBeNull();
+  document.body.replaceChildren();
 });

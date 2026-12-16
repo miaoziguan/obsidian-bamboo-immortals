@@ -112,7 +112,8 @@ describe('连线控件的语义色通道', () => {
   });
 
   test('连线线身够细：.tw-link stroke-width ≤ 1', () => {
-    const w = Number((blockOf('.tw-link {').match(/stroke-width:\s*([\d.]+)/) || [])[1]);
+    const main = (CSS.match(/(?:^|\n)\.tw-link\s*\{[^}]*\}/) || [''])[0];   // 精确匹配行首主规则，不吃 .tw-link-group .tw-link
+    const w = Number((main.match(/stroke-width:\s*([\d.]+)/) || [])[1]);
     expect(w).toBeLessThanOrEqual(1);
   });
 });

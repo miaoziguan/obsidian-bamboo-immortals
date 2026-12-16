@@ -1403,12 +1403,14 @@ export const CardInteractions = {
   // (was _clearSelection)
   clearSelection(ctx) {
     const { state, ctrl } = ctx;
+    // 连线选中态随卡片选区一起清（点空白清选区时同步取消选中的连线）
+    if (ctrl._linkLayer && typeof ctrl._linkLayer.clearSelection === 'function') ctrl._linkLayer.clearSelection();
     if (!ctrl._selected) return;
     ctrl._selected.forEach((c) => c.classList.remove('selected'));
     ctrl._selected.clear();
     if (ctrl._syncPaperGlowSelection) ctrl._syncPaperGlowSelection(null);
     if (ctrl._updateSelBar) ctrl._updateSelBar();
-
+  
   },
   // (was _removeCard)
   removeCard(ctx, card) {
@@ -2680,6 +2682,9 @@ export const CardInteractions = {
     const dup = ctrl._links.some((l) =>
       (l.from === fromId && l.to === toId) || (l.from === toId && l.to === fromId));
     if (dup) return false;
+    // 单条连线新增同样是一步可撤销操作（与导图档 _mutate 对齐）：变更前留档，
+    // reseqByLinks 不碰撤销栈，整条 add 只入栈一次。
+    if (ctrl._undoStack) ctrl._undoStack.push();
     ctrl._links.push({ from: fromId, to: toId, route: 'bezier', bend: 0, dash: 'solid' });
     reseqByLinks(ctrl);   // 顺序真变了（连线定序）→ 重算 seq 并刷徽标
     return true;
@@ -2688,6 +2693,10 @@ export const CardInteractions = {
   // (was _removeLink)
   removeLink(ctx, fromId, toId) {
     const { state, ctrl } = ctx;
+    const exists = ctrl._links.some((l) =>
+      (l.from === fromId && l.to === toId) || (l.from === toId && l.to === fromId));
+    if (!exists) return;                       // 没有该连线 → 不留空撤销帧
+    if (ctrl._undoStack) ctrl._undoStack.push();
     ctrl._links = ctrl._links.filter((l) =>
       !((l.from === fromId && l.to === toId) || (l.from === toId && l.to === fromId)));
     // 【连线定序】删连线同样要重算 seq，与 addLink 同一处理（单一实现）

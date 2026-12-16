@@ -9,6 +9,8 @@ import { noteCardBox } from './mindmapNoteCard.js';
 import { LinkLayer } from '../../services/LinkLayer.js';
 // 文本输入来源判定（Shadow DOM 安全）：见 utils/domRef 的 isFromTextEntry 注释
 import { isFromTextEntry } from '../../utils/domRef.js';
+// 节点搜索的匹配与摘要（与便签/写作档卡片搜索共用同一纯函数模块）
+import { rankNotes, excerpt } from '../../utils/cardSearch.js';
 // 撤销/重做栈（快照式；导图这份文档独享一份历史）
 import { UndoStack } from '../../services/undoStack.js';
 import { CanvasViewport } from '../../services/CanvasViewport.js';
@@ -234,11 +236,14 @@ export const MindmapFeature = {
       // 全部节点笔记：一键展开/收起（见 _toggleAllNoteEditors）
       onToggleAllNotes: () => mm._toggleAllNoteEditors(),
       isAllNotesOpen: () => mm._isAllNotesOpen(),
-      // 从 Mermaid 导入：常驻入口（不依赖选区），见 _openMermaidImport。已开则再点关闭。
-      onImport: () => {
-        if (mm._mmImport && !mm._mmImport.hidden) mm._closeMermaidImport();
-        else mm._openMermaidImport();
-      },
+      // 从 Mermaid 导入：常驻入口（不依赖选区），见 _openMermaidImport。
+      // 交互与搜索键一致：点开即开（点浮层外关闭）；再次点按钮时，外部点击先关、click 再开 → 重开。
+      onImport: () => mm._openMermaidImport(),
+      // 分享卡 PNG：常驻入口 —— 选区工具条无选中即隐藏，「未框选导出整图」只能从缩放条进。
+      // 交互与搜索键一致（同上）。
+      onSharePng: () => mm._openPngPreview(),
+      // 节点搜索：缩放条放大镜打开画布内搜索浮层（与便签/写作档 onSearch 同一机制）
+      onSearch: () => mm._openNodeSearch(),
       // 光效：与便签/写作共用同一个浮层与参数（状态挂在宿主 ctrl 上）
       onLight: () => { if (mm._ctrl && typeof mm._ctrl._toggleLightPanel === 'function') mm._ctrl._toggleLightPanel(); },
       isLightOn: () => !!(mm._ctrl && typeof mm._ctrl._isLightOn === 'function' && mm._ctrl._isLightOn()),
@@ -373,8 +378,8 @@ export const MindmapFeature = {
       else if (act === 'unlink') this._unlinkSelected();
       else if (act === 'note') this._openNoteEditor();
       else if (act === 'png') {
-        if (this._pngPreview && !this._pngPreview.hidden) this._closePngPreview();
-        else this._openPngPreview();
+        // 与搜索键一致：点击即打开（点浮层外关闭；再点按钮 = 外部 pointerdown 先关、click 再开 → 重开）
+        this._openPngPreview();
       }
       else if (act === 'mermaid') this._exportMermaidSelection();
       else if (act === 'sendWriteOutline') this._sendToWriteOutline();
@@ -445,7 +450,7 @@ export const MindmapFeature = {
     }
     this._pngTitleOverride = '';   // 标题覆盖只属于本次预览，不跨次携带
     const payload = this._collectPngPayload();
-    if (!payload) { this._msg('请先框选要分享的子弹'); return; }
+    if (!payload) { this._msg('还没有可导出的子弹'); return; }
     const pop = this._ensurePngPreview();
     this._pngPreviewPayload = payload;
     if (this._pngPreviewTitle) {
@@ -459,20 +464,13 @@ export const MindmapFeature = {
       this._pngPreviewHint.textContent = '有 ' + skipped + ' 条未展开备注未进图';
     }
     pop.hidden = false;
-    const lr = this._el ? this._el.getBoundingClientRect()
-      : { left: 0, top: 0, width: 800, height: 600 };
-    const tr = (this._toolbar && !this._toolbar.hidden) ? this._toolbar.getBoundingClientRect() : null;
-    const w = 340, h = 280;
-    let left = tr ? (tr.left - lr.left + tr.width / 2 - w / 2) : (lr.width / 2 - w / 2);
-    let top = tr ? (tr.bottom - lr.top + 8) : 8;
-    left = Math.max(8, Math.min(Math.max(8, lr.width - w - 8), left));
-    top = Math.max(8, Math.min(Math.max(8, lr.height - h - 8), top));
-    pop.style.left = Math.round(left) + 'px';
-    pop.style.top = Math.round(top) + 'px';
+    // 定位与打开交互统一成搜索浮层同款：贴缩放条下方、以整条缩放条为锚（不再锚选区工具条 / 固定顶部）
+    this._positionBelowZoomBar(pop);
     if (!this._pngPreviewOutside) {
       this._pngPreviewOutside = (e) => {
         const path = e.composedPath ? e.composedPath() : [];
-        if (path.indexOf(pop) >= 0 || (this._toolbar && path.indexOf(this._toolbar) >= 0)) return;
+        // 与搜索一致：只认浮层自身，点浮层外任何地方（含缩放条/工具条按钮）都关闭
+        if (path.indexOf(pop) >= 0) return;
         this._closePngPreview();
       };
       this._pngPreviewKey = (e) => { if (e.key === 'Escape') this._closePngPreview(); };
@@ -491,6 +489,193 @@ export const MindmapFeature = {
     if (this._pngTitleTimer) { clearTimeout(this._pngTitleTimer); this._pngTitleTimer = 0; }
     if (this._pngPreviewOutside) document.removeEventListener('pointerdown', this._pngPreviewOutside, true);
     if (this._pngPreviewKey) document.removeEventListener('keydown', this._pngPreviewKey, true);
+  },
+
+  // ===== 节点搜索（缩放条放大镜）=====
+  // 与便签 / 写作档的卡片搜索共用同一套浮层样式（.tw-card-search）与匹配算法（utils/cardSearch.js），
+  // 差别只在搜索对象是子弹文本（含节点备注）与「跳转 = 居中 + 选中 + 短暂高亮」。浮层挂 .tw-mm-search 还
+  // 同时在 CanvasGestures 的 CONTROL_SEL / INTERACTIVE_SEL 豁免表里（点浮层不会触发画布平移/框选）。
+  /** 懒建搜索浮层（与便签/写作档的 _ensureCardSearch 同构） */
+  _ensureNodeSearch() {
+    if (this._nodeSearchEl) return this._nodeSearchEl;
+    if (!this._el) return null;
+    const box = document.createElement('div');
+    box.className = 'tw-card-search tw-mm-search';
+    box.hidden = true;
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', '搜索并跳转子弹');
+    const input = document.createElement('input');
+    input.type = 'search';
+    input.className = 'tw-card-search-input';
+    input.placeholder = '搜索子弹内容 · ↑↓ 选择 · 回车跳转';
+    input.setAttribute('aria-label', '搜索子弹内容');
+    const list = document.createElement('div');
+    list.className = 'tw-card-search-list';
+    list.setAttribute('role', 'listbox');
+    box.appendChild(input);
+    box.appendChild(list);
+    // 浮层内交互不冒泡到画布：否则点结果会同时触发平移 / 取消选中
+    box.addEventListener('pointerdown', (e) => e.stopPropagation());
+    input.addEventListener('input', () => this._renderNodeSearch(input.value));
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); this._closeNodeSearch(); return; }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        this._moveNodeSearchActive(e.key === 'ArrowDown' ? 1 : -1);
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const ids = this._nodeSearchIds || [];
+        const id = ids[this._nodeSearchActive || 0];
+        if (id) this._jumpToNode(id);
+      }
+    });
+    list.addEventListener('click', (e) => {
+      const item = e.target.closest && e.target.closest('.tw-card-search-item');
+      if (item && item.dataset.id) this._jumpToNode(item.dataset.id);
+    });
+    this._el.appendChild(box);
+    this._nodeSearchEl = box;
+    return box;
+  },
+
+  /** 浮层贴到缩放条下方、以整条工具条中心为锚（与 typewriterFeature._positionCardSearch 同款）；
+   *  只认宿主直接子级的 bar（本层 bar 是 CanvasZoomUI 挂在 this._el 下的直接子级）。
+   *  导图三块浮层（节点搜索 / Mermaid 导入 / 分享卡 PNG）共用本函数，保证点开后的位置与交互一致。 */
+  _positionBelowZoomBar(box) {
+    if (!box || !this._el) return;
+    const host = this._el;
+    let bar = null;
+    for (let i = 0; i < host.children.length; i += 1) {
+      const c = host.children[i];
+      if (c && c.classList && c.classList.contains('tw-zoom-bar')) { bar = c; break; }
+    }
+    const anchor = bar || (this._zoomUI && this._zoomUI.el) || null;
+    if (!anchor || typeof anchor.getBoundingClientRect !== 'function') {
+      box.style.left = '50%';
+      box.style.top = '12%';
+      box.style.transform = 'translateX(-50%)';
+      return;
+    }
+    const hr = host.getBoundingClientRect();
+    const ar = anchor.getBoundingClientRect();
+    const bw = box.offsetWidth || 0;
+    const cx = ar.left - hr.left + ar.width / 2;
+    const maxLeft = Math.max(8, (hr.width || 0) - bw - 8);
+    const left = Math.max(8, Math.min(maxLeft, cx - bw / 2));
+    box.style.left = Math.round(left) + 'px';
+    box.style.top = Math.round(ar.bottom - hr.top + 8) + 'px';
+    box.style.transform = 'none';
+  },
+
+  _openNodeSearch() {
+    const box = this._ensureNodeSearch();
+    if (!box) return;
+    box.hidden = false;
+    this._nodeSearchActive = 0;
+    const input = box.querySelector('.tw-card-search-input');
+    if (input) input.value = '';
+    this._renderNodeSearch('');
+    this._positionBelowZoomBar(box);
+    if (input) {
+      try { input.focus({ preventScroll: true }); } catch (_) { input.focus(); }
+    }
+    // 点浮层外部关闭：capture 阶段，且用 composedPath 穿过 Shadow DOM（与便签档同款修复）
+    if (!this._nodeSearchDocOff) {
+      const doc = this._el.ownerDocument || document;
+      this._nodeSearchDocOff = (e) => {
+        const b = this._nodeSearchEl;
+        if (!b || b.hidden) return;
+        const path = (typeof e.composedPath === 'function') ? e.composedPath() : null;
+        if (path ? path.indexOf(b) >= 0 : b.contains(e.target)) return;
+        this._closeNodeSearch();
+      };
+      doc.addEventListener('pointerdown', this._nodeSearchDocOff, true);
+    }
+  },
+
+  _closeNodeSearch() {
+    const box = this._nodeSearchEl;
+    if (!box || box.hidden) return;
+    box.hidden = true;
+    const input = box.querySelector('.tw-card-search-input');
+    if (input && typeof input.blur === 'function') input.blur();
+  },
+
+  /** 按查询渲染候选列表：未输入时按画布顺序列出前 10 颗（便于直接浏览骨架）。 */
+  _renderNodeSearch(query) {
+    const box = this._nodeSearchEl;
+    if (!box) return;
+    const list = box.querySelector('.tw-card-search-list');
+    if (!list) return;
+    // 搜索对象：节点文本 + 节点备注（搜备注也能定位到这颗子弹；两者以换行拼接供 excerpt 取片段）
+    const hay = (this._nodes || []).map((n, i) => {
+      const note = String(n.note || '').trim();
+      return { id: n.id, text: note ? String(n.text || '') + '\n' + note : String(n.text || ''), seq: i };
+    });
+    const rows = rankNotes(hay, query, 10);
+    this._nodeSearchIds = rows.map((r) => r.note.id);
+    this._nodeSearchActive = 0;
+    list.textContent = '';
+    if (!rows.length) {
+      const empty = document.createElement('div');
+      empty.className = 'tw-card-search-empty';
+      empty.textContent = query ? '没有匹配的子弹' : '还没有子弹';
+      list.appendChild(empty);
+      return;
+    }
+    rows.forEach((r, i) => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'tw-card-search-item' + (i === 0 ? ' is-active' : '');
+      item.dataset.id = r.note.id;
+      item.setAttribute('role', 'option');
+      const badge = document.createElement('span');
+      badge.className = 'tw-card-search-level';
+      badge.textContent = '子弹';
+      const body = document.createElement('span');
+      body.className = 'tw-card-search-text';
+      body.textContent = excerpt(r.note.text, r.hit, query);
+      item.appendChild(badge);
+      item.appendChild(body);
+      list.appendChild(item);
+    });
+  },
+
+  _moveNodeSearchActive(delta) {
+    const box = this._nodeSearchEl;
+    if (!box) return;
+    const items = Array.from(box.querySelectorAll('.tw-card-search-item'));
+    if (!items.length) return;
+    const next = Math.max(0, Math.min(items.length - 1, (this._nodeSearchActive || 0) + delta));
+    this._nodeSearchActive = next;
+    items.forEach((el, i) => el.classList.toggle('is-active', i === next));
+    const active = items[next];
+    if (active && typeof active.scrollIntoView === 'function') {
+      active.scrollIntoView({ block: 'nearest' });
+    }
+  },
+
+  /** 跳转：把目标子弹居中带进视野、选中它并短暂高亮。
+   *  _focusNodes 走模型坐标（离屏被剔除的子弹也能定位）；高亮在 cull 重挂载后重试补加。 */
+  _jumpToNode(id) {
+    if (!id) return false;
+    if (!(this._nodes || []).some((n) => n.id === id)) return false;
+    this._closeNodeSearch();
+    this._focusNodes([id]);
+    this._select(id);
+    const mark = (tries) => {
+      const el = this._els.get(id);
+      if (el) {
+        el.classList.add('is-search-hit');
+        setTimeout(() => el.classList.remove('is-search-hit'), 1600);
+        return;
+      }
+      if (tries > 0) setTimeout(() => mark(tries - 1), 60);
+    };
+    mark(4);
+    return true;
   },
 
   // ===== 从 Mermaid 文本导入（与导出成对：导出到笔记 → 改完贴回来继续编辑） =====
@@ -543,22 +728,18 @@ export const MindmapFeature = {
     return pop;
   },
 
-  /** 打开导入浮层：居中定位，清空上次输入并聚焦 */
+  /** 打开导入浮层：贴缩放条下方（与搜索浮层同款定位），清空上次输入并聚焦 */
   _openMermaidImport() {
     const pop = this._ensureMermaidImport();
     pop.hidden = false;
-    const lr = this._el ? this._el.getBoundingClientRect() : { width: 800, height: 600 };
-    const w = 420, h = 300;
-    const left = (lr.width - w) / 2;
-    const top = (lr.height - h) / 2;
-    pop.style.left = Math.round(Math.max(8, Math.min(Math.max(8, lr.width - w - 8), left))) + 'px';
-    pop.style.top = Math.round(Math.max(8, Math.min(Math.max(8, lr.height - h - 8), top))) + 'px';
+    // 定位与打开交互统一成搜索浮层同款：贴缩放条下方、以整条缩放条为锚（不再画布居中）
+    this._positionBelowZoomBar(pop);
     if (!this._mmImportOutside) {
       this._mmImportOutside = (e) => {
         const path = e.composedPath ? e.composedPath() : [];
+        // 与搜索一致：只认浮层自身，点浮层外任何地方（含缩放条按钮）都关闭。
+        // 再点导入键时：pointerdown 先关 → click 调 onImport 重新打开（重置输入），与搜索键行为一致。
         if (path.indexOf(pop) >= 0) return;
-        // 缩放条上的导入键由 onImport 自己做 toggle：若这里也关，会「先关再开」并清空已输入文本
-        if (this._zoomUI && this._zoomUI.el && path.indexOf(this._zoomUI.el) >= 0) return;
         this._closeMermaidImport();
       };
       this._mmImportKey = (e) => { if (e.key === 'Escape') this._closeMermaidImport(); };
@@ -1123,7 +1304,9 @@ export const MindmapFeature = {
     if (this._editId) this._commitEdit();
     // 笔记卡片：切组后它指向的节点已随旧文档消失，不收起会滞留并冻在旧位置
     if (this._noteCards && this._noteCards.size) this._closeAllNoteEditors();
-    this._saveNow();
+    // 必须 await：_saveNow 是异步桥（宿主 onMessage 不串行），若不 await，下面立刻切 current 并 load(),
+    // 旧组最后一笔可能晚于新组载入才落盘 —— 与注释承诺的「先落盘当前组，再载入目标组」不符。
+    await this._saveNow();
     await TypewriterStore.setMindmapCurrent(id);
     this._groupId = id;
     await this.load();
@@ -1141,7 +1324,7 @@ export const MindmapFeature = {
     if (this._editId) this._commitEdit();
     // 笔记卡片：新组是空文档，卡片指向的节点不复存在，先收起（内容会写回旧组）
     if (this._noteCards && this._noteCards.size) this._closeAllNoteEditors();
-    this._saveNow();
+    await this._saveNow();
     const g = await TypewriterStore.createMindmapGroup('未命名思维导图');
     this._groupId = g.id;
     this._nodes = []; this._links = []; this._view = null; this._style = MM_STYLE_AVAILABLE[0];
@@ -1158,7 +1341,7 @@ export const MindmapFeature = {
     // 与 newGroup 同款防御：半截编辑/展开的备注卡片先写回旧组再换组
     if (this._editId) this._commitEdit();
     if (this._noteCards && this._noteCards.size) this._closeAllNoteEditors();
-    this._saveNow();
+    await this._saveNow();
     const g = await TypewriterStore.createMindmapGroup(title || '大纲导入');
     this._groupId = g.id;
     this._nodes = []; this._links = []; this._view = null;
@@ -1310,7 +1493,10 @@ export const MindmapFeature = {
     if (this._editId) this._commitEdit();
     // 笔记卡片：删组后载入的是另一份文档，卡片指向的节点不复存在，先收起
     if (this._noteCards && this._noteCards.size) this._closeAllNoteEditors();
-    this._saveNow();
+    // 必须 await：若删的正是当前组，_saveNow 写的就是即将被 deleteMindmapGroup 删除的那个文件；
+    // 不 await 时两路并发（宿主 onMessage 不串行）→ 写晚于删会复活一个索引里已无此组的孤儿文件，
+    // 写早于删则最后一笔编辑随文件一起消失且 _saveNow 的 catch 无声。
+    await this._saveNow();
     const res = await TypewriterStore.deleteMindmapGroup(id);
     this._groupId = res.current;
     await this.load();
@@ -1327,6 +1513,7 @@ export const MindmapFeature = {
   /** 第一个机身按钮在导图模式下调用：循环切换子弹样式（只在 MM_STYLE_AVAILABLE 在售档位内），落盘并提示 */
   cycleStyle() {
     if (!this._active) return;
+    // 注意：样式切换不入撤销栈（不 push），且 _snapshot 未存 _style → 撤销后样式保持当前值、不随快照回退。
     // 只在在售档位里循环；indexOf 为 -1（老文档还停在下架的经典、或索引越界）时 (-1+1)=0 → 落到首档
     const at = MM_STYLE_AVAILABLE.indexOf(this._style);
     this._style = MM_STYLE_AVAILABLE[(at + 1) % MM_STYLE_AVAILABLE.length];
@@ -1442,9 +1629,16 @@ export const MindmapFeature = {
 
   /** 工具条「导出选区 PNG」：只读快照，不改节点/连线/视口，也不写回正在编辑的备注。
    *  展开态即包含开关：_noteCards.open 为真且文本非空才进图；真值优先取 input.value。 */
-  /** 复制与预览共用同一份只读快照入参 */
+  /** 复制与预览共用同一份只读快照入参。
+   *  选区：框选 / 单选优先；**无选区回退整图**（取全部带正文的节点，与 Markdown / Mermaid 导出
+   *  及 mindmapExportPng.selectScope 的口径一致）。画布上没有可导出的子弹时才返回 null。 */
   _collectPngPayload() {
-    const ids = this.getSelectedIds();
+    const selected = this.getSelectedIds();
+    const ids = selected.length
+      ? selected
+      : (this._nodes || [])
+        .filter((n) => n && n.id && String(n.text || '').trim())
+        .map((n) => n.id);
     if (!ids.length) return null;
     const noteTexts = new Map();
     const openIds = new Set();
@@ -1482,7 +1676,7 @@ export const MindmapFeature = {
       return;
     }
     const payload = this._collectPngPayload();
-    if (!payload) { this._msg('请先框选要分享的子弹'); return; }
+    if (!payload) { this._msg('还没有可导出的子弹'); return; }
     return this._ctrl._exportMindmapPng(payload);
   },
 
@@ -1840,7 +2034,8 @@ export const MindmapFeature = {
     this._scheduleCull();     // 视口变化 → rAF 节流后重算可见集（节点/连线剔除）
   },
 
-  /** 写入视野（含缩放）并落盘：唯一入口，避免各处只改 x/y 把缩放抹掉。 */
+  /** 写入视野（含缩放）并落盘：唯一入口，避免各处只改 x/y 把缩放抹掉。
+   *  视野变化不入撤销栈（不 push），也不进快照（见 _snapshot）—— 撤销编辑不会连带跳视野。 */
   _setView(x, y, scale) {
     const s = CanvasViewport.clamp(scale == null ? CanvasViewport.scaleOf(this._view) : scale);
     this._view = { x, y, scale: s };
@@ -2272,6 +2467,8 @@ export const MindmapFeature = {
   // ===== 选中 / 编辑 / 键盘 =====
 
   _select(id) {
+    // 选中节点即取消连线选中：两套选中态不并存（点线后点节点/空白，控件与高亮应让位）
+    if (this._linkLayer && typeof this._linkLayer.clearSelection === 'function') this._linkLayer.clearSelection();
     if (this._editId && this._editId !== id) this._commitEdit();
     // 单选新节点即取消多选；但拖动「已在多选集合内」的节点时保留整组（否则多拖退化成单拖）
     if (!(this._selSet && this._selSet.has(id))) this._clearMultiSel();
@@ -2361,11 +2558,18 @@ export const MindmapFeature = {
     e.stopPropagation();
 
     // ⌘±/0、Shift+1/2、H 等「画布缩放/适应/抓手」键已统一收口到 CanvasKeys（C2）：导图与便签共用同一份逻辑，
-    // 命中且导图激活时 stopImmediatePropagation，杜绝双响。以下仅处理导图专属键（搜索/撤销/删除/新建等）。
+    // 命中且导图激活时 stopImmediatePropagation，杜绝双响。以下仅处理导图专属键（撤销/删除/新建等）。
     // 撤销 / 重做：Cmd/Ctrl+Z、Cmd/Ctrl+Shift+Z（不要求有选中，空画布也能撤）
     if ((e.metaKey || e.ctrlKey) && (e.key === 'z' || e.key === 'Z')) {
       e.preventDefault();
       this._undoRedo(e.shiftKey ? 'redo' : 'undo');
+      return;
+    }
+    // 全选：Cmd/Ctrl+A（不要求先有选中；与便签/写作档 CardInteractions 的 ⌘A 同一套语义）。
+    // 输入框 / 节点编辑态已在函数开头让位（isFromTextEntry 返回 / _editId 早退），保留原生文本全选。
+    if ((e.metaKey || e.ctrlKey) && (e.key === 'a' || e.key === 'A')) {
+      e.preventDefault();
+      this._selectAllNodes();
       return;
     }
     const hasSel = this._selId || (this._selSet && this._selSet.size);
@@ -2433,8 +2637,10 @@ export const MindmapFeature = {
     });
   },
 
-  /** 采集当前状态：子弹 + 连线 + 视野（未激活时返回 null，本次不入栈）
-   *  nodes / links / view 全部浅克隆：快照与当前实时状态彻底解耦，撤销正确性不再依赖
+  /** 采集当前状态：子弹 + 连线（未激活时返回 null，本次不入栈）。
+   *  刻意**不存 view**：视野不是文档内容，而快照若含 view，则撤销一次编辑会把视野连带跳回
+   *  操作前的位置（「撤销一下视图乱跳」）；视野变化本身也不入撤销栈（见 _setView）。
+   *  nodes / links 全部浅克隆：快照与当前实时状态彻底解耦，撤销正确性不再依赖
    *  「MindmapDoc 必须全不可变」这一隐藏不变量 —— 即便将来有人在别处对 this._nodes[i]
    *  做原地修改，旧快照也不会被连带改坏，Cmd+Z 恢复出的永远是当时那一刻的完整状态。
    *  （成本：单次捕获 O(N) 个节点克隆；但 capture 只在「新增/删除/编辑提交/移动结束/连线」
@@ -2445,11 +2651,10 @@ export const MindmapFeature = {
     return {
       nodes: this._nodes.map((n) => Object.assign({}, n)),
       links: this._links.map((l) => Object.assign({}, l)),
-      view: Object.assign({}, this._view || { x: 0, y: 0 }),
     };
   },
 
-  /** 用快照整体恢复：先退出编辑态与选中，再按数据重绘 */
+  /** 用快照整体恢复：先退出编辑态与选中，再按数据重绘。视野（_view）保持当前值不随快照回退。 */
   _restoreSnapshot(s) {
     if (!s) return;
     // 备注浮层：丢弃未提交内容（不要在撤销恢复过程中再往撤销栈插一笔）
@@ -2459,7 +2664,6 @@ export const MindmapFeature = {
     if (this._editId) this._commitEdit(true);
     this._nodes = (s.nodes || []).map((n) => Object.assign({}, n));
     this._links = (s.links || []).map((l) => Object.assign({}, l));
-    this._view = Object.assign({}, s.view || { x: 0, y: 0 });
     this._selId = null;
     if (this._selSet) this._clearMultiSel();
     this._scheduleSave();
@@ -2522,6 +2726,34 @@ export const MindmapFeature = {
       if (el) el.classList.remove('is-multi-sel');
     });
     this._selSet.clear();
+  },
+
+  /** Cmd/Ctrl+A：全选当前**已挂载**的子弹（进入多选态 _selSet，高亮 is-multi-sel）。
+   *  与便签/写作档 CardInteractions.selectAll 同一口径：只认在 DOM 里的节点，不把视口剔除
+   *  卸载的离屏节点拉回来 —— 选择是视图层行为，不该触发批量挂载（否则大图全选 → 剔除的 pin 集
+   *  全量挂载，一次卡顿）。小图（≤ _CULL_MIN_NODES）全部已挂载，即整图全选。 */
+  _selectAllNodes() {
+    const ids = [];
+    if (this._els) this._els.forEach((_el, id) => ids.push(id));
+    if (!ids.length) { this._msg('没有可全选的子弹'); return; }
+    // 与 _select 一样：选中节点即取消连线选中，两套选中态不并存
+    if (this._linkLayer && typeof this._linkLayer.clearSelection === 'function') this._linkLayer.clearSelection();
+    if (this._editId) this._commitEdit();
+    this._clearMultiSel();
+    this._selId = null;
+    if (!this._selSet) this._selSet = new Set();
+    ids.forEach((id) => {
+      this._selSet.add(id);
+      const el = this._els.get(id);
+      if (el) el.classList.add('is-multi-sel');
+    });
+    this._paintSelection();
+    this._updateToolbar();
+    // 全选是「看不见边界」的批量操作：在打字机屏幕给出明确反馈
+    const skipped = (this._nodes ? this._nodes.length : 0) - ids.length;
+    this._msg(skipped > 0
+      ? '已全选 ' + ids.length + ' 颗子弹（还有 ' + skipped + ' 颗在视野外未选）'
+      : '已全选 ' + ids.length + ' 颗子弹');
   },
 
   /** 删除框选的全部子弹（连带各自连线） */

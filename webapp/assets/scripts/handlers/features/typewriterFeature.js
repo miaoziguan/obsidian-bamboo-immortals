@@ -2323,9 +2323,78 @@ export const TypewriterFeature = {
     el.addEventListener('click', (e) => { fn(e); if (e.detail > 0) el.blur(); });
   },
 
+  /** 纯文本粘贴的超限守卫：输入框的 maxlength 会被浏览器静默截断（便签档 500 字、写作档草稿箱上限）。
+   *  若粘贴会把内容顶出上限，就拦截默认行为、按剩余空间插入并明确提示；放得下则返回 false，
+   *  交还浏览器默认粘贴（保留原生撤销/输入法行为）。
+   *  @returns {boolean} true = 已拦截并处理（调用方不再处理） */
+  _guardPlainPasteOverflow(input, plain, e) {
+    const limit = Number(input.maxLength) > 0 ? Number(input.maxLength) : 0;
+    if (!limit) return false;
+    const text = String(plain == null ? '' : plain);
+    if (!text) return false;
+    const before = input.value;
+    const start = typeof input.selectionStart === 'number' ? input.selectionStart : before.length;
+    const end = typeof input.selectionEnd === 'number' ? input.selectionEnd : start;
+    const room = limit - (before.length - (end - start));
+    if (text.length <= room) return false;      // 放得下 → 走默认粘贴
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    if (room <= 0) { this._showScreenMsg('最多 ' + limit + ' 字', 1400); return true; }
+    const t = text.slice(0, room);
+    input.value = before.slice(0, start) + t + before.slice(end);
+    try { input.setSelectionRange(start + t.length, start + t.length); } catch (_) { /* 老 webview 无此 API */ }
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    this._showScreenMsg('输入框最多 ' + limit + ' 字，超出部分已截断', 1600);
+    return true;
+  },
+
+  /** 输入框粘贴分发（_bindInput 的 paste 监听调它）：
+   *    导图档 → 超长 Mermaid 转专用无上限导入浮层；
+   *    便签档 → 纯文本超限时拦截并明示（浏览器默认会静默截断）；
+   *    写作档 → 富文本转 md 落输入框（超限明示），纯文本超限同样拦截明示。 */
+  _onInputPaste(e) {
+    const input = this._input;
+    if (!input) return;
+    const dt = e && e.clipboardData;
+    // 导图档粘整段 Mermaid：输入框有 maxlength，浏览器会静默截断导致连线丢失。
+    // 剪贴板里拿到的是**未截断原文**，超过当前上限就转交专用导入浮层（textarea 无上限）。
+    if (this._mode === 'mindmap') {
+      const pasted = dt ? (dt.getData('text/plain') || '') : '';
+      const capMm = Number((ModePolicy.of('mindmap').input || {}).maxLen) || MAX_LEN;
+      if (dt && pasted.length >= capMm && MindmapFeature.isMermaidText(pasted)) {
+        e.preventDefault();
+        if (typeof MindmapFeature.openMermaidImportWith === 'function') {
+          MindmapFeature.openMermaidImportWith(pasted);
+        }
+        return;
+      }
+      // 非 Mermaid 的长文本粘贴：同受 maxlength 静默截断影响 → 走通用守卫
+      if (dt) this._guardPlainPasteOverflow(input, pasted, e);
+      return;
+    }
+    if (this._mode === 'notes') {
+      if (dt) this._guardPlainPasteOverflow(input, dt.getData('text/plain') || '', e);
+      return;
+    }
+    if (this._mode !== 'write') return;
+    if (!dt) return;
+    const plain = dt.getData('text/plain') || '';
+    const html = dt.getData('text/html');
+    if (!html) {
+      // 纯文本：超上限时拦截并明示（否则浏览器 maxlength 静默截断）
+      this._guardPlainPasteOverflow(input, plain, e);
+      return;
+    }
+    const sm = (typeof window !== 'undefined') ? window.storageManager : null;
+    const toMd = sm && (sm.moduleHtmlToMarkdown || sm.htmlToMarkdown);
+    if (typeof toMd !== 'function') return;   // 宿主不支持：保留浏览器默认粘贴
+    e.preventDefault();
+    this._pasteHtmlToInput(input, html, plain);
+  },
+
   /** 把剪贴板 HTML 转成 md 插进输入框。
    *  异步桥期间用户可能继续输入：回来时若输入框内容已变，退化为「追加到末尾」——
-   *  绝不把旧偏移硬塞回去，否则会覆盖用户刚打的字。 */
+   *  绝不把旧偏移硬塞回去，否则会覆盖用户刚打的字。
+   *  超上限：有剩余空间时截断并明示（不再静默 slice）；无剩余则提示「最多 N 字」不插。 */
   _pasteHtmlToInput(input, html, plain) {
     const sm = (typeof window !== 'undefined') ? window.storageManager : null;
     const toMd = sm && (sm.moduleHtmlToMarkdown || sm.htmlToMarkdown);
@@ -2342,7 +2411,10 @@ export const TypewriterFeature = {
       if (limit > 0) {
         const room = limit - (input.value.length - (e - s));
         if (room <= 0) { this._showScreenMsg('最多 ' + limit + ' 字', 1400); return; }
-        if (t.length > room) t = t.slice(0, room);
+        if (t.length > room) {
+          t = t.slice(0, room);
+          this._showScreenMsg('输入框最多 ' + limit + ' 字，超出部分已截断', 1600);
+        }
       }
       input.value = input.value.slice(0, s) + t + input.value.slice(e);
       try { input.setSelectionRange(s + t.length, s + t.length); } catch (_) { /* 老 webview 无此 API */ }
@@ -2380,36 +2452,8 @@ export const TypewriterFeature = {
       doPrint();
     });
 
-    // 输入框整篇粘贴（Paste as Markdown）：网页 / Word 复制来的富文本交给宿主官方
-    // htmlToMarkdown 转成 md 再落进输入框 —— 输入框内容本来就是 md，不经过投影层，
-    // 提交时由 splitDraft 按块拆卡定级。非写作档不拦（便签/导图没有「整篇导入」语义）；
-    // 没有 text/html 时也放行，让浏览器走默认纯文本粘贴。
-    input.addEventListener('paste', (e) => {
-      // 导图档粘整段 Mermaid：输入框有 maxlength，浏览器会静默截断导致连线丢失。
-      // 剪贴板里拿到的是**未截断原文**，超过当前上限就转交专用导入浮层（textarea 无上限）。
-      if (this._mode === 'mindmap') {
-        const dtMm = e.clipboardData;
-        const pasted = dtMm ? (dtMm.getData('text/plain') || '') : '';
-        const capMm = Number((ModePolicy.of('mindmap').input || {}).maxLen) || MAX_LEN;
-        if (pasted.length >= capMm && MindmapFeature.isMermaidText(pasted)) {
-          e.preventDefault();
-          if (typeof MindmapFeature.openMermaidImportWith === 'function') {
-            MindmapFeature.openMermaidImportWith(pasted);
-          }
-          return;
-        }
-      }
-      if (this._mode !== 'write') return;
-      const dt = e.clipboardData;
-      if (!dt) return;
-      const html = dt.getData('text/html');
-      if (!html) return;
-      const sm = (typeof window !== 'undefined') ? window.storageManager : null;
-      const toMd = sm && (sm.moduleHtmlToMarkdown || sm.htmlToMarkdown);
-      if (typeof toMd !== 'function') return;   // 宿主不支持：保留浏览器默认粘贴
-      e.preventDefault();
-      this._pasteHtmlToInput(input, html, dt.getData('text/plain') || '');
-    });
+    // 输入框粘贴：分发逻辑集中在 _onInputPaste（导图超长 Mermaid / 便签与写作超限明示 / 写作富文本转 md）
+    input.addEventListener('paste', (e) => this._onInputPaste(e));
 
     // 第二个键：便签=切换字体；写作=保存快照（当前卡片合成整篇 Markdown，写入带时间戳的
     // 独立笔记，不覆盖源笔记）；导图=导出为 Markdown 落库。分派交给策略表，不在此分档。
@@ -4546,6 +4590,10 @@ export const TypewriterFeature = {
     if (this._flushHandler) return;   // 防重复绑定
     const handler = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') return;
+      // 切档窗口内 _mode 已是新档、_notes 还是旧档：此刻 saveNow 会用新档 key 写旧档数据。
+      // 旧档已由 setMode 的 _persistDoc(prev) 完整落盘、新档尚未载入，跳过本次兜底是安全的
+      // （与 PersistenceCoordinator.scheduleSave 的 _switching 守卫同一口径）。
+      if (this._switching) return;
       if (this._saveTimer) { clearTimeout(this._saveTimer); this._saveTimer = null; }
       Promise.resolve(this._saveNow()).catch(() => { /* 落盘失败不阻断卸载 */ });
     };
@@ -4799,6 +4847,9 @@ export const TypewriterFeature = {
     }
     if (!chunks.length) return false;
     e.preventDefault();
+    // 多张粘贴是一步可撤销操作：变更前留档一次（与写作档多块粘贴走 _importDraft 的 push 对齐；
+    // 单张走 _spawn 与打字出卡同样不入栈）。必须在 forEach 之前 push，入的是粘贴前快照。
+    if (chunks.length > 1 && this._undoStack) this._undoStack.push();
     chunks.forEach((c) => this._spawn(c.text, c.level, {
       font: c.font, paper: c.paper, fontScale: c.fontScale, rot: c.rot, zoom: c.zoom,
     }));

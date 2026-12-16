@@ -34,9 +34,10 @@ describe('LinkRouting.jumpover 交叉跳线', () => {
     const B = line('c>d', 0, 100, 100, 0, 'c', 'd');
     const out = LinkRouting.jumpover([A, B]);
     expect(out.size).toBe(1);
-    expect(out.get('a>b')).toMatch(/ C /);          // 拱桥用贝塞尔
+    expect(out.get('a>b')).toMatch(/ C /);          // 单段贝塞尔半圆拱
     expect(out.get('a>b')).not.toBe(A.d);           // 确实被替换
   });
+
 
   test('共享端点的两条线不跳（同一节点的正常汇聚）', () => {
     const A = line('a>c', 0, 0, 100, 100, 'a', 'c');

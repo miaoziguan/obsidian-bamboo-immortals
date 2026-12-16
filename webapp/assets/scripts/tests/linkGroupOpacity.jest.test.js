@@ -88,7 +88,7 @@ describe('组级 opacity CSS 契约', () => {
     expect(op).toBeGreaterThan(0.5);   // 比早先元素级 0.42 清晰
     expect(op).toBeLessThan(1);        // 仍保留柔和感
     // 线身/圆点/箭头都用实心 hi（不再是半透明的 --tw-link-stroke）
-    const linkRule = (CSS.match(/\.tw-link\s*\{[^}]*\}/) || [''])[0];
+    const linkRule = (CSS.match(/(?:^|\n)\.tw-link\s*\{[^}]*\}/) || [''])[0];
     expect(linkRule).toMatch(/stroke:\s*var\(--tw-link-stroke-hi\)/);
     expect(CSS).toMatch(/\.tw-link-dot-src\s*\{[^}]*fill:\s*var\(--tw-link-stroke-hi\)/);
     expect(CSS).toMatch(/\.tw-link-arrow-end\s*\{[^}]*fill:\s*var\(--tw-link-stroke-hi\)/);

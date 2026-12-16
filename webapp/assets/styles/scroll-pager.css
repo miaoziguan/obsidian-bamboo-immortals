@@ -1198,7 +1198,8 @@ body.dark .tw-print, :host(.dark) .tw-print {
   padding: 1.1em 1.2em 1.2em;
   border-radius: 0.9em;
   border: 1px solid var(--border-light);
-  background: var(--surface-solid);
+  /* 浮层专用底：--surface-solid 在「显示原色」下会变 transparent，预览面板会透出画布 */
+  background: var(--bamboo-popup-bg);
   box-shadow: var(--shadow-floating);
   color: var(--text-primary);
 }

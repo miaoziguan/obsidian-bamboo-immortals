@@ -48,6 +48,8 @@ import { LinkRouting as _LinkRouting } from '../handlers/features/linkRouting.js
 if (typeof window !== 'undefined' && !window.LinkRouting) window.LinkRouting = _LinkRouting;
 
 export class LinkLayer {
+  /** 拖出连线落空新建子弹的最小拖拽距离（px）：过滤「只点了一下锚点」的误触 */
+  static CREATE_DROP_MIN_DIST = 24;
   /**
    * @param {Object} o
    * @param {HTMLElement} o.container          连线层挂载的容器（节点与 SVG 的共同父级，被平移）
@@ -66,6 +68,8 @@ export class LinkLayer {
    * @param {string}      [o.tempPathClass]   拖拽预览线 class（默认 'tw-link is-temp'）
    * @param {(el:HTMLElement)=>void} [o.decorateAnchor]  锚点建好后的尺寸/样式微调钩子
    * @param {(msg:string,type?:string)=>void} [o.toast]    提示回调
+   * @param {(fromId:string,clientX:number,clientY:number)=>void} [o.onCreateFromDrop]
+   *        拖出连线后在空白处松手时调用（仅导图档传入：自动新建一颗子弹并连上；便签/写作不传=落空作废）
    */
   constructor(o) {
     this.opts = o;
@@ -816,6 +820,12 @@ export class LinkLayer {
     const svg = this.ensureControlLayer();
     this._buildHitCache();   // 拖拽期节点不动：几何只读一次，之后每帧命中测试零 DOM 读
     const fromId = fromEl.dataset.id;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    // 拖到空白松手可新建子弹（仅当宿主提供 onCreateFromDrop；便签/写作档不传，落空即作废）
+    const canCreateOnDrop = typeof this.opts.onCreateFromDrop === 'function';
+    // 拖出距离门槛：只是点一下锚点（没拖动）不应凭空新建子弹
+    const CREATE_MIN_DIST = LinkLayer.CREATE_DROP_MIN_DIST;
     const temp = document.createElementNS(SVGNS, 'path');
     temp.setAttribute('class', this.opts.tempPathClass || 'tw-link is-temp');
     svg.appendChild(temp);
@@ -849,7 +859,10 @@ export class LinkLayer {
       if (next) end = this.edgePoint(next, p1.x, p1.y);
       temp.setAttribute('d', `M ${p1.x} ${p1.y} L ${end.x} ${end.y}`);
       const valid = !!target;
-      temp.classList.toggle('is-valid', valid);
+      // 拖到空白但已拖出足够距离且宿主支持落点新建：实线预览 = 松手会新建并连上
+      const dragged = Math.hypot(lastX - startX, lastY - startY);
+      const willCreate = !valid && canCreateOnDrop && dragged >= CREATE_MIN_DIST;
+      temp.classList.toggle('is-valid', valid || willCreate);
       // 已连过的两端：用不同状态提示（宿主 addLink 仍会去重，不重复建线）
       const dup = valid && this.getLinks().some((l) =>
         (l.from === fromId && l.to === target.dataset.id)
@@ -872,6 +885,11 @@ export class LinkLayer {
       if (temp.parentNode) temp.parentNode.removeChild(temp);
       if (snapEl.parentNode) snapEl.parentNode.removeChild(snapEl);
       if (target) this.addLink(fromId, target.dataset.id);
+      else if (canCreateOnDrop) {
+        const dragged = Math.hypot(lastX - startX, lastY - startY);
+        // 落空作废 → 仅当真正拖出（越过门槛）才交给宿主在落点新建子弹并连线
+        if (dragged >= CREATE_MIN_DIST) this.opts.onCreateFromDrop(fromId, lastX, lastY);
+      }
       this._clearHitCache();   // 拖拽结束，快照作废（下次拖拽会重建）
     };
     document.addEventListener('pointermove', onMove);

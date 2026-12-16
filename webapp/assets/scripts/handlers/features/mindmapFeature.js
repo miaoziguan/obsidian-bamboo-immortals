@@ -46,7 +46,7 @@ const BOARD_MIME = 'application/x-bamboo-outline';
  *   Shift+双击空白  在落点新建一颗子弹（保留鼠标新建入口）
  *   双击子弹 / F2   编辑文本（Enter 提交、Shift+Enter 换行、Esc 取消）
  *   拖动子弹        自由移动（落盘坐标）
- *   拖动右端圆点    拉出连线（落到另一颗上即成线；落到空白取消）
+ *   拖动右端圆点    拉出连线（落到另一颗上即成线；落到空白处松手 → 在落点自动新建一颗并连上）
  *   单击连线        选中（Delete 删除）；Esc 取消
  *   Enter           在选中子弹旁新建一颗（不连线）；Tab 新建一颗并连上（接轨最常用）
  *   Delete          删除选中子弹（连带其所有连线）或选中连线
@@ -151,7 +151,7 @@ export const MindmapFeature = {
       </div>
       <div class="tw-mm-empty" hidden>
         <p class="tw-mm-empty-title">思维子弹还是空的</p>
-        <p class="tw-mm-empty-sub">输入文字按回车打印子弹 · Shift+双击空白落点新建<br>拖节点自由移动 · 拖右侧圆点（或按住 Shift/Alt 拖节点）连线<br>Shift+空白拖拽框选 · Delete 删除选中<br>从便签复制后在画布粘贴（Ctrl/⌘+V）可从便签导入</p>
+        <p class="tw-mm-empty-sub">输入文字按回车打印子弹 · Shift+双击空白落点新建<br>拖节点自由移动 · 拖右侧圆点（或按住 Shift/Alt 拖节点）连线，拖到空白松手自动新建子弹<br>Shift+空白拖拽框选 · Delete 删除选中<br>从便签复制后在画布粘贴（Ctrl/⌘+V）可从便签导入</p>
       </div>`;
     // 【必须插在机身之前】wrap 是列向 flex：画布(flex:1) → 机身(flex:none) → [导图层]。
     // 若把导图层 append 在机身后，隐藏画布后顺序就变成「机身 → 导图层」，机身会被顶到顶部。
@@ -189,6 +189,13 @@ export const MindmapFeature = {
       // 改为：节点仍挂在 DOM（可见或选中/编辑 pin 保活）即判可见；只有两端都真被卸载才剔除。
       isVisible: (id) => this._isLinkVisible(id),
       anchorClass: 'tw-link-anchor',
+      // 拖出连线后落到空白处松手：自动新建一颗子弹并连上（思维子弹专属；便签/写作不传=落空作废）
+      onCreateFromDrop: (fromId, clientX, clientY) => this._createBulletFromDrop(fromId, clientX, clientY),
+      // 锚点悬停提示补充「拖到空白可新建」语义（与搜索/缩放条的提示口径一致）
+      decorateAnchor: (a) => {
+        a.title = '拖到另一颗子弹建立连线；拖到空白处松手自动新建并连上';
+        a.setAttribute('aria-label', '拖到另一颗子弹建立连线；拖到空白处松手自动新建并连上');
+      },
       toast: (m) => this._msg(m),
     });
     this._nodeBox = layer.querySelector('.tw-mm-nodes');
@@ -2058,7 +2065,7 @@ export const MindmapFeature = {
     el.innerHTML = `
       <span class="tw-mm-text"></span>
       <button type="button" class="tw-mm-note-mark" aria-label="展开节点笔记" title="展开节点笔记" hidden>${ICON_NOTE_MARK}</button>`;
-    el.title = '拖动=移动；拖右侧连线按钮=连线；双击=编辑';
+    el.title = '拖动=移动；拖右侧连线按钮=连线（拖到空白松手自动新建）；双击=编辑';
     el._text = el.querySelector('.tw-mm-text');
     el._noteMark = el.querySelector('.tw-mm-note-mark');
     // 标记是按钮：点它不拖动节点，直接展开/收起备注卡片（再点一次收起）
@@ -2624,6 +2631,45 @@ export const MindmapFeature = {
     });
     if (linked) this._linkLayer.render();   // 只有新增了连线才需要重画连线
     setTimeout(() => this._enterEdit(id), 0);   // 延后聚焦，避免同步 focus 被后续默认动作抢走
+  },
+
+  /** 拖出连线后落到空白处松手：在落点新建一颗子弹，并自动与源子弹连线。
+   *  由 LinkLayer.onCreateFromDrop 回调（仅导图档传入；便签/写作档落空仍作废）。
+   *  - 落点圆心对准指针（与 Shift+双击落点新建同一口径），画布坐标由 _clientToCanvas 换算；
+   *  - 落回源子弹自身范围内 = 取消（命中测试排除了源元素，不加这层守卫会叠着新建一颗）；
+   *  - 新建 + 连线在同一个 _mutate 里完成：一次 Cmd+Z 一起撤销；
+   *  - 建好即选中并进入编辑（与 _addNear / _createBulletAt 一致，直接可打字）。 */
+  _createBulletFromDrop(fromId, clientX, clientY) {
+    const src = this._nodeById(fromId);
+    if (!src) return null;
+    const p = this._clientToCanvas(clientX, clientY);
+    const srcEl = this._els.get(fromId);
+    const sw = (srcEl && srcEl.offsetWidth) || MindmapDoc.EST_W;
+    const sh = (srcEl && srcEl.offsetHeight) || MindmapDoc.EST_H;
+    // 落回源子弹自身范围 → 视为取消拖线（避免在源子弹上叠一颗新子弹）
+    if (p.x >= src.x && p.x <= src.x + sw && p.y >= src.y && p.y <= src.y + sh) return null;
+    if (this._nodes.length >= this.NODE_CAP) {
+      this._msg('子弹数已达软上限（' + this.NODE_CAP + '），继续添加可能影响性能');
+    }
+    const spot = {
+      x: Math.round(p.x - MindmapDoc.EST_W / 2),
+      y: Math.round(p.y - MindmapDoc.EST_H / 2),
+    };
+    let id = null;
+    let linked = false;
+    this._mutate(() => {
+      this._nodes = MindmapDoc.addNode(this._nodes, '', spot.x, spot.y);
+      id = this._nodes[this._nodes.length - 1].id;
+      const next = MindmapDoc.addLink(this._nodes, this._links, fromId, id);
+      if (next) { this._links = next; linked = true; }
+      this._mountNode(this._nodes[this._nodes.length - 1]);
+      this._refreshEmpty();
+      this._scheduleSave();
+      this._select(id);
+    });
+    if (linked) this._linkLayer.render();
+    setTimeout(() => this._enterEdit(id), 0);
+    return id;
   },
 
   // ===== 撤销 / 重做（快照式，与便签模式同一机制，见 services/undoStack.js） =====

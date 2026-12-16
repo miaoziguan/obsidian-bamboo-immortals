@@ -153,9 +153,9 @@
 >
 > 扫描范围：`webapp/assets/scripts/**/*.js`（排除 `tests/`）；打包产物 html 不计入。
 
-**合计 129 个挂载点 / 84 个文件**（其中 `__` 开头的内部标记 12 个）。
+**合计 131 个挂载点 / 85 个文件**（其中 `__` 开头的内部标记 12 个）。
 
-### 公共挂载点（117）
+### 公共挂载点（119）
 
 | 文件 | 挂载点 |
 |---|---|
@@ -163,6 +163,7 @@
 | `handlers/datePicker.js` | `window.DatePicker` |
 | `handlers/displayManager.js` | `window.DisplayManager` |
 | `handlers/fabManager.js` | `window.FABManager` |
+| `handlers/features/linkRouting.js` | `window.LinkRouting` |
 | `handlers/features/mindmapDoc.js` | `window.MindmapDoc` |
 | `handlers/features/mindmapFeature.js` | `window.MindmapFeature` |
 | `handlers/features/mindmapImportOutline.js` | `window.MindmapImportOutline` |
@@ -206,7 +207,7 @@
 | `services/CustomTemplateManager.js` | `window.CustomTemplateManager` |
 | `services/GoalService.js` | `window.GOAL_CATEGORIES`<br>`window.GoalService` |
 | `services/goalStatsCalculator.js` | `window.GoalStatsCalculator` |
-| `services/LinkLayer.js` | `window.ICON_LINK`<br>`window.LinkLayer` |
+| `services/LinkLayer.js` | `window.ICON_LINK`<br>`window.LinkLayer`<br>`window.LinkRouting` |
 | `services/TimelineService.js` | `window.TimelineService` |
 | `services/TodoService.js` | `window.TodoService` |
 | `services/TypewriterStore.js` | `window.TypewriterStore` |

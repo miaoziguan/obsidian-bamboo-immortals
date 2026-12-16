@@ -181,8 +181,11 @@ export const MindmapFeature = {
         if (el && el.parentNode) return this._geoOf(el);
         return this._nodeGeo.get(id) || null;
       },
-      // 连线剔除：两端都不在视口时不绘制该连线（配合节点剔除，渲染成本真正随视野封顶）
-      isVisible: (id) => (this._visibleIds ? this._visibleIds.has(id) : true),
+      // 连线剔除：两端都不在视口时不绘制该连线（配合节点剔除，渲染成本真正随视野封顶）。
+      // 【漏画根因】旧实现只读 _visibleIds（上次 cull 的快照）：手工拉线只 render 不 cull、
+      // 节点刚拖进视口时快照过时 → 新连线两端被误判「都不可见」而不画，动一下画布 cull 后才出现。
+      // 改为：节点仍挂在 DOM（可见或选中/编辑 pin 保活）即判可见；只有两端都真被卸载才剔除。
+      isVisible: (id) => this._isLinkVisible(id),
       anchorClass: 'tw-link-anchor',
       toast: (m) => this._msg(m),
     });
@@ -1646,6 +1649,15 @@ export const MindmapFeature = {
   },
 
   /** 节点几何取用（供连线层 getGeom / 剔除缓存）。优先实时 DOM，离屏卸载后用缓存兜底。 */
+  /** 连线端点可见性：挂在 DOM 里（在屏或 pin 保活）即视为可见。
+   *  _visibleIds 只是上次 cull 的快照，可能滞后于「刚拉线 / 刚拖进视口」，
+   *  单靠它会把有效端点误判为不可见、导致连线漏画（动一下画布才出现）。 */
+  _isLinkVisible(id) {
+    const el = this._els && this._els.get(id);
+    if (el && el.parentNode) return true;
+    return this._visibleIds ? this._visibleIds.has(id) : true;
+  },
+
   _geoOf(el) {
     const w = el.offsetWidth || 0, h = el.offsetHeight || 0;
     return {

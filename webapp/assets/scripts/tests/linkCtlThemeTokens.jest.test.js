@@ -91,4 +91,28 @@ describe('连线控件的语义色通道', () => {
       expect(dv.trim()).not.toBe(lv.trim());
     });
   });
+
+  test('连线本体完全不透明：亮暗 stroke / 激活态 alpha 均为 1', () => {
+    const light = blockOf('.tw-links, .tw-links-ctl {');
+    const dark = blockOf(':host(.dark) .tw-links, :host(.dark) .tw-links-ctl {');
+    [light, dark].forEach((block) => {
+      const a = Number((block.match(/--tw-link-stroke:\s*rgba\(var\(--tw-link-ink-rgb\),\s*([\d.]+)\)/) || [])[1]);
+      const hi = Number((block.match(/--tw-link-stroke-hi:\s*rgba\(var\(--tw-link-ink-rgb\),\s*([\d.]+)\)/) || [])[1]);
+      expect(a).toBe(1);
+      expect(hi).toBe(1);
+    });
+  });
+
+  test('亮色墨线不能是近黑：ink 通道各分量 ≥ 80（柔和灰绿而非纯黑）', () => {
+    const light = blockOf('.tw-links, .tw-links-ctl {');
+    const m = (light.match(/--tw-link-ink-rgb:\s*([\d,\s]+);/) || [])[1] || '';
+    const rgb = m.split(',').map((s) => Number(s.trim()));
+    expect(rgb).toHaveLength(3);
+    rgb.forEach((v) => expect(v).toBeGreaterThanOrEqual(80));
+  });
+
+  test('连线线身够细：.tw-link stroke-width ≤ 1', () => {
+    const w = Number((blockOf('.tw-link {').match(/stroke-width:\s*([\d.]+)/) || [])[1]);
+    expect(w).toBeLessThanOrEqual(1);
+  });
 });

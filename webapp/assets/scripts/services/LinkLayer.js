@@ -18,6 +18,11 @@ export const ICON_LINK = `<svg viewBox="0 0 24 24" fill="none" stroke="currentCo
 
 const SVGNS = 'http://www.w3.org/2000/svg';
 
+// 跳线路由纯几何：生产走 ESM import，副作用把模块挂到 window，
+// 供 render()（经 loadModule 剥离 import 的测试/旧上下文）以全局兜底取用。
+import { LinkRouting as _LinkRouting } from '../handlers/features/linkRouting.js';
+if (typeof window !== 'undefined' && !window.LinkRouting) window.LinkRouting = _LinkRouting;
+
 export class LinkLayer {
   /**
    * @param {Object} o
@@ -213,10 +218,24 @@ export class LinkLayer {
     const sig = items.map((it) => it.l.from + '>' + it.l.to).join('|');
     const reusable = this._linkEls.length === items.length
       && this._linkSigCache === sig
-      && this._linkEls.every((g) => g && g.path && g.path.parentNode === svg);
+      && this._linkEls.every((g) => g && g.group && g.group.parentNode === svg);
     // 【性能】读写分离（两趟）：先把全部几何一次读完（读 offset* 会触发重排），再统一写属性。
     // 若按「一条线读完就写」交错进行，则每条线写完后的下一次读都被迫同步重排 → 每帧 O(L) 次强制 reflow。
     const geoms = items.map((it) => this.linkGeom(it));
+    // 【交叉跳线】直线之间两两求交，在一条线的 path 上把交点画成拱桥。
+    // 只替换几何里的 d（线身），箭头/命中层仍用原 d——命中保持沿直线，不影响点击。
+    if (typeof window !== 'undefined' && window.LinkRouting && typeof window.LinkRouting.jumpover === 'function') {
+      const lines = geoms.map((g, i) => ({
+        key: items[i].l.from + '>' + items[i].l.to,
+        d: g.d, p1: g.p1, p2: g.p2, straight: g.straight,
+        from: g.from, to: g.to,
+      }));
+      const jumps = window.LinkRouting.jumpover(lines);
+      jumps.forEach((d, key) => {
+        const i = lines.findIndex((ln) => ln.key === key);
+        if (i >= 0) geoms[i] = Object.assign({}, geoms[i], { d, hitD: lines[i].d });
+      });
+    }
     if (reusable) {
       items.forEach((it, i) => this.applyGeom(this._linkEls[i], geoms[i], it.l));
     } else {
@@ -227,10 +246,11 @@ export class LinkLayer {
       this._linkSigCache = sig;
       // 「连线对 → 元素」索引仅在结构变化时重建（供 setActive / highlightFor 命中）。
       // reusable 时元素映射不变，拖拽每帧无需重建——省去每帧 O(L) 的 Map 分配。
+      // 放 group（组级 opacity 提亮整条线）+ hit（透明命中层），两者都吃 is-active。
       this._byPair = new Map();
       items.forEach((it, i) => {
         const g = this._linkEls[i];
-        if (g) this._byPair.set(it.l.from + '>' + it.l.to, [g.hit, g.path, g.src, g.arrow]);
+        if (g) this._byPair.set(it.l.from + '>' + it.l.to, [g.group, g.hit]);
       });
     }
     if (this._hoverLink) this.renderControls(this._hoverLink.from, this._hoverLink.to);
@@ -262,21 +282,28 @@ export class LinkLayer {
       this.removeLink(l.from, l.to);
     });
     const title = document.createElementNS(SVGNS, 'title');
-    title.textContent = '双击删除 · 拖中点改走向 · 点圆点切线型 · 点虚线点切换实线/虚线';
+    title.textContent = '双击删除 · 拖中点改走向 · 点圆点切线型（直线/曲线/正交） · 点虚线点切换实线/虚线';
     hit.appendChild(title);
     svg.appendChild(hit);
 
+    // 【组级 opacity】线身 / 圆点 / 箭头装进同一个 <g>，三者用 100% 实心同色绘制，
+    // 只在 <g> 上统一降低不透明度。SVG 组 opacity 先把组内合成成一张不透明的图再整体透明，
+    // 因此线身与箭头在末端的几何重叠区不会二次叠加出深色斑块（半透明割裂的根因）。
+    // hit（透明命中层）留在外面：它不参与视觉，且需要独立承受 hover/dblclick。
+    const group = mk('g', 'tw-link-group');
+    svg.appendChild(group);
+
     const path = mk('path', 'tw-link');
-    svg.appendChild(path);
+    group.appendChild(path);
 
     // 端点：源端实心圆点；目标端实心小三角。
     const src = mk('circle', 'tw-link-dot tw-link-dot-src');
     src.setAttribute('r', '3.6');
-    svg.appendChild(src);
+    group.appendChild(src);
     const arrow = mk('path', 'tw-link-arrow-end');
-    svg.appendChild(arrow);
+    group.appendChild(arrow);
 
-    const g = { hit, path, src, arrow };
+    const g = { hit, group, path, src, arrow };
     this.applyGeom(g, preGeo || this.linkGeom(it), it.l);
     return g;
   }
@@ -290,16 +317,25 @@ export class LinkLayer {
     const cb = { x: b.cx, y: b.cy };
     const A = this.anchorOn(a, cb);
     const B = this.anchorOn(b, ca);
-    const mode = (l.route === 'bezier') ? 'bezier' : 'straight';   // 默认实心直线（缺省 route 也按直线渲染）
-    const { d, tip } = this.routePath(A.p, A.u, B.p, B.u, mode, Number(l.bend) || 0);
+    const mode = (l.route === 'bezier' || l.route === 'orth') ? l.route : 'straight';   // 缺省按直线
+    const bend = Number(l.bend) || 0;
+    // 入线方向按真实终点 B.p 算（箭头要准确指向目标边缘），箭头三角也从 B.p 往回搭。
+    const { tip } = this.routePath(A.p, A.u, B.p, B.u, mode, bend);
     const ah = 8, aw = 7;   // 三角高 / 半宽
     const apx = -tip.y, apy = tip.x;                          // 垂直于入线方向
     const bx = B.p.x - tip.x * ah, by = B.p.y - tip.y * ah;   // 底边中心（朝源侧退 ah）
     const ab1 = { x: bx + apx * aw / 2, y: by + apy * aw / 2 };
     const ab2 = { x: bx - apx * aw / 2, y: by - apy * aw / 2 };
+    // 【线超出箭头】线身终点必须止于箭头底边，不能画到尖端：否则线穿过整个三角、
+    // 加上圆头线帽会露在箭头外。短线保护：底边退过起点附近时不裁，避免线反向。
+    const full = Math.hypot(B.p.x - A.p.x, B.p.y - A.p.y);
+    const endPt = full > ah + 2 ? { x: bx, y: by } : B.p;
+    const { d } = this.routePath(A.p, A.u, endPt, B.u, mode, bend);
     return {
       d,
       p1: A.p,
+      p2: endPt,                 // 线身终点（箭头底边），供交叉跳线求交
+      straight: mode === 'straight',   // orth/bezier 不参与交叉跳线
       arrowD: `M ${B.p.x} ${B.p.y} L ${ab1.x} ${ab1.y} L ${ab2.x} ${ab2.y} Z`,
       dash: l.dash === 'dashed',
       from: l.from,
@@ -309,7 +345,7 @@ export class LinkLayer {
 
   /** 把几何写进已有元素（零 DOM 重建）。l 为连线对象，直接读 label，避免每帧 linkOf 的 O(L) 查找 */
   applyGeom(g, geo, l) {
-    g.hit.setAttribute('d', geo.d);
+    g.hit.setAttribute('d', geo.hitD || geo.d);
     g.path.setAttribute('d', geo.d);
     g.src.setAttribute('cx', geo.p1.x);
     g.src.setAttribute('cy', geo.p1.y);
@@ -360,6 +396,20 @@ export class LinkLayer {
     const dist = Math.hypot(dx, dy) || 1;
     if (mode === 'straight') {
       return { d: `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`, tip: { x: dx / dist, y: dy / dist } };
+    }
+    if (mode === 'orth') {
+      // 正交折线：沿起点法线走一小段，再直折向终点法线的延长线，最后接入终点。
+      // 用两段 L 形成 L/Z 折角；直线方向由 ua/ub（出/入边的法线）决定，天然横平竖直。
+      const off = Math.min(24, Math.max(10, dist * 0.2));
+      const s = { x: p1.x + ua.x * off, y: p1.y + ua.y * off };
+      const e = { x: p2.x + ub.x * off, y: p2.y + ub.y * off };
+      // 拐点：优先沿起点轴的延长 × 终点轴的延长相交；退化时取中点折
+      const horiz = Math.abs(ua.x) > 0.5;           // 起点出边是水平还是垂直
+      const k = horiz
+        ? { x: e.x, y: s.y }
+        : { x: s.x, y: e.y };
+      const d = `M ${p1.x} ${p1.y} L ${s.x} ${s.y} L ${k.x} ${k.y} L ${e.x} ${e.y} L ${p2.x} ${p2.y}`;
+      return { d, tip: { x: -ub.x, y: -ub.y } };     // 入线方向 = 终点法线的反向
     }
     const k = Math.min(60, dist * 0.30);
     const bow = Math.min(34, Math.max(10, dist * 0.12)) + bend;
@@ -507,14 +557,14 @@ export class LinkLayer {
       document.addEventListener('pointerup', onUp);
     });
 
-    // ② 线型切换按钮：点击在 曲线 → 直线 间循环
-    const mode = mkCtl('tw-link-ctl tw-link-mode', '点击切换线型（曲线 / 直线）');
+    // ② 线型切换按钮：点击在 直线 → 曲线 → 正交折线 间循环
+    const mode = mkCtl('tw-link-ctl tw-link-mode', '点击切换线型（直线 / 曲线 / 正交）');
     mode.addEventListener('click', (e) => {
       e.stopPropagation();
       const lk = this.linkOf(from, to);
       if (!lk) return;
-      const order = ['bezier', 'straight'];
-      const cur = (lk.route === 'bezier') ? 'bezier' : 'straight';   // 与默认一致：缺省视为直线
+      const order = ['straight', 'bezier', 'orth'];
+      const cur = (lk.route === 'bezier' || lk.route === 'orth') ? lk.route : 'straight';   // 缺省视为直线
       lk.route = order[(order.indexOf(cur) + 1) % order.length];
       this.render();
       this.onChange();
@@ -693,6 +743,11 @@ export class LinkLayer {
     const temp = document.createElementNS(SVGNS, 'path');
     temp.setAttribute('class', this.opts.tempPathClass || 'tw-link is-temp');
     svg.appendChild(temp);
+    // 吸附指示点：命中目标时落在目标边缘的真实锚点上，明确「松手会连到这里」
+    const snapEl = document.createElementNS(SVGNS, 'circle');
+    snapEl.setAttribute('class', 'tw-link-snap');
+    snapEl.setAttribute('r', '4');
+    svg.appendChild(snapEl);
     let target = null;
     const cr = this._container.getBoundingClientRect();
     const crLeft = cr.left;
@@ -707,14 +762,25 @@ export class LinkLayer {
       raf = 0;
       const px = (lastX - crLeft) / crScale;
       const py = (lastY - crTop) / crScale;
-      const p1 = this.edgePoint(fromEl, px, py);
-      temp.setAttribute('d', `M ${p1.x} ${p1.y} L ${px} ${py}`);
       const next = this.nodeAtPoint(lastX, lastY, fromEl);
       if (target && target !== next) target.classList.remove('is-link-target');
       if (next) next.classList.add('is-link-target');
       target = next;
-      // 命中可连接目标时预览线转实线加粗，给出「此刻松手即成线」的明确信号
-      temp.classList.toggle('is-valid', !!target);
+      const p1 = this.edgePoint(fromEl, px, py);
+      // 命中目标：预览线终点吸附到目标边缘锚点（朝起点方向求交），所见即所得；
+      // 否则终点跟随鼠标。吸附点只在命中时出现。
+      let end = { x: px, y: py };
+      if (next) end = this.edgePoint(next, p1.x, p1.y);
+      temp.setAttribute('d', `M ${p1.x} ${p1.y} L ${end.x} ${end.y}`);
+      const valid = !!target;
+      temp.classList.toggle('is-valid', valid);
+      // 已连过的两端：用不同状态提示（宿主 addLink 仍会去重，不重复建线）
+      const dup = valid && this.getLinks().some((l) =>
+        (l.from === fromId && l.to === target.dataset.id)
+        || (l.to === fromId && l.from === target.dataset.id));
+      temp.classList.toggle('is-dup', dup);
+      snapEl.classList.toggle('is-on', valid);
+      if (valid) { snapEl.setAttribute('cx', end.x); snapEl.setAttribute('cy', end.y); }
     };
     const onMove = (ev) => {
       lastX = ev.clientX;
@@ -728,6 +794,7 @@ export class LinkLayer {
       document.removeEventListener('pointerup', onUp);
       if (target) target.classList.remove('is-link-target');
       if (temp.parentNode) temp.parentNode.removeChild(temp);
+      if (snapEl.parentNode) snapEl.parentNode.removeChild(snapEl);
       if (target) this.addLink(fromId, target.dataset.id);
       this._clearHitCache();   // 拖拽结束，快照作废（下次拖拽会重建）
     };

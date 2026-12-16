@@ -25,7 +25,7 @@
 > 扫描：webapp JS(排除 tests) + src TS(排除 __tests__) + 根 main.ts（插件入口）；排除 TS type/interface/declare。
 > 判定：生产代码零消费者（标识符 + 引号内字符串键）即记为死导出。非单词名($/$$)用专用边界。
 
-**零消费者运行时导出合计：86**
+**零消费者运行时导出合计：87**
 
 | 导出名 | 状态 | 内部/测试引用 |
 |---|---|---|
@@ -59,6 +59,7 @@
 | `selectionToPlain` | 内部使用(冗余export) | 内部:1 测试:1 |
 | `CENSER_BASE` | 内部使用(冗余export) | 内部:1 测试:0 |
 | `CENSER_DEFS` | 内部使用(冗余export) | 内部:1 测试:0 |
+| `segmentCross` | 内部使用(冗余export) | 内部:1 测试:1 |
 | `MODE_POLICY` | 内部使用(冗余export) | 内部:4 测试:2 |
 | `allFonts` | 内部使用(冗余export) | 内部:1 测试:0 |
 | `allPapers` | 内部使用(冗余export) | 内部:1 测试:0 |

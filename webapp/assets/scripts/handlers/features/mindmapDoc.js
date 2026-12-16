@@ -52,7 +52,7 @@ export const MindmapDoc = {
       wires.push({
         from: l.from,
         to: l.to,
-        route: (l.route === 'bezier') ? 'bezier' : 'straight',   // 默认「实心直线」：缺省/未知一律 straight
+        route: (l.route === 'bezier' || l.route === 'orth') ? l.route : 'straight',   // 缺省/未知一律直线
         bend: Number.isFinite(l.bend) ? l.bend : 0,
         dash: l.dash === 'dashed' ? 'dashed' : 'solid',
       });

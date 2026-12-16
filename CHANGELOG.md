@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.36.32] — 2026-12-16
+
+> 质量闸门体系升级：新增 webapp ESLint 窄规则、模块分层边界、失败可见性与产物新鲜度等 CI 闸门，并补契约测试；炼化笔记保存失败改为用户可见提示。
+
+### Added
+- CI 新增 message coverage / dead methods / actions / architecture / failure-visible / bundle freshness 闸门，以及宿主 ESLint、CSS 令牌、webapp ESLint 窄规则集。
+- 架构闸门新增 src 分层边界 forbidden 规则（webapp↔src 互不 import、各层只依赖同层或更底层、host 不依赖 views）。
+- 新增静态契约测试：几何单源 GeoCache/SpatialIndex 仅 ViewportCuller 可写；NotesState 8 个访问器为对象自有存取器。
+- 仓库内新增独立的 webapp ESLint 配置（.eslintrc.webapp.cjs），pre-commit 同步接入 lint:webapp。
+
+### Fixed
+- 炼化笔记保存失败不再静默返回 false，改为 Notice 提示具体错误原因。
+
 ## [3.36.31] — 2026-12-15
 
 > 画中卷稳定性加固与交互统一：补上数据落盘竞态防线、修便签/写作/导图三档输入与撤销缺口、导图新增节点搜索与全选，三块浮层交互与底色统一。

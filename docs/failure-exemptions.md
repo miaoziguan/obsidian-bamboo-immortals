@@ -4,7 +4,7 @@
 时，必须满足其一，否则闸门变红：
 
 1. 块内调用了失败标记（`_ioFailedPaths.add` / `markDocFailed` / `quarantineCorrupt` /
-   `_showSaveFailed` / `respondError`）—— 失败已被记录，不会静默；
+   `_showSaveFailed` / `respondError` / `new Notice(`）—— 失败已被记录，不会静默；
 2. 在本表登记。
 
 ## 为什么要登记而不能只写注释

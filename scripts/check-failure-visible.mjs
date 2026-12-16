@@ -34,6 +34,8 @@ const MARKERS = [
   'quarantineCorrupt',
   '_showSaveFailed',
   'respondError',
+  // 宿主侧视图的用户可见错误面（Obsidian Notice），与验收文档「应走 Notice / 错误响应」一致
+  'new Notice(',
 ];
 
 function walk(dir, out = []) {

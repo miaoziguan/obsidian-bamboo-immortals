@@ -68,6 +68,39 @@ function collectEntries() {
 
 const { entries, missing } = collectEntries();
 
+/**
+ * 分层边界（forbidden 规则）：模块图不仅要「没坏」，还要「不乱」。
+ * 依赖只允许指向同层或更底层；跨边界一律禁止。
+ *
+ * 层序（自底向上）：utils / types / constants / cultivation.ts（叶子）
+ *   → ai / bridge → storage / license / settings / consult
+ *   → host（含 host/handlers）→ views（顶层，可依赖所有下层）
+ * 规则只描述「现状已成立」的约束，不新增未经验证的理想层序。
+ */
+const LAYER_RULES = [
+    // webapp（iframe 内的独立前端）与 src（Obsidian 插件宿主）各自打包，禁止互相 import
+    { name: 'boundary-webapp-to-src', from: '^webapp/assets/scripts/', to: '^src/' },
+    { name: 'boundary-src-to-webapp', from: '^src/', to: '^webapp/' },
+    // 叶子层：只能依赖同层，不得反向指向任何业务层
+    {
+        name: 'layer-leaf',
+        from: '^src/(utils|types|constants)/',
+        to: '^src/(views|host|settings|storage|ai|license|bridge|consult)/',
+    },
+    {
+        name: 'layer-cultivation-leaf',
+        from: '^src/cultivation\\.ts$',
+        to: '^src/(views|host|settings|storage|ai|license|bridge|consult)/',
+    },
+    { name: 'layer-ai', from: '^src/ai/', to: '^src/(views|host|settings|storage|license|bridge|consult)/' },
+    { name: 'layer-bridge', from: '^src/bridge/', to: '^src/(views|host|settings|storage|ai|license|consult)/' },
+    { name: 'layer-storage', from: '^src/storage/', to: '^src/(views|host|settings|ai|license|bridge|consult)/' },
+    { name: 'layer-license', from: '^src/license/', to: '^src/(views|host|settings|storage|ai|bridge|consult)/' },
+    { name: 'layer-settings', from: '^src/settings/', to: '^src/(views|host|storage|ai|consult)/' },
+    // host 是宿主基础设施，不得知道视图（否则 AppAPI/AppHost 与 UI 生命周期纠缠）
+    { name: 'layer-host-no-views', from: '^src/host/', to: '^src/views/' },
+];
+
 const { output } = await cruise(CRUISE_TARGETS, {
     // 编程接口默认不开规则校验（只有 CLI 默认开），漏掉这一行 ruleSet 会全程静默通过
     validate: true,
@@ -78,6 +111,7 @@ const { output } = await cruise(CRUISE_TARGETS, {
         forbidden: [
             { name: 'no-circular', severity: 'error', from: {}, to: { circular: true } },
             { name: 'no-unresolvable', severity: 'error', from: {}, to: { couldNotResolve: true } },
+            ...LAYER_RULES.map((r) => ({ ...r, severity: 'error', from: { path: r.from }, to: { path: r.to } })),
         ],
     },
 });
@@ -138,6 +172,9 @@ const describe = (v) => {
         case 'missing-entry':
             return `HTML 引用了不存在的脚本：${v.from}（${v.to}）`;
         default:
+            if (/^(layer|boundary)-/.test(v.rule)) {
+                return `分层/边界违规（${v.rule}）：${v.from} → ${v.to}`;
+            }
             return `${v.rule}: ${v.from} → ${v.to}`;
     }
 };

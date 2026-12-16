@@ -10,17 +10,16 @@ Obsidian Plugin (main.ts)
        └── iframe (blob URL 加载 webapp)
             └── shadowBootstrap.js (Shadow DOM 隔离)
                  ├── CSS 变量系统 (variables.css)
-                 ├── Bundle (70+ JS 模块打包为 IIFE)
+                 ├── Bundle (入口声明的全部 JS 模块打包为 IIFE，内联进 app.html)
                  └── BridgeStorage (postMessage → AppAPI)
 ```
 
 ## 关键组件
 
 ### AppHost (`src/host/AppHost.ts`)
-- 读取 `webapp/` 目录下的 `index.html`、CSS、JS
-- CSS 内联为 `<style>` 标签
-- JS 检测 `webapp/assets/scripts/bundle.js` 并加载
-- 构建自包含的 blob URL HTML，通过 iframe 加载
+- 读取构建期生成的**自包含**页面 `webapp/app.html`（`buildBlobUrl(entryFile)` 也支持 `scroll.html` / `archive.html` / `module.html`）
+- CSS 与 JS bundle 已在构建期（`scripts/bundle-webapp.mjs`）内联进该页面：CSS 为 `<style>`、bundle 为静态 `<script>`
+- 运行时不再检测或加载独立的 `bundle.js`，直接以 blob URL 加载整页 HTML 到 iframe
 
 ### AppAPI (`src/host/AppAPI.ts`)
 - 监听来自 webapp 的 `postMessage`
@@ -29,9 +28,9 @@ Obsidian Plugin (main.ts)
 - 音频文件扫描和读取
 
 ### Bundle (`scripts/bundle-webapp.mjs`)
-- 构建时工具：自动解析 `index.html` 中 `<script src>` 顺序
-- 用 esbuild 将所有 JS 模块打包为 IIFE 格式
-- 所有导出自动暴露到 `window` 全局
+- 构建时工具：按入口页面（`index.html` → `app.html`、`scroll-src.html` → `scroll.html`、`archive-src.html` → `archive.html`、`module-src.html` → `module.html`）解析其中的 `<script src>` 顺序
+- 用 esbuild 将入口声明的全部 JS 模块打包为 IIFE 格式，并入内联 CSS，产出**自包含**的视图页面
+- 所有导出自动暴露到 `window` 全局；不存在独立的 `bundle.js` 运行时文件
 
 ### shadowBootstrap.js (`webapp/assets/scripts/utils/shadowBootstrap.js`)
 - 创建 Shadow DOM 宿主
@@ -69,7 +68,7 @@ TypewriterFeature._resetState();   // 存取器定义之后才调用，赋值才
 ```
 
 要点：
-- 读取/写入 `this._notes` 一律经存取器命中 `this._state`，**不存在任何平行副本**。
+- 读取/写入 `this._notes` 一律经存取器命中 `this._state`，**不存在任何平行副本**（已由 `tests/notesStateOwner.jest.test.js` 锁定：8 个访问器均须为自有存取器属性，且 `_resetState()` 会把 8 个字段全部归零到 NotesState 默认值）。
 - `_resetState()` 是字段唯一初始化入口（模块加载 + unmount 结尾各调一次），新增字段只改这一处。
 - 子模块拿到的是 `state`（NotesState 实例），直接读写 `state.notes / state.geo …`，与 feature 同源。
 
@@ -83,7 +82,8 @@ TypewriterFeature._resetState();   // 存取器定义之后才调用，赋值才
 - `services/SpatialIndex.js`：空间命中索引，供 cull / 框选 / 命中 O(可视)。
 - `ViewportCuller.setGeom / removeGeom` 是**唯一写入入口**，一次同时刷新 GeoCache
   （`state.geo`）与 SpatialIndex（`state.spatial`），杜绝「只改一处导致另一处停在旧位置」的漂移
-  （连线端点指幽灵位置、剔除按旧位置挂卸）。
+  （连线端点指幽灵位置、剔除按旧位置挂卸）。该「唯一」由 `tests/geometrySingleSource.jest.test.js`
+  末尾的静态契约锁定（扫描全部非测试源码，除 `ViewportCuller.js` 外不得直接调用 geo/spatial 的写方法）。
 
 ### 3. 模块接收 state 而非穿透 this（P8 解耦核心）
 
@@ -213,9 +213,10 @@ webapp 与插件通过 `postMessage` 通信，消息格式：
     styles.css       ← 插件 UI 样式
     manifest.json    ← 插件清单
     webapp/          ← 前端应用
-      index.html
-      assets/styles/   ← CSS 文件（运行时内联）
-      assets/scripts/  ← JS 文件（构建时打包为 bundle.js）
+      app.html / scroll.html / archive.html / module.html  ← 构建期生成的自包含页面（CSS+bundle 已内联）
+      index.html / *-src.html  ← 上述页面的源模板
+      assets/styles/   ← CSS 源文件（构建期内联进自包含页面）
+      assets/scripts/  ← JS 源文件（构建期打包并内联进自包含页面）
 
   bamboo-review/    ← 插件数据目录
     data/           ← 每日 JSON 数据
@@ -229,11 +230,11 @@ webapp 与插件通过 `postMessage` 通信，消息格式：
 ## 构建流程
 
 ```
-sync.sh
-  1. CSS 令牌校验
-  2. tsc --noEmit (类型检查)
-  3. eslint (代码质量)
-  4. esbuild main.ts → main.js (TypeScript 编译)
-  5. bundle-webapp.mjs (webapp JS 打包)
-  6. 同步到 Obsidian 插件目录
+sync.sh（--prod 默认 / --dev 不 minify）
+  1. tsc --noEmit -skipLibCheck (类型检查)
+  2. esbuild main.ts → main.js (production 时 minify)
+  3. npm run build:webapp → node scripts/bundle-webapp.mjs (打包并内联为自包含页面)
+  4. cp main.js / manifest.json / versions.json / styles.css + webapp/ → Obsidian 插件目录
+
+注：CSS 令牌校验 / eslint / 各闸门不在 sync.sh 里，发版前用 `npm run preflight` 跑全量门禁。
 ```

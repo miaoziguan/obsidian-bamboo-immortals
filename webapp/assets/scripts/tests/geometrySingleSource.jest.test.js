@@ -67,3 +67,37 @@ describe('几何单源 setGeom / removeGeom（ctx 解耦后）', () => {
     expect(f.spatial.queryRect(bb.minX, bb.minY, bb.maxX, bb.maxY).has('o1')).toBe(true);
   });
 });
+
+describe('几何单源是「唯一写入入口」的静态契约', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const SCRIPTS = path.resolve(__dirname, '..');
+
+  function walk(dir, out = []) {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (e.name === 'tests' || e.name === '__tests__' || e.name === 'node_modules') continue;
+        walk(full, out);
+      } else if (e.name.endsWith('.js')) out.push(full);
+    }
+    return out;
+  }
+
+  test('除 ViewportCuller.js 外，没有模块直接改 GeoCache / SpatialIndex 的值', () => {
+    // 断言 ARCHITECTURE.md「setGeom / removeGeom 是唯一写入入口」：任何几何值变更都经它，
+    // 两处（geo / spatial）才不会一个更新一个停在旧位置。
+    const mutation = /\.geo\.(set|delete|markDirty|clear)\(|\.spatial\.(update|insert|remove|clear)\(/;
+    const hits = [];
+    for (const file of walk(SCRIPTS)) {
+      if (path.basename(file) === 'ViewportCuller.js') continue;
+      const lines = fs.readFileSync(file, 'utf8').split('\n');
+      lines.forEach((raw, i) => {
+        const code = raw.trim();
+        if (code.startsWith('//') || code.startsWith('*') || code.startsWith('/*')) return;
+        if (mutation.test(code)) hits.push(`${path.relative(SCRIPTS, file)}:${i + 1}: ${code.trim()}`);
+      });
+    }
+    expect(hits).toEqual([]);
+  });
+});

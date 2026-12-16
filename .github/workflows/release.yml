@@ -45,6 +45,11 @@ jobs:
       - name: Check message contract (协议镜像 / 路由唯一 / 前缀合规)
         run: node scripts/check-message-contract.mjs
 
+      # 协议覆盖率闸门：源码里真实收发的 message type 必须登记在协议数组
+      # （镜像闸门无法发现「两边同时漏登」）
+      - name: Check message coverage (消息类型登记覆盖率)
+        run: node scripts/check-message-coverage.mjs
+
       # window 全局挂载点清单闸门：docs/window-globals.md 的自动生成区块必须与源码一致
       # （webapp 依赖「文件尾挂 window」的隐式契约；清单失真等于契约不可审计）
       - name: Check window globals (全局挂载点清单未漂移)
@@ -58,6 +63,21 @@ jobs:
       - name: Check dead exports (零消费者导出清单未漂移)
         run: node scripts/check-dead-exports.mjs
 
+      - name: Check dead methods (零引用方法清单未漂移)
+        run: node scripts/check-dead-methods.mjs
+
+      # data-action 双向门禁：模板上的 data-action 必有接线，注册的 action 必有渲染
+      - name: Check actions (data-action 双向接线)
+        run: node scripts/check-actions.mjs
+
+      # 模块图门禁（dependency-cruiser）：无循环依赖 / 无可解析失败 / 无孤岛与漏接线
+      - name: Check architecture (模块图完整性)
+        run: node scripts/check-architecture.mjs
+
+      # 失败可见性闸门：catch 里返回空值必须有失败标记或登记豁免
+      - name: Check failure visible (catch 返回空值必须交代)
+        run: node scripts/check-failure-visible.mjs
+
       # Obsidian 官方 Source review 规则的本地闸门（3.32.0 被退回 1 Error + 1 Warning 后落地）：
       # 禁止屏蔽 no-console / disable 必须带 -- 描述 / 禁止硬编码 .obsidian
       - name: Check Obsidian review rules (审核规则本地自检)
@@ -70,6 +90,18 @@ jobs:
 
       - name: Self-test the escaping gate (闸门自身可靠性)
         run: node scripts/check-html-escape.mjs --self-test
+
+      # 宿主侧 TS 的 ESLint（含类型感知规则 / no-floating-promises / 裸定时器禁用等）
+      - name: ESLint (host TypeScript)
+        run: npm run lint
+
+      # CSS 令牌守门员：禁止裸写硬编码圆角/字号/颜色/间距等（防债务回潮）
+      - name: CSS token gate
+        run: npm run lint:css
+
+      # webapp 前端 JS 的窄规则集（独立配置，确定性规则、零误报）
+      - name: ESLint (webapp JavaScript)
+        run: npm run lint:webapp
 
       - name: Type check
         run: npx tsc --noEmit
@@ -90,6 +122,10 @@ jobs:
 
       - name: Build main.js
         run: node esbuild.config.mjs production
+
+      # 产物新鲜度门禁：关键实现的字符串痕迹必须确实进了产物（源码/产物没有别的对应机制）
+      - name: Check bundle freshness (关键实现必须进入产物)
+        run: node scripts/check-bundle-freshness.mjs
 
       - name: Package webapp
         run: |

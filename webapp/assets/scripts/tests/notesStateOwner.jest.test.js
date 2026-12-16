@@ -25,4 +25,36 @@ describe('共享状态单主 NotesState（解耦 B5）', () => {
     expect(feature._state.mode).toBe('write');
     feature._mode = 'notes'; // 复位，避免影响后续
   });
+
+  test('8 个访问器是对象自有存取器（非数据属性），不存在平行副本', () => {
+    for (const key of ['_notes', '_geo', '_spatial', '_mountedCards', '_links', '_selected', '_canvasOffset', '_mode']) {
+      const d = Object.getOwnPropertyDescriptor(feature, key);
+      expect(d).toBeDefined();
+      expect(typeof d.get).toBe('function');
+      expect(typeof d.set).toBe('function');
+      expect(d.value).toBeUndefined();
+    }
+  });
+
+  test('_resetState() 把 8 个 state 字段全部归零到 NotesState 默认值（唯一初始化入口）', () => {
+    feature._notes = [{ id: 'z', text: 'dirty' }];
+    feature._geo = { get() { return null; } };
+    feature._spatial = { has() { return true; } };
+    feature._mountedCards = new Map([['z', {}]]);
+    feature._links = [{ from: 'a', to: 'b' }];
+    feature._selected = new Set(['x']);
+    feature._canvasOffset = { x: 40, y: 50, scale: 1.2 };
+    feature._mode = 'mindmap';
+
+    feature._resetState();
+
+    expect(feature._state.notes).toEqual([]);
+    expect(feature._state.geo).toBeNull();
+    expect(feature._state.spatial).toBeNull();
+    expect(feature._state.mountedCards).toBeNull();
+    expect(feature._state.links).toEqual([]);
+    expect(feature._state.selected).toBeNull();
+    expect(feature._state.canvasOffset).toBeNull();
+    expect(feature._state.mode).toBe('notes');
+  });
 });

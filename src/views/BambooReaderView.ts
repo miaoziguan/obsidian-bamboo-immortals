@@ -701,7 +701,10 @@ export class BambooReaderView extends ItemView {
         await this.app.vault.create(path, text);
       }
       return true;
-    } catch { return false; }
+    } catch (err) {
+      new Notice('炼化笔记保存失败：' + (err instanceof Error ? err.message : '未知错误'));
+      return false;
+    }
   }
 
   private showError(container: HTMLElement, msg: string): void {

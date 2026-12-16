@@ -1,6 +1,6 @@
 {
   "name": "obsidian-bamboo-review",
-  "version": "3.36.31",
+  "version": "3.36.32",
   "description": "竹林修仙传 - Obsidian 每日复盘插件",
   "main": "main.js",
   "scripts": {
@@ -19,11 +19,12 @@
     "check:architecture": "node scripts/check-architecture.mjs",
     "check:release-drift": "node scripts/check-release-drift.mjs",
     "check:release-drift:strict": "node scripts/check-release-drift.mjs --strict",
-    "preflight": "npm run lint && npm run lint:css && tsc --noEmit && node scripts/check-load-matrix.mjs && node scripts/check-message-contract.mjs && node scripts/check-message-coverage.mjs && node scripts/check-window-globals.mjs && node scripts/check-review-rules.mjs && node scripts/check-dead-css.mjs && node scripts/check-dead-exports.mjs && node scripts/check-dead-methods.mjs && node scripts/check-actions.mjs && node scripts/check-architecture.mjs && node scripts/check-bundle-freshness.mjs && node scripts/check-failure-visible.mjs && node scripts/check-release-drift.mjs",
+    "preflight": "npm run lint && npm run lint:css && npm run lint:webapp && tsc --noEmit && node scripts/check-load-matrix.mjs && node scripts/check-message-contract.mjs && node scripts/check-message-coverage.mjs && node scripts/check-window-globals.mjs && node scripts/check-review-rules.mjs && node scripts/check-dead-css.mjs && node scripts/check-dead-exports.mjs && node scripts/check-dead-methods.mjs && node scripts/check-actions.mjs && node scripts/check-architecture.mjs && node scripts/check-bundle-freshness.mjs && node scripts/check-failure-visible.mjs && node scripts/check-release-drift.mjs",
     "coverage:baseline": "COVERAGE_EVAL=1 COVERAGE_UPDATE_BASELINE=1 jest",
     "test:host": "vitest run",
     "lint": "eslint . --report-unused-disable-directives",
     "lint:css": "node scripts/lint-css-tokens.mjs",
+    "lint:webapp": "eslint --no-eslintrc --config .eslintrc.webapp.cjs \"webapp/assets/scripts/**/*.js\"",
     "check:load-matrix": "node scripts/check-load-matrix.mjs",
     "check:dead-css": "node scripts/check-dead-css.mjs",
     "check:dead-exports": "node scripts/check-dead-exports.mjs",

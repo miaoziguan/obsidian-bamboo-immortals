@@ -55,16 +55,23 @@
 提交审核前**只需一条命令**：
 
 ```bash
-npm run preflight   # lint(含无用 disable 检查) → tsc → 4 道闸门
+npm run preflight   # lint / lint:css / lint:webapp → tsc → 各 check:* 闸门
 ```
 
 | 闸门 | 覆盖 | 单跑命令 |
 |---|---|---|
 | load-matrix | 各入口 `<link>` 与矩阵一致；JS 类名 ↔ CSS 无漂移 | `npm run check:load-matrix` |
-| message-contract | 协议镜像同步 / 路由键唯一 / 入站前缀合规 | `npm run check:message-contract` |
+| message-contract / message-coverage | 协议镜像同步 / 路由键唯一 / 入站前缀合规；源码用到的 message type 必须登记 | `npm run check:message-contract` / `check:message-coverage` |
 | window-globals | window 挂载点清单与源码一致 | `npm run check:window-globals` |
 | review-rules | 禁屏蔽 `no-console` / disable 带描述 / 注释无散文式指令 / 无硬编码 `.obsidian` | `npm run check:review-rules` |
+| architecture | 模块图（循环依赖 / 不可解析 / 孤岛 / 可达性）+ src 分层边界禁止规则（含 webapp↔src 互不 import） | `npm run check:architecture` |
+| failure-visible | catch 里 `return null/[]/false` 必须有失败标记（含 `new Notice(`）或登记豁免 | `npm run check:failure-visible` |
+| dead-css / dead-exports / dead-methods / actions | 死代码/零消费导出/零引用方法/`data-action` 双向接线清单漂移 | `npm run check:dead-css` 等 |
+| bundle-freshness | 关键字符串字面量必须确实进入产物 | `npm run check:bundle-freshness` |
 | coverage-baseline | 绝对已覆盖语句数不下降 | `npm run test:coverage` |
+
+CI（`release.yml`）现已跑上述全部闸门 + `lint:css` + `lint` + `lint:webapp` + tsc + 两套测试 + coverage + 构建产物新鲜度；
+`check:release-drift` 因需 git tag 历史，仅本地报告（`preflight` 末尾）。
 
 **闭环规则**：官方每退回一条 → **立刻**在 `check-review-rules.mjs` 加一条对应检查（或补一条 eslint 规则），
 并当场演示"违规即失败"。**不允许"下次记得注意"** —— 靠记性等于没修。
@@ -105,5 +112,5 @@ npm run preflight   # lint(含无用 disable 检查) → tsc → 4 道闸门
 | §5 lint 无死指令 | 6 条 disable 已不再抑制任何问题（规则早就不报了），纯噪音+审核面 | `--report-unused-disable-directives` 进 lint，清理 6 条 |
 | §5.1 删 disable 先验 | 3.32.2：`--report-unused` 把「指向**未启用**规则的 disable」判为"无用"→ 我删 6 条 → 官方退回 6 个告警（disable 抑制的是官方规则，不是本地规则） | 闸门第 ⑤ 条（disable 必须指向已启用规则，经 ESLint API 取真实生效配置）+ 启用 `no-redundant-type-constituents` 并真修类型 |
 
-**当前基线（2026-10-26）**：webapp 121 套件 / 1073 用例；宿主 57 文件 / 636 用例；
-覆盖率基线 8705 绝对语句；CI 四道闸门（load-matrix / message-contract / window-globals / coverage）。
+**当前基线（2026-12-16）**：webapp 191 套件 / 1960 用例（Jest）；宿主 74 文件 / 961 用例（Vitest）；
+覆盖率基线 8708 绝对语句（`coverage-baseline.json`）；CI 跑上述全部闸门。

@@ -278,6 +278,7 @@ export const TypewriterFeature = {
     this._mountedCards = null;         // id → 在屏 DOM 元素
     this._geo = null;                  // id → 几何缓存 {x,y,w,h,rot}（B2：GeoCache）
     this._spatial = null;                // 空间索引：cull/框选/命中 O(可视)；首次使用时懒建（见 _syncLayoutGeo 等守卫）
+    this._canvasOffset = null;         // 画布平移偏移（NotesState.canvasOffset；unmount 归零，恢复时由 PersistenceCoordinator 重设）
     this._noteById = null;             // 懒建 id→note 索引
     this._noteByIdSrc = null;
     this._lodDragging = false;         // 是否处于画布平移拖拽中

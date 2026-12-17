@@ -386,3 +386,63 @@ describe('监听生命周期', () => {
     expect(c._boardClipGuard).toBe(null);
   });
 });
+
+// 【回归锁】曾经把 isFromTextEntry(e.target) 写成了传 DOM 节点——节点没有 composedPath，
+// 回退分支又去读 node.target（不存在），守卫恒 false：在便签正文里复制/粘贴时 document
+// 捕获层照样走画布逻辑 → 粘贴会凭空新建便签。必须用真实实现（走 composedPath）才能捕获。
+describe('document 剪贴板守卫：编辑区输入让位原生行为', () => {
+  const stub = global.isFromTextEntry;
+  let realIsFromTextEntry;
+
+  beforeAll(() => {
+    realIsFromTextEntry = loadModule('utils/domRef.js', ['isFromTextEntry']).isFromTextEntry;
+  });
+  beforeEach(() => { global.isFromTextEntry = realIsFromTextEntry; });
+  afterEach(() => {
+    global.isFromTextEntry = stub;
+    document.body.innerHTML = '';
+  });
+
+  function bindNotes() {
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const c = {
+      _el: el, _mode: 'notes', _boardClipGuard: null,
+      _onCardsBoardCopy: jest.fn(), _onNotesBoardPaste: jest.fn(),
+    };
+    TypewriterFeature._bindBoardClipboard.call(c);
+    return c;
+  }
+
+  test('便签正文 contenteditable 内粘贴：不触发画布粘贴（不新建便签），不 preventDefault', () => {
+    const c = bindNotes();
+    const text = document.createElement('div');
+    text.setAttribute('contenteditable', 'true');
+    Object.defineProperty(text, 'isContentEditable', { value: true, configurable: true });
+    document.body.appendChild(text);
+    const e = boardEvent('paste', { 'text/plain': '一段正文' });
+    text.dispatchEvent(e);
+    expect(c._onNotesBoardPaste).not.toHaveBeenCalled();
+    expect(e.defaultPrevented).toBe(false);
+    TypewriterFeature._unbindBoardClipboard.call(c);
+  });
+
+  test('编辑区 input 内复制/粘贴：画布 copy/paste 都不劫持', () => {
+    const c = bindNotes();
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    input.dispatchEvent(boardEvent('copy'));
+    input.dispatchEvent(boardEvent('paste', { 'text/plain': 'abc' }));
+    expect(c._onCardsBoardCopy).not.toHaveBeenCalled();
+    expect(c._onNotesBoardPaste).not.toHaveBeenCalled();
+    TypewriterFeature._unbindBoardClipboard.call(c);
+  });
+
+  test('非输入区粘贴仍走画布逻辑（守卫不过度拦截）', () => {
+    const c = bindNotes();
+    const e = boardEvent('paste', { 'text/plain': '一段' });
+    document.body.dispatchEvent(e);
+    expect(c._onNotesBoardPaste).toHaveBeenCalledTimes(1);
+    TypewriterFeature._unbindBoardClipboard.call(c);
+  });
+});

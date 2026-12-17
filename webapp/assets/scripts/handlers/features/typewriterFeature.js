@@ -4713,7 +4713,7 @@ export const TypewriterFeature = {
     if (this._boardClipGuard || typeof document === 'undefined') return;
     const onCopy = (e) => {
       if (!this._el || !this._el.isConnected) return;
-      if (isFromTextEntry(e.target)) return;
+      if (isFromTextEntry(e)) return;
       if (this._mode === 'mindmap') {
         if (typeof MindmapFeature.onBoardCopy === 'function') MindmapFeature.onBoardCopy(e);
       } else if (this._mode === 'write' || this._mode === 'notes') {
@@ -4722,7 +4722,7 @@ export const TypewriterFeature = {
     };
     const onPaste = (e) => {
       if (!this._el || !this._el.isConnected) return;
-      if (isFromTextEntry(e.target)) return;
+      if (isFromTextEntry(e)) return;
       if (this._mode === 'mindmap') {
         if (typeof MindmapFeature.onBoardPaste === 'function') MindmapFeature.onBoardPaste(e);
       } else if (this._mode === 'write') {

@@ -294,6 +294,58 @@ describe('撕拉 DOM 接线与语义', () => {
       delete global.Toast;
     } finally { restore(); }
   });
+
+  test('用户缩放后的自由贴纸贴到便签：尺寸保持不变（rw 按卡宽换算后显示宽=原 px）', () => {
+    const { MaterialMarket, rec, el, card, restore } = setup();
+    try {
+      rec.w = 60; rec.h = 60;   // 用户已缩到 60×60
+      MaterialMarket._attachSticker(rec, card);
+      // 卡片 offsetWidth=400 → rw=15% → 显示宽应等于原 60px
+      expect(rec.rw).toBeCloseTo(15, 1);
+      expect(rec.rh).toBeCloseTo(60 / 16, 1);   // rh 也必须按当前卡字号算
+      expect(rec.w).toBe(60); expect(rec.h).toBe(60);   // px 快照保留
+      expect(el.style.width).toBe('15%');
+      // 解绑再挂：尺寸仍稳定（不再因 rh 未更新而跳变）
+      MaterialMarket._detachSticker(rec);
+      expect(rec.w).toBe(60); expect(rec.h).toBe(60);
+      MaterialMarket._attachSticker(rec, card);
+      expect(rec.w).toBe(60); expect(rec.h).toBe(60);
+    } finally { restore(); }
+  });
+
+  test('附着态缩放后取下：尺寸尊重用户调整（rw/rh 同步更新，不跳回旧高度）', () => {
+    // 回归锁（2026-12-18）：附着态缩放 apply 只写 rw + rec.w/h、漏写 rh，
+    // 取下时 _detachSticker 用旧 rh*fs 换算 → 高度跳回缩放前（200×200 缩到 60×60，取下变 60×200）。
+    const { MaterialMarket, rec, el, card, restore } = setup();
+    const prevRaf = global.requestAnimationFrame;
+    global.requestAnimationFrame = (cb) => { cb(0); return 0; };  // 同步 rAF 让 apply 立即落定
+    try {
+      rec.w = 200; rec.h = 200;
+      MaterialMarket._attachSticker(rec, card);
+      // 通过真实缩放手柄驱动：按下起点 (500,500)，移动 dx=-120 dy=-120 → w/h 缩到 80
+      const handle = el.querySelector('.bm-sticker-resize');
+      const down = new window.MouseEvent('pointerdown', { bubbles: true, cancelable: true });
+      Object.defineProperty(down, 'clientX', { value: 500 });
+      Object.defineProperty(down, 'clientY', { value: 500 });
+      handle.dispatchEvent(down);
+      const move = new window.MouseEvent('pointermove', { bubbles: true, cancelable: true });
+      Object.defineProperty(move, 'clientX', { value: 380 });
+      Object.defineProperty(move, 'clientY', { value: 380 });
+      document.dispatchEvent(move);
+      const up = new window.MouseEvent('pointerup', { bubbles: true, cancelable: true });
+      document.dispatchEvent(up);
+      // 缩放后 rw 与 rh 必须同步（不能 rh 停留在挂载时的旧值）
+      expect(rec.rh).toBeCloseTo(rec.h / 16, 1);
+      const scaledW = rec.w, scaledH = rec.h;
+      MaterialMarket._detachSticker(rec);
+      // 取下后尺寸应等于用户缩放的尺寸（±1px 取整误差）
+      expect(rec.w).toBeCloseTo(scaledW, 0);
+      expect(rec.h).toBeCloseTo(scaledH, 0);
+    } finally {
+      global.requestAnimationFrame = prevRaf;
+      restore();
+    }
+  });
 });
 
 // 撕角＝纸角卷起的物理提示（而非绿色圆按钮）。

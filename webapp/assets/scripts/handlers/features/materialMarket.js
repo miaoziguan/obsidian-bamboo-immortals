@@ -1382,11 +1382,16 @@ export const MaterialMarket = {
     const apply = () => {
       raf = 0;
       if (rec.parentId) {
-        // 依附态：宽度以「卡宽百分比」存储（高度由 aspect-ratio 推导），随便签缩放
+        // 依附态：宽高以「卡宽百分比 / 卡字号 em」存储，随便签缩放。
+        // rh 必须随 rw 一起更新（双击还原分支本就有写）——若只写 rw 不写 rh，
+        // 取下时 _detachSticker 用旧 rh * 当前 fs 换算，贴纸会跳回缩放前的高度
+        // （实测：用户把 200×200 缩到 60×60，取下变 60×200）。
         const card = this._cardElById(ctrl, rec.parentId);
         const cw = card ? (card.offsetWidth || 340) : 340;
+        const fs = card ? (parseFloat(getComputedStyle(card).fontSize) || 16) : 16;
         rec.rw = Math.max(2, (w / cw) * 100);
-        rec.w = Math.round(w); rec.h = Math.round(h);   // 保留一份 px 便于解绑时换算
+        rec.rh = h / fs;
+        rec.w = Math.round(w); rec.h = Math.round(h);   // 保留 px 快照
         this._applyStickerBox(rec);
       } else {
         rec.w = Math.round(w); rec.h = Math.round(h);

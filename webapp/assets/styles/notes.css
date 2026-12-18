@@ -3009,30 +3009,23 @@
 /* 撕拉期间盖住原内容，避免两层 SVG 叠出重影；外层 transform 不动 */
 .bm-sticker.is-peeling .bm-sticker-content { visibility: hidden; }
 
-/* ===== 撕角：贴纸左下角翘起的一小片纸角（物理卷角，而非 UI 按钮/徽章）=====
-   行业做法是「介质本身即提示」：贴纸可撕由纸的卷角 + 折痕阴影 + 背胶色表达，
-   不再另贴一颗绿色圆钮（那是 UI chrome，和纸本语言冲突）。
-   按需显示（方向 B）：未选中/未悬停时平躺无痕，多张贴纸同屏不至于满屏卷角沦为装饰噪音；
-   选中或悬停时才露出（与 ↻/⇲/⋯ 手柄同一套按需露出逻辑）。
+/* ===== 撕角：贴纸左下角翘起的一小片纸角 =====
+   最小的纯色三角 SVG（走 --rice-paper token），简单小巧；无渐变/折痕/圆角/clip-path。
+   按需显示：未选中/未悬停平躺无痕，选中或悬停才露出（与 ↻/⇲/⋯ 手柄同套逻辑）。
    只对附着态显示（_applyStickerBox 控制 hidden；撕下=取下，自由态没有可撕的对象）。
-   拖动逻辑不变：按住此角向内拖触发撕拉（折痕几何见 utils/stickerPeel.js）。
-   结构：按钮本身承载投影（filter），::after 画三角（clip-path）—— clip-path 与 filter 若同在
-   一个元素上，Chromium 会把投影一并裁掉（实测阴影像素 24 vs 230），故拆成父子两层。 */
+   拖动逻辑不变：按住此角向内拖触发撕拉（折痕几何见 utils/stickerPeel.js）。 */
 .bm-sticker-peel-tab {
-  position: absolute; left: 0; bottom: 0; width: 24px; height: 24px; padding: 0; border: 0;
+  position: absolute; left: 0; bottom: 0; width: 18px; height: 18px; padding: 0; border: 0;
   min-width: 0; min-height: 0;          /* 压过全局 :where(button) 的 44px 触控地板 */
   background: transparent;
-  filter: drop-shadow(1px -1px 1.5px rgba(var(--deep-rgb), .4));
+  /* 淡投影（非描边）：白三角在深底上天然像纸角，浅底上靠柔和投影浮出，比硬描边自然 */
+  filter: drop-shadow(0 1px 2px rgba(var(--black-rgb), .35));
   cursor: grab; opacity: 0; pointer-events: none;
   transition: opacity var(--duration-instant) ease; z-index: 3;
   touch-action: none; -webkit-appearance: none; appearance: none;
 }
-.bm-sticker-peel-tab::after {
-  content: ''; position: absolute; inset: 0;
-  /* 卷角三角：左下角一半（左上→左下→右下），对角线即折痕；浅暖纸背色 + 折痕侧压暗 */
-  clip-path: polygon(0 0, 0 100%, 100% 100%);
-  background: linear-gradient(45deg, rgba(var(--white-rgb),.97) 0%, rgba(var(--white-rgb),.86) 55%, rgba(var(--deep-rgb),.14) 100%);
-}
+.bm-sticker-peel-tab svg { width: 100%; height: 100%; display: block; }
+.bm-sticker-peel-tab path { fill: var(--white); }
 .bm-sticker-peel-tab[hidden] { display: none; }
 .bm-sticker.selected .bm-sticker-peel-tab,
 .bm-sticker:hover .bm-sticker-peel-tab { opacity: 1; pointer-events: auto; }

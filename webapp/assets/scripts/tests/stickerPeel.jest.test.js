@@ -83,6 +83,7 @@ describe('撕拉几何（纯函数）', () => {
 });
 
 describe('撕拉 DOM 接线与语义', () => {
+  const peelGeometryRaw = loadModule('utils/stickerPeel.js', ['peelGeometry']).peelGeometry;
   function setup(opts = {}) {
     const canvas = document.createElement('div');
     document.body.appendChild(canvas);
@@ -100,7 +101,7 @@ describe('撕拉 DOM 接线与语义', () => {
     const { MaterialMarket } = loadModule('handlers/features/materialMarket.js', ['MaterialMarket'], {
       byId: domref.byId, getStyleMount: domref.getStyleMount,
       isolateStickerHtml: isolateMod.isolateStickerHtml, SvgIsolate: svgMod.SvgIsolate,
-      peelGeometry: peelMod.peelGeometry, shouldDetach: peelMod.shouldDetach, restGeometry: peelMod.restGeometry,
+      peelGeometry: opts.peelSpy || peelMod.peelGeometry, shouldDetach: peelMod.shouldDetach, restGeometry: peelMod.restGeometry,
     });
     const ctrl = { _canvas: canvas, _zTop: 0 };
     MaterialMarket._ctrl = ctrl;
@@ -204,6 +205,18 @@ describe('撕拉 DOM 接线与语义', () => {
     } finally { restore(); }
   });
 
+  test('撕角按钮内含最小纯色三角 SVG（单 path、无渐变/折痕、无文字）', () => {
+    const { el, restore } = setup();
+    try {
+      const svg = el.querySelector('.bm-sticker-peel-tab svg');
+      expect(svg).not.toBeNull();
+      expect(svg.querySelectorAll('path').length).toBe(1);   // 就一个三角
+      expect(svg.querySelector('defs')).toBeNull();          // 无渐变定义
+      expect(svg.querySelector('linearGradient')).toBeNull();
+      expect(el.querySelector('.bm-sticker-peel-tab').textContent.trim()).toBe('');  // 无文字
+    } finally { restore(); }
+  });
+
   test('撕拉层初始空壳（惰性构建），普通贴纸不付隔离成本', () => {
     const { el, restore } = setup();
     try {
@@ -268,6 +281,43 @@ describe('撕拉 DOM 接线与语义', () => {
       MaterialMarket._stickerNotice('已删除');
       expect(toast).toHaveBeenCalledWith('已删除', 'success');
       delete global.Toast;
+    } finally { restore(); }
+  });
+
+  test('撕拉几何用布局尺寸（非旋转包围盒），旋转贴纸不会把撕起的纸放大', () => {
+    // 回归锁（2026-12-18）：apply 曾用 getBoundingClientRect().width 当尺寸，贴纸转 45° 时
+    // 120×120 的包围盒是 170×170（放大 1.41 倍）→ 撕起的纸明显比贴纸大。
+    // 修复：尺寸用 offsetWidth/Height（布局尺寸），指针绕中心反旋转回局部系。
+    const calls = [];
+    const spy = (args) => { calls.push(args); return peelGeometryRaw(args); };
+    const { MaterialMarket, rec, el, card, restore } = setup({ peelSpy: spy });
+    try {
+      rec.rot = 45;   // 贴纸旋转 45°
+      MaterialMarket._attachSticker(rec, card);
+      const content = el.querySelector('.bm-sticker-content');
+      // 模拟旋转放大：布局 100×100，但包围盒 141×141
+      Object.defineProperty(content, 'offsetWidth', { value: 100, configurable: true });
+      Object.defineProperty(content, 'offsetHeight', { value: 100, configurable: true });
+      content.getBoundingClientRect = () => ({ left: 0, top: 0, width: 141.42, height: 141.42, right: 141.42, bottom: 141.42 });
+
+      const tab = el.querySelector('.bm-sticker-peel-tab');
+      const down = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 });
+      Object.defineProperty(down, 'pointerId', { value: 7 });
+      Object.defineProperty(down, 'pointerType', { value: 'mouse' });
+      tab.dispatchEvent(down);
+      const move = new MouseEvent('pointermove', { bubbles: true, cancelable: true });
+      Object.defineProperty(move, 'pointerId', { value: 7 });
+      Object.defineProperty(move, 'clientX', { value: 50 });
+      Object.defineProperty(move, 'clientY', { value: 50 });
+      window.dispatchEvent(move);
+
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls[0].w).toBe(100);   // 布局尺寸，不是 141
+      expect(calls[0].h).toBe(100);
+      // 收尾
+      const up = new MouseEvent('pointerup', { bubbles: true, cancelable: true });
+      Object.defineProperty(up, 'pointerId', { value: 7 });
+      window.dispatchEvent(up);
     } finally { restore(); }
   });
 
@@ -349,8 +399,8 @@ describe('撕拉 DOM 接线与语义', () => {
 });
 
 // 撕角＝纸角卷起的物理提示（而非绿色圆按钮）。
-// 方向 B：未选中/悬停时平躺无痕；选中/悬停才露出。三角由 ::after 画、投影挂在按钮本身上
-// （clip-path 与 filter 同元素时 Chromium 会把投影一并裁掉）。
+// 方向 B：未选中/悬停时平躺无痕；选中/悬停才露出。三角由 ::after 用纯 CSS 渐变画（无 clip-path，
+// 避开 Obsidian 官方审核对 clip-path 的部分支持告警）、投影挂在按钮本身上（filter 与三角同元素会被裁）。
 describe('撕角样式：物理卷角 + 按需露出（方向 B）', () => {
   const fs = require('fs');
   const path = require('path');
@@ -369,13 +419,18 @@ describe('撕角样式：物理卷角 + 按需露出（方向 B）', () => {
     expect(show).toMatch(/pointer-events:\s*auto/);
   });
 
-  test('卷角三角画在 ::after 上，投影在按钮本身（避免被 clip 裁掉）', () => {
+  test('撕角小巧(18px)、纯白三角+淡投影、无描边、无 clip-path', () => {
     const tab = ruleOf('.bm-sticker-peel-tab');
-    const after = ruleOf('.bm-sticker-peel-tab::after');
-    expect(tab).toMatch(/filter:\s*drop-shadow\(/);
-    expect(tab).not.toMatch(/clip-path/);
-    expect(after).toMatch(/clip-path:\s*polygon\(0 0, 0 100%, 100% 100%\)/);
-    expect(after).toMatch(/linear-gradient\(/);
+    const svg = ruleOf('.bm-sticker-peel-tab svg');
+    const path = ruleOf('.bm-sticker-peel-tab path');
+    expect(tab).toMatch(/width:\s*18px/);
+    expect(tab).toMatch(/height:\s*18px/);
+    expect(svg).toMatch(/width:\s*100%/);
+    expect(path).toMatch(/fill:\s*var\(--white\)/);
+    expect(path).not.toMatch(/stroke/);              // 不要描边
+    expect(tab).toMatch(/filter:\s*drop-shadow\(/);  // 投影挂在按钮上（非描边）
+    // 全 CSS 无 clip-path 声明（Obsidian 官方审核对它的部分支持会持续告警）
+    expect(CSS).not.toMatch(/clip-path\s*:/);
   });
 
   test('不再是绿色圆按钮：无背景圆钮、无文字、压过全局 44px 触控地板', () => {

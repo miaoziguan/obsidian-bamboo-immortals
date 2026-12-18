@@ -1014,9 +1014,11 @@ export const MaterialMarket = {
       '<button type="button" class="bm-sticker-rotate" aria-label="旋转贴纸" title="拖动旋转 · Shift 吸附 15° · 双击归零">↻</button>' +
       '<button type="button" class="bm-sticker-resize" aria-label="缩放贴纸" title="拖动缩放 · Shift 等比 · 双击还原">⇲</button>' +
       '<button type="button" class="bm-sticker-more" aria-label="更多操作" title="更多操作">⋯</button>' +
-      // 撕角＝贴纸左下角翘起的一小片纸角（视觉由 CSS 画，无文字）；aria-label/title 保留可访问名。
-      // 按需显示：仅选中/悬停时露出（见 notes.css .bm-sticker-peel-tab）。
-      '<button type="button" class="bm-sticker-peel-tab" aria-label="撕下贴纸" title="拖动纸角撕下贴纸"></button>' +
+      // 撕角＝贴纸左下角翘起的一小片纸角：最小的纯色三角 SVG（色由 CSS fill 走 token），
+      // 无渐变 / 无折痕高光 / 无 clip-path，简单小巧。按需显示：仅选中/悬停时露出。
+      '<button type="button" class="bm-sticker-peel-tab" aria-label="撕下贴纸" title="拖动纸角撕下贴纸">' +
+        '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M0 0 L0 18 L18 18 Z"/></svg>' +
+      '</button>' +
       '<div class="bm-sticker-menu" role="menu" hidden>' +
       '  <button type="button" class="bm-sticker-mi" data-act="flipx" role="menuitem">水平翻转</button>' +
       '  <button type="button" class="bm-sticker-mi" data-act="flipy" role="menuitem">垂直翻转</button>' +
@@ -1189,8 +1191,22 @@ export const MaterialMarket = {
       e.preventDefault(); e.stopPropagation();
       const content = el.querySelector('.bm-sticker-content');
       const r = (content || el).getBoundingClientRect();
-      const w = r.width || 1, h = r.height || 1;
-      // 抓取点 = 左下角（撕角锚点）
+      // 【根因】getBoundingClientRect 是旋转后的轴对齐包围盒：贴纸转 45° 时 120×120 → 170×170，
+      // 用它当尺寸画 face/inner 会把撕起的纸放大 1.41 倍。撕拉几何必须在贴纸「局部坐标系」算：
+      // 尺寸用布局宽高（不含旋转）；指针屏幕坐标绕贴纸中心反向旋转 totalRot 回到局部系。
+      const w = (content || el).offsetWidth || r.width || 1;
+      const h = (content || el).offsetHeight || r.height || 1;
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;   // 包围盒中心 = 旋转中心
+      const th = -(this._stickerTotalRot(rec) || 0) * Math.PI / 180; // 屏幕系 → 贴纸局部系
+      const cos = Math.cos(th), sin = Math.sin(th);
+      // 画布缩放：屏幕像素 → 布局像素（offsetWidth 是布局系，指针必须先除以 s）
+      const s = (typeof CanvasViewport !== 'undefined' && CanvasViewport.getScale) ? (CanvasViewport.getScale(ctrl) || 1) : 1;
+      // 屏幕指针相对中心 → 除缩放 → 反旋转 → 平移到局部系左上角原点
+      const toLocal = (clientX, clientY) => {
+        const ox = (clientX - cx) / s, oy = (clientY - cy) / s;
+        return { x: ox * cos - oy * sin + w / 2, y: ox * sin + oy * cos + h / 2 };
+      };
+      // 抓取点 = 左下角（撕角锚点，局部系）
       const ax = 0, ay = h;
       const pid = e.pointerId;
       let active = true, lastGeo = null;
@@ -1204,7 +1220,8 @@ export const MaterialMarket = {
 
       const apply = (ev) => {
         if (!active || ev.pointerId !== pid) return;
-        const g = peelGeometry({ w, h, ax, ay, px: ev.clientX - r.left, py: ev.clientY - r.top });
+        const p = toLocal(ev.clientX, ev.clientY);
+        const g = peelGeometry({ w, h, ax, ay, px: p.x, py: p.y });
         if (!g) return;
         lastGeo = g;
         if (reduced()) return;   // 降级：只记进度判定，不写视觉

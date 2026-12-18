@@ -21,7 +21,7 @@ const WORD_BREAK = /[\s，。；：、,.;:!?！？（）()\[\]【】<>《》"'�
  * @param {string} query 用户输入
  * @returns {number}
  */
-function fuzzyScore(text, query) {
+export function fuzzyScore(text, query) {
   const t = String(text == null ? '' : text).toLowerCase();
   const q = String(query == null ? '' : query).toLowerCase().trim();
   if (!q) return 1;
@@ -83,4 +83,12 @@ export function excerpt(text, hit, query, span = 42) {
   const start = Math.max(0, hit - Math.floor((span - q.length) / 2));
   const end = Math.min(s.length, start + span + q.length);
   return (start > 0 ? '…' : '') + s.slice(start, end).replace(/\s+/g, ' ') + (end < s.length ? '…' : '');
+}
+
+// 测试 harness（loadModule 剥离 import）兼容：依赖模块用裸标识符解析 fuzzyScore/rankNotes/excerpt，
+// 挂到 globalThis 后调用方（如素材市场搜索）无需再手动 mock 同一份算法。
+if (typeof globalThis !== 'undefined') {
+  globalThis.fuzzyScore = fuzzyScore;
+  globalThis.rankNotes = rankNotes;
+  globalThis.excerpt = excerpt;
 }

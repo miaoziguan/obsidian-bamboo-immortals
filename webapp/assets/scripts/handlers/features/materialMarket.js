@@ -33,6 +33,12 @@ import { meetsMinVersion } from '../../utils/semver.js';
 import { getStyleMount, byId } from '../../utils/domRef.js';
 
 import { LucideUtils } from '../../utils/lucideUtils.js';
+// 素材搜索复用卡片搜索的模糊匹配（子序列打分：词首/连续命中加权），
+// 只做即时过滤+排序，不引入浮层 UI，避免重复造一套匹配算法。
+import { fuzzyScore } from '../../utils/cardSearch.js';
+// 贴纸拟物撕拉：纯几何（折痕/镜像/阈值）独立成模块，DOM 接线在本文件，保证几何可单测、
+// 且撕拉层绝不碰 .bm-sticker 外层 transform 的唯一真源。
+import { peelGeometry, shouldDetach, restGeometry } from '../../utils/stickerPeel.js';
 
 export const MaterialMarket = {
   _ctrl: null,
@@ -50,6 +56,9 @@ export const MaterialMarket = {
   _menuCloser: null,   // 菜单关闭监听
   _collapsed: {},      // 系列分组折叠态：series 名 -> true（未分组素材用 __other__），持久化到 marketSeriesCollapsed
   _typeFilter: '',     // 形态筛选：'' = 全部；'sticker' 贴纸 | 'paper' 皮肤 | 'font' 字体 | 'template' 模板（仅本次会话，不持久化）
+  _query: '',          // 搜索词：与形态筛选 AND 组合；仅本次会话有效，不持久化（同 _typeFilter）
+  _allMaterials: [],   // 当前清单缓存：搜索/筛选重绘时无需回源，避免异步竞态
+  _searchTimer: 0,     // 搜索输入防抖句柄
   _persistedMeta: {},  // 已安装素材的 {version, installedAt} 快照（持久化时保留宿主写入的元数据，避免被覆盖）
 
   /** feature.mount 时调用：记 ctrl/wrap，挂抽屉与画布 drop 监听（幂等） */
@@ -86,6 +95,12 @@ export const MaterialMarket = {
         '<button type="button" class="bm-market-refresh" aria-label="刷新素材清单" title="刷新">' + LucideUtils.createIcon('refreshCw', { size: 16, strokeWidth: 1.8 }) + '</button>' +
         '<button type="button" class="bm-market-close" aria-label="收起素材市场" title="收起">' + LucideUtils.createIcon('x', { size: 16, strokeWidth: 1.8 }) + '</button>' +
       '</div>' +
+      // 搜索条独立于 body：body 每次筛选/重绘都会整块替换 innerHTML，搜索框放里面会丢焦点。
+      '<div class="bm-market-searchbar">' +
+        '<input type="search" class="bm-market-search" aria-label="搜索素材" placeholder="搜索名称 / 作者 / 系列…" autocomplete="off" spellcheck="false">' +
+        '<button type="button" class="bm-market-search-clear" aria-label="清空搜索" title="清空搜索" hidden>×</button>' +
+        '<span class="bm-market-result-count" aria-live="polite"></span>' +
+      '</div>' +
       '<div class="bm-market-body"><div class="market-loading">正在从竹林素材市场加载…</div></div>';
     wrap.appendChild(drawer);
     this._drawer = drawer;
@@ -100,6 +115,45 @@ export const MaterialMarket = {
     // 抽屉内交互不冒泡到画布（避免触发平移 / 取消选中）
     drawer.addEventListener('pointerdown', (e) => e.stopPropagation());
     drawer.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
+    this._bindSearch(drawer);
+  },
+
+  /** 搜索接线：type=search 原生 clear 钮 + 自绘清空钮；输入防抖 120ms（小清单，纯本地）。
+   *  键盘：Escape 清空（与画布/浮层同语义）；输入框内吞掉按键，避免触发画布快捷键（H/空格/⌘±）。 */
+  _bindSearch(drawer) {
+    const input = drawer.querySelector('.bm-market-search');
+    if (!input) return;
+    input.addEventListener('input', () => {
+      const clear = drawer.querySelector('.bm-market-search-clear');
+      if (clear) clear.hidden = !input.value;
+      if (this._searchTimer) clearTimeout(this._searchTimer);
+      this._searchTimer = setTimeout(() => {
+        this._searchTimer = 0;
+        this._query = (input.value || '').trim();
+        this._renderMarketBody(this._allMaterials);
+      }, 120);
+    });
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        this._clearSearch();
+      }
+    });
+    const clear = drawer.querySelector('.bm-market-search-clear');
+    if (clear) clear.addEventListener('click', () => this._clearSearch());
+  },
+
+  /** 清空搜索与形态筛选，恢复全量清单（不做持久化，与 _typeFilter 同策略） */
+  _clearSearch() {
+    if (this._searchTimer) { clearTimeout(this._searchTimer); this._searchTimer = 0; }
+    this._query = '';
+    this._typeFilter = '';
+    const input = this._drawer && this._drawer.querySelector('.bm-market-search');
+    const clear = this._drawer && this._drawer.querySelector('.bm-market-search-clear');
+    if (input) { input.value = ''; input.focus(); }
+    if (clear) clear.hidden = true;
+    this._renderMarketBody(this._allMaterials);
   },
 
   async _loadMarket(force) {
@@ -131,6 +185,26 @@ export const MaterialMarket = {
     return (typeof window !== 'undefined' && window.__bambooAppVersion) || '';
   },
 
+  /** 形态筛选 + 搜索的 AND 过滤（纯函数，便于单测）。
+   *  搜索字段：name / author / series / id（type 已由 chip 承担，不必重复）。
+   *  有查询时按 fuzzyScore 降序（连续/词首命中优先），同分保持 manifest 原序；
+   *  无查询时按原序返回（分组主轴仍是 series，搜索只改「哪些素材进组」与组内顺序）。 */
+  _filterMaterials(list, query, type) {
+    const all = Array.isArray(list) ? list : [];
+    const byType = type ? all.filter((m) => (m && m.type || '') === type) : all.slice();
+    const q = String(query == null ? '' : query).trim();
+    if (!q) return byType;
+    const scored = [];
+    byType.forEach((m, i) => {
+      const fields = [m && m.name, m && m.author, m && m.series, m && m.id];
+      let best = 0;
+      fields.forEach((f) => { const s = fuzzyScore(f, q); if (s > best) best = s; });
+      if (best > 0) scored.push({ m, score: best, i });
+    });
+    scored.sort((a, b) => (b.score - a.score) || (a.i - b.i));
+    return scored.map((x) => x.m);
+  },
+
   /** 形态筛选 chips：只列清单中真实存在的形态并附数量，避免空分类占位（贴纸 / 皮肤 / 字体 / 模板） */
   _typeChipsHtml(list) {
     const LABEL = { sticker: '贴纸', paper: '皮肤', font: '字体', template: '模板' };
@@ -141,11 +215,14 @@ export const MaterialMarket = {
     const items = [['', '全部', list.length]].concat(
       ['sticker', 'paper', 'font', 'template'].filter((t) => counts.has(t)).map((t) => [t, LABEL[t] || t, counts.get(t)])
     );
-    return '<div class="bm-market-filters" role="tablist" aria-label="按形态筛选素材">' +
+    // 语义：这是「收窄结果集」的筛选开关，不是切换视图的标签页。
+    // 按行业/ARIA 契约用 role=group + button aria-pressed，而非 tablist/tab + aria-selected
+    // （后者要求配套 tabpanel，且读屏会播报成「标签页」，误导用户以为在切视图）。
+    return '<div class="bm-market-filters" role="group" aria-label="按形态筛选素材">' +
       items.map((it) => {
         const on = cur === it[0];
         return '<button type="button" class="bm-market-chip' + (on ? ' is-active' : '') + '" data-type="' + esc(it[0]) + '"' +
-          ' role="tab" aria-selected="' + (on ? 'true' : 'false') + '" title="只看' + esc(it[1]) + '">' +
+          ' aria-pressed="' + (on ? 'true' : 'false') + '" title="只看' + esc(it[1]) + '">' +
           esc(it[1]) + '<span class="bm-market-chip-count">' + it[2] + '</span></button>';
       }).join('') +
       '</div>';
@@ -166,16 +243,25 @@ export const MaterialMarket = {
 
   _renderMarketBody(list) {
     const el = this;
+    if (Array.isArray(list)) this._allMaterials = list;   // 缓存清单：搜索/筛选重绘无需回源
+    const all = this._allMaterials || [];
     // D · 宿主版本（bridge 经 app:ready 下发）；未下发时为空串 → 门控放行，不误杀
     const appVer = this._appVersion();
     // 文本统一转义：原实现 name/author 未转义，新增 series 入 DOM 时一并补上
     const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    // 形态筛选 chips → 先按当前筛选过滤，再按 series 分组（分组主轴仍是 series，形态只作筛选）
-    const chips = this._typeChipsHtml(list);
-    const view = this._typeFilter ? list.filter((m) => (m.type || '') === this._typeFilter) : list;
+    // 形态 chips 数量基于全量清单（搜索不该改变「各形态共有多少」的可选项计数）
+    const chips = this._typeChipsHtml(all);
+    // 形态筛选 + 搜索 AND 组合，再按 series 分组（分组主轴仍是 series）
+    const view = this._filterMaterials(all, this._query, this._typeFilter);
+    // 结果计数常驻可见（行业契约：筛选后必须能看到结果数，避免「素材变少」被误读成数据丢失）
+    const countEl = this._drawer && this._drawer.querySelector('.bm-market-result-count');
+    if (countEl) countEl.textContent = (this._query || this._typeFilter) ? ('找到 ' + view.length + ' 个') : ('共 ' + view.length + ' 个');
     if (!view.length) {
-      this._bodyEl.innerHTML = chips + '<div class="market-empty">该分类暂无素材</div>';
-      this._bindTypeChips(list);
+      this._bodyEl.innerHTML = chips +
+        '<div class="market-empty">没有匹配的素材<button type="button" class="bm-market-clear-all">清除筛选</button></div>';
+      this._bindTypeChips(all);
+      const clearEmpty = this._bodyEl.querySelector('.bm-market-clear-all');
+      if (clearEmpty) clearEmpty.addEventListener('click', () => this._clearSearch());
       return;
     }
     // 按 series 分组：组顺序与组内顺序都沿用 manifest 原顺序；无 series 的归入「其他素材」
@@ -254,7 +340,7 @@ export const MaterialMarket = {
     }).join('');
     this._bodyEl.innerHTML = chips + groups;
     // 形态 chips 点击 → 切换筛选并重绘
-    this._bindTypeChips(list);
+    this._bindTypeChips(all);
 
     // 组头点击 → 折叠/展开（卡片始终渲染，靠 CSS 隐藏，切换无需重绘）
     this._bodyEl.querySelectorAll('.bm-market-group-head').forEach((h) => {
@@ -745,6 +831,12 @@ export const MaterialMarket = {
       card.appendChild(rec.el);
       rec.el.style.removeProperty('--tw-drag-x');   // 清掉自由态遗留的拖拽位移，依附态不再读取它
       rec.el.style.removeProperty('--tw-drag-y');
+      // 贴回压平动画（浮起态 → 贴牢），一次性
+      rec.el.classList.remove('just-stuck');
+      void rec.el.offsetWidth;                       // 强制重排以重启动画
+      rec.el.classList.add('just-stuck');
+      setTimeout(() => rec.el && rec.el.classList.remove('just-stuck'), 460);
+      this._playPeelSound('drop');                   // 贴合声：与撕下落定同款轻"啪"
     }
     this._applyStickerBox(rec);
     this._saveStickers();
@@ -770,6 +862,10 @@ export const MaterialMarket = {
       rec.w = Math.round(sw); rec.h = Math.round(sh);
     }
     rec.parentId = null;
+    // 置顶：贴纸挂在便签上时 z 由卡片内层级决定（30），rec.z 还是落画布时的旧值（常 ≤20）。
+    // 若不清掉，_applyStickerBox 自由态分支 `z = rec.z || ++_zTop` 会沿用旧 z，
+    // 贴纸被 z-index:20 的便签盖住（实测「撕下后贴纸钻到便签后面」）。清 0 强制 ++_zTop 置顶。
+    rec.z = 0;
     if (rec.el) { const layer = this._ensureDecoLayer(ctrl); (layer || (ctrl && ctrl._canvas)).appendChild(rec.el); }
     this._applyStickerBox(rec);
     this._saveStickers();
@@ -796,8 +892,12 @@ export const MaterialMarket = {
     if (!el) return;
     const ctrl = this._ctrl;
     const card = rec.parentId ? this._cardElById(ctrl, rec.parentId) : null;
+    // 撕角只对附着态贴纸显示（撕下=取下的语义）——自由态没有可撕的对象，不显示入口。
+    const peelTab = el.querySelector('.bm-sticker-peel-tab');
+    if (peelTab) peelTab.hidden = !card;
     if (card) {
       el.dataset.attached = '1';
+      el.classList.remove('bm-sticker-loose');
       el.style.left = (Number(rec.rx) || 0) + '%';
       el.style.top = (Number(rec.ry) || 0) + 'em';
       el.style.width = (Number(rec.rw) || 35) + '%';
@@ -820,6 +920,8 @@ export const MaterialMarket = {
       el.style.zIndex = String(rec.z || (ctrl ? ++ctrl._zTop : 1));
       rec.z = Number(el.style.zIndex);
       el.classList.remove('bm-sticker-behind');
+      // 自由态＝撕下后的「浮起待贴」状态：更明显的半透明白底 + 更大投影，视觉上像没贴牢
+      el.classList.add('bm-sticker-loose');
     }
     // 「半藏 / 从便签取下」已收进 ⋯ 菜单，其显隐在开菜单时按依附态判定，这里无需再管控件。
     // 形态差异（自由态带拖动位移变量 / 依附态只旋转）统一由 _stickerTransform 负责。
@@ -898,10 +1000,23 @@ export const MaterialMarket = {
     // 右上 ⋯ 收纳其余。点 ⋯ 弹出「带文字标签」的菜单：低频操作不再靠猜符号，
     // 破坏性的「删除」单独分隔并置末（危险色）。菜单用 fixed + 视口坐标定位，
     // 贴纸自身旋转/缩放、乃至宿主便签的旋转，都不会让菜单歪掉或错位。
-    el.innerHTML = '<div class="bm-sticker-content">' + isolateStickerHtml(material, rec.id) + '</div>' +
+    // 撕拉层：正面镜像 + 暖白背胶 + 折痕高光，默认隐藏，仅附着态撕拉时启用。
+    // 与 .bm-sticker-content 同级（兄弟）——撕拉时只改这几层的 clip-path/transform，
+    // 外层 .bm-sticker 的 transform（--tw-drag-* + rotate 唯一真源）全程不动。
+    // 撕拉层初始空壳：SVG 隔离很贵（大素材单实例可达 150MB 字符串处理），撕拉是低频操作，
+    // 故只在首次真正撕拉时 lazy 填充（见 _makeStickerPeelable），避免每张贴纸都付三份成本。
+    // 两份内容各用独立前缀，防止 url(#id) 跨层串引用。
+    const peelLayers = '<div class="bm-sticker-peel" hidden>' +
+        '<div class="bm-sticker-peel-face"></div>' +
+        '<div class="bm-sticker-peel-back"><div class="bm-sticker-peel-inner"></div></div>' +
+      '</div>';
+    el.innerHTML = '<div class="bm-sticker-content">' + isolateStickerHtml(material, rec.id) + '</div>' + peelLayers +
       '<button type="button" class="bm-sticker-rotate" aria-label="旋转贴纸" title="拖动旋转 · Shift 吸附 15° · 双击归零">↻</button>' +
       '<button type="button" class="bm-sticker-resize" aria-label="缩放贴纸" title="拖动缩放 · Shift 等比 · 双击还原">⇲</button>' +
       '<button type="button" class="bm-sticker-more" aria-label="更多操作" title="更多操作">⋯</button>' +
+      // 撕角＝贴纸左下角翘起的一小片纸角（视觉由 CSS 画，无文字）；aria-label/title 保留可访问名。
+      // 按需显示：仅选中/悬停时露出（见 notes.css .bm-sticker-peel-tab）。
+      '<button type="button" class="bm-sticker-peel-tab" aria-label="撕下贴纸" title="拖动纸角撕下贴纸"></button>' +
       '<div class="bm-sticker-menu" role="menu" hidden>' +
       '  <button type="button" class="bm-sticker-mi" data-act="flipx" role="menuitem">水平翻转</button>' +
       '  <button type="button" class="bm-sticker-mi" data-act="flipy" role="menuitem">垂直翻转</button>' +
@@ -967,22 +1082,22 @@ export const MaterialMarket = {
           this._applyFlip(el, rec);
           this._saveStickers();
         } else if (act === 'behind') {
-          if (!rec.parentId) { if (typeof Toast !== 'undefined') Toast.showToast('贴纸没挂到便签上，无法半藏', 'info'); return; }
+          if (!rec.parentId) { this._stickerNotice('未挂便签，无法半藏'); return; }
           rec.behind = !rec.behind;
           this._applyStickerBox(rec);
           this._saveStickers();
-          if (typeof Toast !== 'undefined') Toast.showToast(rec.behind ? '已半藏到便签后面' : '已浮回便签之上', 'success');
+          this._stickerNotice(rec.behind ? '已半藏到便签后' : '已浮回便签上');
         } else if (act === 'detach') {
-          if (!rec.parentId) { if (typeof Toast !== 'undefined') Toast.showToast('贴纸没挂在便签上', 'info'); return; }
+          if (!rec.parentId) { this._stickerNotice('贴纸未挂在便签上'); return; }
           this._detachSticker(rec);
-          if (typeof Toast !== 'undefined') Toast.showToast('已从便签取下', 'success');
+          this._stickerNotice('已从便签取下');
         } else if (act === 'del') {
           el.remove();
           this._canvasStickers = this._canvasStickers.filter((s) => s !== rec);
           const dmat = rec.material ? this._installed[rec.material] : null;
           if (dmat) evictStickerIsolate(dmat, rec.id);
           this._saveStickers();
-          if (typeof Toast !== 'undefined') Toast.showToast('贴纸已删除', 'success');
+          this._stickerNotice('贴纸已删除');
         }
         closeMenu();
       };
@@ -993,6 +1108,7 @@ export const MaterialMarket = {
     this._makeStickerDraggable(ctrl, el, rec);
     this._makeStickerRotatable(ctrl, el, rec);
     this._makeStickerResizable(ctrl, el, rec);
+    this._makeStickerPeelable(ctrl, el, rec);
     return el;
   },
 
@@ -1021,6 +1137,9 @@ export const MaterialMarket = {
       if (e.target.closest('button')) return;   // 旋转/缩放/翻转/删除按钮不触发拖拽
       // 抓手/空格态：不在贴纸上起拖拽，让事件冒泡给画布平移（对齐 Excalidraw 手工具）
       if (ctrl && ctrl._hand && ctrl._hand.state && (ctrl._hand.state.handTool || ctrl._hand.state.spaceDown)) return;
+      // 中键（滚轮键）= 画布平移意图：必须在 stopPropagation 之前早退。贴纸若吞掉中键，
+      // 画布纹丝不动、只有贴纸被拖走（与卡片的「拖拽+平移叠加漂移」是同一类漏过滤）。
+      if (e.pointerType === 'mouse' && e.button === 1) return;
       // 关键：不冒泡到画布 —— 贴纸不是 .tw-card，冒泡上去会被判定为「拖空白」而启动框选 / 平移。
       // （同 CanvasZoomUI 缩放条与卡片浮层的既有约定：浮层内交互一律 stopPropagation。）
       e.stopPropagation();
@@ -1033,6 +1152,165 @@ export const MaterialMarket = {
       if (rec.parentId) { this._startAttachedDrag(ctrl, el, rec, e); return; }
       if (ctrl) ctrl._startGroupDrag(e, el);   // 委托统一整体拖动（含本贴纸 + 其余选中项）
     });
+  },
+
+  /** 拟物撕拉：附着态贴纸左下角出现「撕」角，按住向内拖 → 折痕翻起露背胶；
+   *  过阈值松手＝撕下（走 _detachSticker，数据不变语义），否则弹回。
+   *  撕拉层是内容层兄弟，全程不碰 .bm-sticker 外层 transform（唯一真源）。
+   *  reduced-motion：不播折痕动画，松手仍按阈值切换状态（功能可用，只去表演）。 */
+  _makeStickerPeelable(ctrl, el, rec) {
+    const tab = el.querySelector('.bm-sticker-peel-tab');
+    const layer = el.querySelector('.bm-sticker-peel');
+    if (!tab || !layer) return;
+    const face = layer.querySelector('.bm-sticker-peel-face');
+    const back = layer.querySelector('.bm-sticker-peel-back');
+    const inner = layer.querySelector('.bm-sticker-peel-inner');
+    let built = false;
+    const ensureBuilt = () => {
+      if (built) return;
+      // 惰性构建：首撕才付隔离成本；两份独立前缀防 url(#id) 串引用。
+      // face=正面全尺寸；inner=背胶的全尺寸淡化图案（CSS 里 grayscale+brightness 淡化半透）。
+      // 【根因】必须以 material.render() 方法形式调用：素材 render() 内部用 this.preview，
+      // 若解构出 render 单独调用会丢 this → this.preview=undefined → 撕拉层渲染成「undefined」
+      // 文字（实测截图），且内容层被隐藏后贴纸看起来「消失」。与 content 层
+      // isolateStickerHtml(material, ...) 内部同样走 material.render() 保持一致。
+      const mat = this._installed[rec.material];
+      const src = mat && typeof mat.render === 'function' ? mat.render() : '';
+      face.innerHTML = SvgIsolate.isolate(src, rec.id + '-pf-');
+      inner.innerHTML = SvgIsolate.isolate(src, rec.id + '-pb-');
+      built = true;
+    };
+    const reduced = () => !!(typeof window !== 'undefined' && window.matchMedia &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+    tab.addEventListener('pointerdown', (e) => {
+      if (!rec.parentId) return;   // 撕角只对附着态（已挂到便签）贴纸生效
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault(); e.stopPropagation();
+      const content = el.querySelector('.bm-sticker-content');
+      const r = (content || el).getBoundingClientRect();
+      const w = r.width || 1, h = r.height || 1;
+      // 抓取点 = 左下角（撕角锚点）
+      const ax = 0, ay = h;
+      const pid = e.pointerId;
+      let active = true, lastGeo = null;
+
+      if (!reduced()) {
+        ensureBuilt();
+        layer.hidden = false;
+        el.classList.add('is-peeling');
+        this._playPeelSound('start');
+      }
+
+      const apply = (ev) => {
+        if (!active || ev.pointerId !== pid) return;
+        const g = peelGeometry({ w, h, ax, ay, px: ev.clientX - r.left, py: ev.clientY - r.top });
+        if (!g) return;
+        lastGeo = g;
+        if (reduced()) return;   // 降级：只记进度判定，不写视觉
+        // 行业结构（animacious）：正面裁掉翻起侧；背胶外层缩到翻起部分 bbox，
+        // 内层放全尺寸淡化图案并偏移 -bx/-by、裁到 part；镜像矩阵 rebase 到 bbox 角点。
+        face.style.clipPath = g.frontClip;
+        face.style.webkitClipPath = g.frontClip;
+        back.style.left = g.box.left + 'px';
+        back.style.top = g.box.top + 'px';
+        back.style.width = g.box.width + 'px';
+        back.style.height = g.box.height + 'px';
+        back.style.transform = g.backMatrix;
+        back.style.display = 'block';
+        inner.style.left = g.innerOffset.x + 'px';
+        inner.style.top = g.innerOffset.y + 'px';
+        inner.style.width = w + 'px';    // 内层是全尺寸图案，偏移后裁到翻起部分
+        inner.style.height = h + 'px';
+        inner.style.clipPath = g.backInnerClip;
+        inner.style.webkitClipPath = g.backInnerClip;
+      };
+      // 收尾统一清理：撕拉层的所有几何样式必须归零，否则残留的 clip/transform/box 会错位。
+      const reset = () => {
+        layer.hidden = true;
+        el.classList.remove('is-peeling');
+        face.style.clipPath = ''; face.style.webkitClipPath = '';
+        back.style.display = ''; back.style.transform = '';
+        back.style.left = ''; back.style.top = ''; back.style.width = ''; back.style.height = '';
+        inner.style.left = ''; inner.style.top = '';
+        inner.style.width = ''; inner.style.height = '';
+        inner.style.clipPath = ''; inner.style.webkitClipPath = '';
+      };
+      const finish = (ev) => {
+        if (!active || ev.pointerId !== pid) return;
+        active = false;
+        window.removeEventListener('pointermove', apply);
+        window.removeEventListener('pointerup', finish);
+        window.removeEventListener('pointercancel', cancel);
+        const detached = shouldDetach(lastGeo && lastGeo.progress);
+        // 先收起撕拉层再切状态，避免 _detachSticker 移 DOM 后残留覆盖层
+        reset();
+        if (detached) {
+          // 撕下＝取下：DOM 移回装饰层、坐标转绝对（撕角只对附着态显示，能撕下必为附着态）。
+          this._detachSticker(rec);
+          el.classList.add('just-peeled');
+          setTimeout(() => el.classList.remove('just-peeled'), 520);
+          this._playPeelSound('drop');
+          this._stickerNotice('已撕下');
+        } else {
+          this._playPeelSound('snap');
+        }
+      };
+      const cancel = (ev) => {
+        if (!active || ev.pointerId !== pid) return;
+        active = false;
+        window.removeEventListener('pointermove', apply);
+        window.removeEventListener('pointerup', finish);
+        window.removeEventListener('pointercancel', cancel);
+        reset();
+        this._playPeelSound('snap');
+      };
+      window.addEventListener('pointermove', apply);
+      window.addEventListener('pointerup', finish);
+      window.addEventListener('pointercancel', cancel);
+    });
+  },
+
+  /** 贴纸操作反馈：优先打到打字机屏幕（全屏绿屏闪，与 TRANSMITTING 同款设备语言），
+   *  短时长（1.1s）避免高频操作反复盖住画布；屏幕未挂载时回退 Toast。
+   *  文案刻意短——点阵等宽屏显下长句难读。 */
+  _stickerNotice(text) {
+    const ctrl = this._ctrl;
+    try {
+      if (ctrl && typeof ctrl._showScreenMsg === 'function') { ctrl._showScreenMsg(text, 1100); return; }
+    } catch (_) { /* 已卸载则回退 */ }
+    if (typeof Toast !== 'undefined') Toast.showToast(text, 'success');
+  },
+
+  /** 撕拉音效：Web Audio 合成，无外部资源（对齐 _playFeedSound 范式）。
+   *  start=纸纤维绷紧的沙沙、snap=未过阈值的短促回弹、drop=撕下落定的轻"啪"。
+   *  音量很低；resume 放在手势内保证自动播放策略下能出声。 */
+  _playPeelSound(phase) {
+    try {
+      const AC = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
+      if (!AC) return;
+      if (!this._peelAudioCtx) this._peelAudioCtx = new AC();
+      const ctx = this._peelAudioCtx;
+      if (ctx.state === 'suspended') { try { ctx.resume(); } catch (_) {} }
+      const now = ctx.currentTime;
+      const dur = phase === 'start' ? 0.18 : 0.09;
+      const buf = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * dur), ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i += 1) {
+        const t = i / d.length;
+        d[i] = (Math.random() * 2 - 1) * (phase === 'start' ? 1 - t : Math.pow(1 - t, 2));
+      }
+      const src = ctx.createBufferSource(); src.buffer = buf;
+      const filt = ctx.createBiquadFilter();
+      filt.type = phase === 'drop' ? 'lowpass' : 'bandpass';
+      filt.frequency.value = phase === 'drop' ? 900 : 3200;
+      const g = ctx.createGain();
+      g.gain.value = phase === 'start' ? 0.05 : 0.09;
+      g.gain.setValueAtTime(g.gain.value, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      src.connect(filt); filt.connect(g); g.connect(ctx.destination);
+      src.start(now); src.stop(now + dur + 0.01);
+    } catch (_) { /* 音频不可用时静默 */ }
   },
 
   /** 贴纸旋转：绕中心取角度增量（数学同便签 makeRotatable，含 ±180° 跳变归一、Shift 吸附 15°） */

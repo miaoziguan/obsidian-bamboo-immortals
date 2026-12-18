@@ -2567,7 +2567,7 @@ export const TypewriterFeature = {
         return;
       }
     } catch (_) { /* Toast 不可用则回退 */ }
-    try { if (this._el) this._showScreenMsg(text, 2600); } catch (_) { /* 已卸载则忽略 */ }
+    try { if (this._el) this._showScreenMsg(text, 5000); } catch (_) { /* 已卸载则忽略 */ }
   },
 
   /** 思维子弹模式：第二个机身键 = 把子弹图导出为 Markdown 并落库到 Vault（画中卷/子弹笔记/）。
@@ -3791,7 +3791,7 @@ export const TypewriterFeature = {
       if (!rec || rec.parentId === cid) return;
       if (mm._attachSticker(rec, card)) n++;
     });
-    if (n && typeof Toast !== 'undefined') Toast.showToast('已挂到便签（随之移动/旋转/缩放）', 'success');
+    if (n) this._showScreenMsg('已贴到便签', 1100);
     this._updateSelBar();
     return n;
   },
@@ -3808,7 +3808,7 @@ export const TypewriterFeature = {
       if (!rec || !rec.parentId) return;
       if (mm._detachSticker(rec)) n++;
     });
-    if (n && typeof Toast !== 'undefined') Toast.showToast('已从便签取下', 'success');
+    if (n) this._showScreenMsg('已从便签取下', 1100);
     this._updateSelBar();
     return n;
   },

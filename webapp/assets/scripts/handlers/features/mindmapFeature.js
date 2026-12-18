@@ -1254,7 +1254,9 @@ export const MindmapFeature = {
     }, this.SAVE_DEBOUNCE);
   },
 
-  /** 落盘失败的用户可见提示（子弹档无屏幕消息条，Toast 优先） */
+  /** 落盘失败的用户可见提示。
+   *  Toast 优先（不依赖画中卷是否仍挂载，覆盖重载/切档窗口），回退到屏幕消息条（就近、机身内呈现）。
+   *  屏幕消息条经 ctrl 取用——与 _msg() 同一出口，三档失败提示通道由此统一。 */
   _showSaveFailed() {
     const text = '思维子弹保存失败，请检查 vault 写入权限';
     try {
@@ -1262,7 +1264,12 @@ export const MindmapFeature = {
         Toast.showToast(text, 'error');
         return;
       }
-    } catch (_) { /* Toast 不可用则仅记日志 */ }
+    } catch (_) { /* Toast 不可用则回退 */ }
+    try {
+      if (this._ctrl && typeof this._ctrl._showScreenMsg === 'function') {
+        this._ctrl._showScreenMsg(text, 5000);
+      }
+    } catch (_) { /* 已卸载则忽略 */ }
     console.error('[Mindmap] ' + text);
   },
   /** 读档失败提示：与「保存失败」分开——此时已暂停自动落盘，提示语要说明这一点。 */
@@ -1273,7 +1280,12 @@ export const MindmapFeature = {
         Toast.showToast(text, 'error');
         return;
       }
-    } catch (_) { /* Toast 不可用则仅记日志 */ }
+    } catch (_) { /* Toast 不可用则回退 */ }
+    try {
+      if (this._ctrl && typeof this._ctrl._showScreenMsg === 'function') {
+        this._ctrl._showScreenMsg(text, 5000);
+      }
+    } catch (_) { /* 已卸载则忽略 */ }
     console.error('[Mindmap] ' + text);
   },
 

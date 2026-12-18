@@ -2678,7 +2678,9 @@
 .bm-market-drawer {
   /* 顶部让出工具行（缩放条 / 便签组名与窗口切换控件），抽屉整体矮一截，避免遮挡 */
   position: absolute; top: 52px; right: 0; bottom: 0; width: 360px; max-width: 88%;
-  background: var(--card-bg, #1b1b1b); color: var(--text-primary, #eee);
+  /* 必须不透明：--card-bg 在亮/暗主题都是 60% alpha，底下便签正文会透上来叠成「幽灵字」；
+     --bamboo-popup-bg 是项目专为浮层准备的不透明 token（variables.css 注释同款用途）。 */
+  background: var(--bamboo-popup-bg, #1b1b1b); color: var(--text-primary, #eee);
   border-left: 1px solid var(--border-light, rgba(255,255,255,.08));
   /* 不加投影：平铺贴合更干净；关闭态用 visibility 彻底隐藏，避免边缘/背景泄漏成一条「阴影」 */
   transform: translateX(101%); visibility: hidden;
@@ -2705,28 +2707,70 @@
 .bm-market-close:hover, .bm-market-refresh:hover { background: rgba(var(--black-rgb, 0,0,0), .06); color: var(--text-primary, #eee); }
 .bm-market-close:hover { transform: rotate(90deg); }
 .bm-market-close:focus-visible, .bm-market-refresh:focus-visible { outline: 2px solid var(--bamboo-primary, #7d9b6a); outline-offset: 2px; }
+/* 搜索条：常驻在 head 与 body 之间（body 每次筛选重绘会整块替换 innerHTML，放里面必丢焦点）。
+   结果数用 aria-live 播报，筛选/搜索后始终可见，避免「素材变少」被误读成数据丢失。 */
+.bm-market-searchbar {
+  flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-6);
+  padding: var(--space-10) var(--space-10) 0;
+}
+.bm-market-search {
+  flex: 1 1 auto; min-width: 0; box-sizing: border-box;
+  font: 400 var(--bm-type-fixed-13)/1.5 var(--font-family);
+  padding: var(--space-6) var(--space-8);
+  border: 1px solid rgba(var(--black-rgb),.14); border-radius: var(--radius-2xs);
+  background: rgba(var(--black-rgb),.02); color: var(--text-primary, #2b2b2b); outline: none;
+}
+.bm-market-search::placeholder { color: rgba(var(--black-rgb),.38); }
+.bm-market-search:focus { border-color: var(--bamboo-primary, #7d9b6a); }
+.bm-market-search-clear {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; border: 0; border-radius: 50%;
+  background: rgba(var(--black-rgb),.06); color: rgba(var(--black-rgb),.6);
+  font-size: var(--bm-type-fixed-13); line-height: 1; cursor: pointer;
+}
+.bm-market-search-clear[hidden] { display: none; }
+.bm-market-result-count {
+  flex: 0 0 auto; font: 500 var(--bm-type-fixed-11)/1.4 var(--font-family);
+  color: rgba(var(--black-rgb),.5); white-space: nowrap;
+}
+.bm-market-clear-all {
+  display: block; margin: var(--space-8) auto 0; padding: var(--space-5) var(--space-12);
+  border: 1px solid rgba(var(--black-rgb),.14); border-radius: var(--radius-pill);
+  background: transparent; color: rgba(var(--black-rgb),.65);
+  font: 500 var(--bm-type-fixed-11)/1.4 var(--font-family); cursor: pointer;
+}
+.bm-market-clear-all:hover { background: rgba(var(--black-rgb),.05); }
 .bm-market-body { flex: 1 1 auto; overflow-y: auto; padding: var(--space-10); }
 .market-loading, .market-empty { padding: var(--space-24) var(--space-12); color: rgba(var(--white-rgb),.5); font-size: var(--bm-type-fixed-13); text-align: center; }
 .bm-market-body .market-list { display: flex; flex-direction: column; gap: var(--space-10); }
-/* 形态筛选：细分段控件 —— 一个圆角描边框 + 竖线分隔（是「一个控件」而非三个按钮）；
-   激活段＝柔绿浅底 + 竹绿字（不用实心重绿，避免过沉）；计数小一号、降透明度 */
+/* 形态筛选：分段式胶囊（segmented track）—— 与 display.css 的预设分段控件同一规范。
+   一条浅底轨道 + 透明分段 + 选中项实心主色 pill 浮起；比一排独立描边按钮更紧凑、更像一个控件。
+   换行友好：轨道 flex-wrap:wrap，形态多到放不下时自然折行（每行仍在同一轨道内），
+   不像旧 segmented 的「一体边框 + 竖线」在折行处留孤立竖线、也不像 nowrap 会裁掉末尾 chip。
+   全部走 token：轨道 --btn-secondary-bg / --border-light、分段 --text-secondary、
+   hover --btn-secondary-hover、激活 --bamboo-primary + 白字 + --bamboo-glow-xs。
+   暗色由 variables.css 对同名 token 的重映射自动适配，无需再写 .dark 覆盖。 */
 .bm-market-filters {
-  display: inline-flex; flex-wrap: nowrap; align-items: stretch;
-  margin: 0 0 var(--space-12); max-width: 100%;
-  border: 1px solid rgba(var(--black-rgb),.14); border-radius: var(--radius-9);
-  background: rgba(var(--black-rgb),.02); overflow: hidden;
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+  padding: var(--space-3); margin: 0 0 var(--space-12); max-width: 100%;
+  background: var(--btn-secondary-bg); border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm); overflow: visible;
 }
 .bm-market-chip {
-  display: inline-flex; align-items: center; gap: var(--space-4);
-  padding: var(--space-5) var(--space-12); margin: 0; border: 0; background: transparent;
-  color: rgba(var(--black-rgb),.55); font: 500 12px/1.2 var(--font-family);
-  cursor: pointer; transition: background var(--duration-instant), color var(--duration-instant);
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-4);
+  min-height: 26px; padding: var(--space-3) var(--space-10); margin: 0;
+  border: 0; border-radius: var(--radius-2xs);
+  background: transparent; color: var(--text-secondary);
+  font: 500 var(--bm-type-fixed-12)/1.2 var(--font-family);
+  cursor: pointer; transition: background var(--duration-instant), color var(--duration-instant), box-shadow var(--duration-instant);
 }
-.bm-market-chip + .bm-market-chip { border-left: 1px solid rgba(var(--black-rgb),.12); }
-.bm-market-chip:hover { background: rgba(var(--black-rgb),.05); color: rgba(var(--black-rgb),.78); }
-.bm-market-chip.is-active { background: rgba(125,155,106,.16); color: #5f7d4f; }
-.bm-market-chip-count { font-size: var(--bm-type-fixed-11); opacity: .6; }
-.bm-market-chip.is-active .bm-market-chip-count { opacity: .85; }
+.bm-market-chip:hover { background: var(--btn-secondary-hover); color: var(--text-primary); }
+.bm-market-chip.is-active {
+  background: var(--bamboo-primary); color: var(--text-on-accent);
+  font-weight: 600; box-shadow: var(--bamboo-glow-xs);
+}
+.bm-market-chip-count { font-size: var(--bm-type-fixed-11); color: var(--text-tertiary); }
+.bm-market-chip.is-active .bm-market-chip-count { color: inherit; }
 /* 系列分组：按 manifest 的 series 字段归拢（无 series 的归入「其他素材」），组头可折叠 */
 .bm-market-group { margin: 0 0 var(--space-14); }
 .bm-market-group:last-child { margin-bottom: 0; }
@@ -2753,7 +2797,10 @@
 .bm-market-body .market-card { display: flex; gap: var(--space-10); align-items: stretch; background: rgba(var(--black-rgb),.03); border: 1px solid var(--border-light, rgba(0,0,0,.1)); border-radius: var(--radius-sm); padding: var(--space-8); }
 .bm-market-body .market-card.installed { border-color: rgba(31,150,90,.45); cursor: grab; }
 .bm-market-body .market-card.installed:active { cursor: grabbing; }
-.bm-market-thumb { flex: 0 0 auto; width: 96px; height: 96px; border-radius: var(--radius-xs); overflow: hidden; background: rgba(var(--black-rgb),.03); display: flex; align-items: center; justify-content: center; }
+/* 缩略图弹性：96px 固定值在 360px 抽屉里太占正文（「可更新」双按钮时正文只剩 ~148px）。
+   clamp 让常宽保持 96px、窄容器（max-width:88% 生效时）收到 64px；
+   aspect-ratio 保证正方形，内部 svg/img 的 100% 规则自然跟随。 */
+.bm-market-thumb { flex: 0 0 clamp(64px, 26%, 96px); width: auto; height: auto; aspect-ratio: 1; border-radius: var(--radius-xs); overflow: hidden; background: rgba(var(--black-rgb),.03); display: flex; align-items: center; justify-content: center; }
 /* 缩略图内的 SVG 强制填满：素材若漏写尺寸（或被优化工具删掉 width/height），
    浏览器会退回固有尺寸（= viewBox 像素）而被 overflow:hidden 裁成「放大错位」。
    与画布的 .bm-sticker svg 兜底规则对齐，把这类问题从插件侧一并消掉。 */
@@ -2763,9 +2810,13 @@
 .bm-market-thumb-empty { color: rgba(var(--black-rgb),.35); font-size: var(--bm-type-fixed-12); }
 .bm-market-body .market-card-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); }
 .bm-market-body .market-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-6); }
-.bm-market-body .market-card-name { font-weight: 600; font-size: var(--bm-type-fixed-13); }
+/* 信息层级：名字是可牺牲项（长名省略号），徽章尤其「可更新」是状态提示必须完整可见，
+   故徽章 flex-shrink:0 + nowrap，名字 min-width:0 参与省略。 */
+.bm-market-body .market-card-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: var(--bm-type-fixed-13); }
 .bm-material-type { font-size: var(--bm-type-fixed-11); padding: var(--space-1) var(--space-6); border-radius: var(--radius-pill); background: rgba(var(--black-rgb),.06); }
-.bm-market-body .market-card-author { font-size: var(--bm-type-fixed-11); color: rgba(var(--black-rgb),.5); }
+.bm-market-body .market-card-head .bm-material-type,
+.bm-market-body .market-card-head .market-update-badge { flex: 0 0 auto; white-space: nowrap; }
+.bm-market-body .market-card-author { font-size: var(--bm-type-fixed-11); color: rgba(var(--black-rgb),.5); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bm-market-hint { margin-top: var(--space-6); font-size: var(--bm-type-fixed-11); color: #1c7a4a; }
 .bm-market-body .market-card-actions { flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-6); }
 /* 素材市场操作按钮：圆形图标按钮（下载/更新/删除/不可用），与画中卷整体圆钮风格统一 */
@@ -2801,11 +2852,14 @@
 :host(.dark) .bm-market-group-head { color: var(--text-primary, #eee); }
 :host(.dark) .bm-market-group-head:hover { background: rgba(var(--white-rgb),.06); }
 :host(.dark) .bm-market-group-count { background: rgba(var(--white-rgb),.12); color: rgba(var(--white-rgb),.7); }
-:host(.dark) .bm-market-filters { border-color: rgba(var(--white-rgb),.16); background: rgba(var(--white-rgb),.04); }
-:host(.dark) .bm-market-chip { color: rgba(var(--white-rgb),.62); }
-:host(.dark) .bm-market-chip + .bm-market-chip { border-left-color: rgba(var(--white-rgb),.14); }
-:host(.dark) .bm-market-chip:hover { background: rgba(var(--white-rgb),.08); color: rgba(var(--white-rgb),.85); }
-:host(.dark) .bm-market-chip.is-active { background: rgba(125,155,106,.28); color: #a8c497; }
+/* 暗色：容器边框已随分段控件一起移除，改由每个 chip 自带描底；激活态补柔绿描边与亮态呼应 */
+:host(.dark) .bm-market-search { border-color: rgba(var(--white-rgb),.16); background: rgba(var(--white-rgb),.04); color: var(--text-primary, #eee); }
+:host(.dark) .bm-market-search::placeholder { color: rgba(var(--white-rgb),.34); }
+:host(.dark) .bm-market-search:focus { border-color: #a8c497; }
+:host(.dark) .bm-market-search-clear { background: rgba(var(--white-rgb),.1); color: rgba(var(--white-rgb),.7); }
+:host(.dark) .bm-market-result-count { color: rgba(var(--white-rgb),.55); }
+:host(.dark) .bm-market-clear-all { border-color: rgba(var(--white-rgb),.16); color: rgba(var(--white-rgb),.7); }
+:host(.dark) .bm-market-clear-all:hover { background: rgba(var(--white-rgb),.08); }
 :host(.dark) .bm-market-body .market-card { background: rgba(var(--white-rgb),.04); border-color: rgba(var(--white-rgb),.08); }
 :host(.dark) .bm-market-body .market-card.installed { border-color: rgba(127,214,160,.5); }
 :host(.dark) .bm-market-thumb { background: rgba(var(--white-rgb),.04); }
@@ -2860,7 +2914,10 @@
 .bm-sticker.selected {
   outline: none;
 }
-.bm-sticker svg, .bm-sticker > div:not(.bm-sticker-menu), .bm-sticker-content, .bm-sticker-content > div { width: 100%; height: 100%; display: block; }
+/* 注意：必须排除 .bm-sticker-peel —— 此规则特异性 (0,2,1) 高于 .bm-sticker-peel[hidden] (0,2,0)，
+   若不排除会把撕拉层的 display:none 覆盖成 block，导致 face 完整 SVG 一直叠在 content 上
+   （撕下后贴纸双层重影，实测 2026-12-18）。 */
+.bm-sticker svg, .bm-sticker > div:not(.bm-sticker-menu):not(.bm-sticker-peel), .bm-sticker-content, .bm-sticker-content > div { width: 100%; height: 100%; display: block; }
 /* 【离屏跳过渲染】放在「内容层」而非 .bm-sticker：
    content-visibility 会**始终**施加 paint containment（裁剪溢出），若加在外层，
    会把位于 -8px 外侧的 4 角手柄（↻ / ⇲ / ⋯）裁掉。内容层只装 SVG，裁剪无影响；
@@ -2920,6 +2977,93 @@
 .bm-sticker-mi-del { color: #ff8f7a; }
 .bm-sticker-mi-del:hover { background: rgba(255,90,70,.16); color: #ffb0a0; }
 /* 翻转（左下）手柄：切换水平/垂直镜像，仅作用于内容层，不波及旋转与四角手柄 */
+
+/* ===== 贴纸拟物撕拉 =====
+   结构对齐 animacious.com/sticker-peel（原型实测：深底贴纸上「淡化半透背胶」不割裂）：
+     .bm-sticker-peel          撕拉总层（内容层兄弟，绝不碰外层 transform 唯一真源）
+       .bm-sticker-peel-face   正面全尺寸，JS 裁掉翻起侧
+       .bm-sticker-peel-back   背胶「外层」＝翻起部分 bbox，transform-origin:0 0，JS 写位置/尺寸/镜像
+         .bm-sticker-peel-inner  全尺寸淡化图案，JS 偏移 -bx/-by 并裁到翻起部分
+   背胶是「同一张纸翻过来透光」：淡化半透的原图（原型验证过，深底白字贴纸上不会盖字成白补丁）。 */
+.bm-sticker-peel { position: absolute; inset: 0; pointer-events: none; z-index: 4; }
+.bm-sticker-peel[hidden] { display: none; }
+.bm-sticker-peel-face {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+}
+.bm-sticker-peel-face svg { width: 100%; height: 100%; display: block; }
+/* 背胶外层：只占翻起部分的 bbox（位置/尺寸由 JS 写），镜像绕左上角，溢出裁剪 + 投影 */
+.bm-sticker-peel-back {
+  position: absolute; overflow: hidden; transform-origin: 0 0; pointer-events: none;
+  filter: drop-shadow(0 4px 6px rgba(var(--deep-rgb), .25)) drop-shadow(0 1px 1px rgba(var(--deep-rgb), .2));
+}
+.bm-sticker-peel-back[hidden] { display: none; }
+/* 背胶内层：全尺寸淡化半透图案。grayscale+亮度+低对比 + opacity 让字淡化透光，
+   和正面是同一图案的延续，而非切断文字的纯色补丁。 */
+.bm-sticker-peel-inner {
+  position: absolute; width: 100%; height: 100%;
+  /* 「似透非透」：.95 几乎不透光、只留一丝隐约的透光感（.62 太透发虚、.88 仍偏透）。 */
+  filter: grayscale(1) brightness(1.35) contrast(.6);
+  opacity: .95;
+}
+.bm-sticker-peel-inner svg { width: 100%; height: 100%; display: block; }
+/* 撕拉期间盖住原内容，避免两层 SVG 叠出重影；外层 transform 不动 */
+.bm-sticker.is-peeling .bm-sticker-content { visibility: hidden; }
+
+/* ===== 撕角：贴纸左下角翘起的一小片纸角（物理卷角，而非 UI 按钮/徽章）=====
+   行业做法是「介质本身即提示」：贴纸可撕由纸的卷角 + 折痕阴影 + 背胶色表达，
+   不再另贴一颗绿色圆钮（那是 UI chrome，和纸本语言冲突）。
+   按需显示（方向 B）：未选中/未悬停时平躺无痕，多张贴纸同屏不至于满屏卷角沦为装饰噪音；
+   选中或悬停时才露出（与 ↻/⇲/⋯ 手柄同一套按需露出逻辑）。
+   只对附着态显示（_applyStickerBox 控制 hidden；撕下=取下，自由态没有可撕的对象）。
+   拖动逻辑不变：按住此角向内拖触发撕拉（折痕几何见 utils/stickerPeel.js）。
+   结构：按钮本身承载投影（filter），::after 画三角（clip-path）—— clip-path 与 filter 若同在
+   一个元素上，Chromium 会把投影一并裁掉（实测阴影像素 24 vs 230），故拆成父子两层。 */
+.bm-sticker-peel-tab {
+  position: absolute; left: 0; bottom: 0; width: 24px; height: 24px; padding: 0; border: 0;
+  min-width: 0; min-height: 0;          /* 压过全局 :where(button) 的 44px 触控地板 */
+  background: transparent;
+  filter: drop-shadow(1px -1px 1.5px rgba(var(--deep-rgb), .4));
+  cursor: grab; opacity: 0; pointer-events: none;
+  transition: opacity var(--duration-instant) ease; z-index: 3;
+  touch-action: none; -webkit-appearance: none; appearance: none;
+}
+.bm-sticker-peel-tab::after {
+  content: ''; position: absolute; inset: 0;
+  /* 卷角三角：左下角一半（左上→左下→右下），对角线即折痕；浅暖纸背色 + 折痕侧压暗 */
+  clip-path: polygon(0 0, 0 100%, 100% 100%);
+  background: linear-gradient(45deg, rgba(var(--white-rgb),.97) 0%, rgba(var(--white-rgb),.86) 55%, rgba(var(--deep-rgb),.14) 100%);
+}
+.bm-sticker-peel-tab[hidden] { display: none; }
+.bm-sticker.selected .bm-sticker-peel-tab,
+.bm-sticker:hover .bm-sticker-peel-tab { opacity: 1; pointer-events: auto; }
+.bm-sticker-peel-tab:active { cursor: grabbing; }
+/* 撕拉进行中隐藏撕角：手指已经移开，留着会和翻起的背胶叠在一起 */
+.bm-sticker.is-peeling .bm-sticker-peel-tab { opacity: 0; pointer-events: none; }
+
+/* 浮起态（自由贴纸＝撕下后待贴回）：半透明白底 + 更大投影，像没贴牢的贴纸 */
+.bm-sticker.bm-sticker-loose {
+  filter: var(--bm-sticker-shadow, drop-shadow(0 4px 10px rgba(var(--deep-rgb), .22)));
+}
+:host(.dark) .bm-sticker.bm-sticker-loose {
+  filter: var(--bm-sticker-shadow, drop-shadow(0 4px 10px rgba(var(--black-rgb), .42)));
+}
+.bm-sticker.just-peeled { animation: bm-sticker-settle .5s cubic-bezier(.34,1.56,.64,1); }
+@keyframes bm-sticker-settle {
+  0% { translate: 0 -14px; rotate: -6deg; scale: 1.08; }
+  100% { translate: 0 0; rotate: 0deg; scale: 1; }
+}
+
+/* 贴回压平：从浮起态贴回便签的一次性动画 */
+.bm-sticker.just-stuck { animation: bm-sticker-stick .42s cubic-bezier(.34,1.4,.64,1); }
+@keyframes bm-sticker-stick {
+  0% { scale: 1.06; filter: drop-shadow(0 8px 18px rgba(var(--deep-rgb), .3)); }
+  100% { scale: 1; }
+}
+/* reduced-motion：撕拉折痕动画、落定/贴回弹簧一律关闭，功能（撕下/贴回）照常 */
+@media (prefers-reduced-motion: reduce) {
+  .bm-sticker.just-peeled, .bm-sticker.just-stuck { animation: none; }
+  .bm-sticker-peel-tab { transition: none; }
+}
 
 /* 缩放条「素材市场」入口：区别于缩放按钮的强调色 */
 .tw-zoom-bar .tw-zoom-market { color: var(--accent, #6fae8f); }

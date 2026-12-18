@@ -145,3 +145,62 @@ describe('思维子弹档保存错误面', () => {
     }
   });
 });
+
+// 三档失败提示通道一致性回归锁。
+// 上面那个 describe 把 _showSaveFailed 换成了 jest.fn()，测不到真身；这里重新加载干净实例，
+// 验证 mindmap 失败提示在 Toast 不可用时确实回退到绿屏消息条（与便签/写作档同一出口），
+// 且停留时长 5000ms 与 error Toast 对齐（行业 4-6s 区间）。
+describe('失败提示的绿屏回退（三档一致性）', () => {
+  const consoleErr = jest.spyOn(console, 'error').mockImplementation(() => {});
+  let savedToast;
+  let mm;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    savedToast = global.Toast;
+    ({ MindmapFeature: mm } = loadModule(
+      'handlers/features/mindmapFeature.js', ['MindmapFeature'], { TypewriterStore: STORE }
+    ));
+    mm._ctrl = { _showScreenMsg: jest.fn() };
+  });
+
+  afterEach(() => {
+    if (savedToast === undefined) delete global.Toast;
+    else global.Toast = savedToast;
+  });
+
+  afterAll(() => consoleErr.mockRestore());
+
+  test('保存失败 + Toast 不可用 → 回退绿屏消息条，5000ms', () => {
+    delete global.Toast;
+    mm._showSaveFailed();
+    expect(mm._ctrl._showScreenMsg).toHaveBeenCalledWith(
+      '思维子弹保存失败，请检查 vault 写入权限', 5000
+    );
+  });
+
+  test('读档失败 + Toast 不可用 → 回退绿屏消息条，5000ms', () => {
+    delete global.Toast;
+    mm._showLoadFailed();
+    expect(mm._ctrl._showScreenMsg).toHaveBeenCalledWith(
+      expect.stringContaining('读取失败'), 5000
+    );
+  });
+
+  test('Toast 可用 → 只走 Toast，绿屏不重复提示', () => {
+    const showToast = jest.fn();
+    global.Toast = { showToast };
+    mm._showSaveFailed();
+    expect(showToast).toHaveBeenCalledWith(
+      '思维子弹保存失败，请检查 vault 写入权限', 'error'
+    );
+    expect(mm._ctrl._showScreenMsg).not.toHaveBeenCalled();
+  });
+
+  test('ctrl 已卸载（无 _showScreenMsg）→ 不抛错，仅记日志', () => {
+    delete global.Toast;
+    mm._ctrl = null;
+    expect(() => mm._showSaveFailed()).not.toThrow();
+    expect(consoleErr).toHaveBeenCalled();
+  });
+});

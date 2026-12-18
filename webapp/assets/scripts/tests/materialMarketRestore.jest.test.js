@@ -118,4 +118,29 @@ describe('素材市场重启恢复', () => {
       expect(ctrl._notes[0].paper).toBe('测试皮肤');   // 关键：未注册时也不回落 plain
     } finally { cleanup(); }
   });
+
+  test('中键按下贴纸：不吞事件、不启动拖拽（让位画布平移）', () => {
+    const { MaterialMarket, cleanup } = setup({}, {});
+    try {
+      const sticker = document.createElement('div');
+      sticker.className = 'bm-sticker';
+      document.body.appendChild(sticker);
+      const ctrl = {
+        _hand: null,
+        _selected: new Set(),
+        _selectOnly: jest.fn(),
+        _toggleSelect: jest.fn(),
+        _startGroupDrag: jest.fn(),
+      };
+      MaterialMarket._makeStickerDraggable(ctrl, sticker, { parentId: null });
+      const e = new window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 1 });
+      Object.defineProperty(e, 'pointerId', { value: 1 });
+      Object.defineProperty(e, 'pointerType', { value: 'mouse' });
+      sticker.dispatchEvent(e);
+      expect(e.defaultPrevented).toBe(false);
+      expect(ctrl._startGroupDrag).not.toHaveBeenCalled();
+      expect(ctrl._selectOnly).not.toHaveBeenCalled();
+      sticker.remove();
+    } finally { cleanup(); }
+  });
 });

@@ -1224,3 +1224,120 @@ describe('单条连线新增/删除可撤销', () => {
     expect(c._undoStack.push).toHaveBeenCalledTimes(1);
   });
 });
+
+// 中键（滚轮键）拖动画布：卡片不得自身漂移。
+// 历史 bug：makeDraggable 的 pointerdown 只让位空格/抓手，漏了中键 → 卡片的 startGroupDrag
+// 先于根节点的 CanvasGestures 启动，与画布平移叠加，写坏 left/top（数据坐标漂移）。
+describe('中键拖动画布：卡片不起自身拖拽', () => {
+  function firePointer(el, button) {
+    const e = new window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button });
+    Object.defineProperty(e, 'pointerId', { value: 1 });
+    Object.defineProperty(e, 'pointerType', { value: 'mouse' });
+    el.dispatchEvent(e);
+    return e;
+  }
+
+  test('中键按下：不选中、不启动拖拽、不吞事件；左键仍照常拖拽', () => {
+    const card = document.createElement('div');
+    card.className = 'tw-card';
+    card.dataset.id = 'middle-drag';
+    card.style.left = '10px';
+    const ctrl = { _hand: null, _selected: new Set(), _selectOnly: jest.fn(), _toggleSelect: jest.fn() };
+    CardInteractions.makeDraggable({ state: {}, ctrl }, card);
+    const drag = jest.spyOn(CardInteractions, 'startGroupDrag').mockImplementation(() => {});
+
+    const middle = firePointer(card, 1);
+    expect(middle.defaultPrevented).toBe(false);   // 不吞事件，才能冒泡到画布手势去平移
+    expect(drag).not.toHaveBeenCalled();
+    expect(ctrl._selectOnly).not.toHaveBeenCalled();
+    expect(ctrl._selected.size).toBe(0);
+    expect(card.style.left).toBe('10px');
+
+    // 对照：左键不受影响，照常起拖拽
+    firePointer(card, 0);
+    expect(drag).toHaveBeenCalledTimes(1);
+    expect(ctrl._selectOnly).toHaveBeenCalledTimes(1);
+    drag.mockRestore();
+  });
+});
+
+// 贴纸拖拽松手：落点（贴纸中心）落在便签内 → 自动挂到该便签（「松手即贴」）。
+// 只认松手那一刻、不认拖动中途；可经「取下」回到自由态。
+describe('贴纸拖拽：落点在便签内自动挂', () => {
+  function setup() {
+    const canvas = document.createElement('div');
+    document.body.appendChild(canvas);
+    const card = document.createElement('div');
+    card.className = 'tw-card';
+    card.dataset.id = 'n1';
+    card.style.left = '100px'; card.style.top = '100px';
+    card.style.zIndex = '1';
+    Object.defineProperty(card, 'offsetWidth', { value: 200, configurable: true });
+    Object.defineProperty(card, 'offsetHeight', { value: 200, configurable: true });
+    canvas.appendChild(card);
+
+    const sticker = document.createElement('div');
+    sticker.className = 'bm-sticker';
+    sticker.style.left = '10px'; sticker.style.top = '10px';
+    canvas.appendChild(sticker);
+
+    const rec = { id: 's1', material: 'm', x: 10, y: 10, w: 50, h: 50, parentId: null, el: sticker };
+    const attach = jest.fn(() => true);
+    const mm = { recForEl: () => rec, _attachSticker: attach, _saveStickers: jest.fn() };
+    const ctrl = {
+      _canvas: canvas, _materialMarket: mm, _zTop: 0,
+      _selected: new Set([sticker]),
+      _undoStack: { push: jest.fn() },
+      _scheduleRenderLinks: jest.fn(), _measureCard: jest.fn(),
+      _scheduleSave: jest.fn(), _scheduleCull: jest.fn(), _pinOnly: jest.fn(),
+    };
+    return { canvas, card, sticker, rec, attach, ctrl, restore: () => canvas.remove() };
+  }
+
+  function dragBy(ctrl, sticker, dx, dy) {
+    const e = { clientX: 0, clientY: 0, target: sticker, shiftKey: false, preventDefault: jest.fn() };
+    CardInteractions.startGroupDrag({ state: {}, ctrl }, e, sticker);
+    const move = new Event('pointermove');
+    move.clientX = dx; move.clientY = dy;
+    document.dispatchEvent(move);
+    const up = new Event('pointerup');
+    document.dispatchEvent(up);
+  }
+
+  test('落点在便签内 → 调 _attachSticker 挂上', () => {
+    const { card, sticker, rec, attach, ctrl, restore } = setup();
+    try {
+      // 贴纸 (10,10) 50×50 中心 (35,35)；拖 (200,200) → 新中心 (235,235) 落在便签 (100..300) 内
+      dragBy(ctrl, sticker, 200, 200);
+      expect(attach).toHaveBeenCalledTimes(1);
+      expect(attach).toHaveBeenCalledWith(rec, card);
+    } finally { restore(); }
+  });
+
+  test('落点在便签外 → 不挂', () => {
+    const { sticker, attach, ctrl, restore } = setup();
+    try {
+      // 拖 (10,10) → 新中心 (45,45) 在便签 (100..300) 之外
+      dragBy(ctrl, sticker, 10, 10);
+      expect(attach).not.toHaveBeenCalled();
+    } finally { restore(); }
+  });
+
+  test('_cardUnderPoint 取最上层（z 最高）的便签', () => {
+    const { canvas, ctrl, restore } = setup();
+    try {
+      const top = document.createElement('div');
+      top.className = 'tw-card';
+      top.style.left = '150px'; top.style.top = '150px'; top.style.zIndex = '9';
+      Object.defineProperty(top, 'offsetWidth', { value: 100, configurable: true });
+      Object.defineProperty(top, 'offsetHeight', { value: 100, configurable: true });
+      canvas.appendChild(top);
+      // (180,180) 同时落在两张便签内（底卡 100..300 / 顶卡 150..250）
+      expect(CardInteractions._cardUnderPoint(ctrl, 180, 180)).toBe(top);
+      // (120,120) 只在底卡内
+      expect(CardInteractions._cardUnderPoint(ctrl, 120, 120).dataset.id).toBe('n1');
+      // (50,50) 都不在
+      expect(CardInteractions._cardUnderPoint(ctrl, 50, 50)).toBeNull();
+    } finally { restore(); }
+  });
+});

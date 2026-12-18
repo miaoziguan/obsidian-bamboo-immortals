@@ -1033,6 +1033,10 @@ export const CardInteractions = {
       // 卡片触点本就不进 CanvasGestures 的 ptrs；若这里不拦，会「卡片拖拽 + 画布平移」同时发生
       // （卡片 pointerdown 在卡片上先于根节点的 CanvasGestures 触发）。
       if (ctrl._hand && ctrl._hand.state && (ctrl._hand.state.handTool || ctrl._hand.state.spaceDown)) return;
+      // 中键（滚轮键）= 画布平移意图，必须在卡片这一层早退：卡片 pointerdown 先于根节点的
+      // CanvasGestures 触发，若不拦则「卡片拖拽 + 画布平移」同时生效，卡片相对画布漂移
+      // （startGroupDrag 会 preventDefault 并改 left/top，平移又改 view，两者叠加）。
+      if (e.pointerType === 'mouse' && e.button === 1) return;
       // 点任务卡清单（整行，含复选框与文字）：交给原生 toggle，不起拖拽、不进编辑、不改选区
       if (e.target.closest('.tw-task-row')) return;
       // 双击 → 编辑：原生 dblclick 被 startGroupDrag 的 e.preventDefault() 抑制，这里手动判定。
@@ -1134,6 +1138,7 @@ export const CardInteractions = {
       if (typeof DragPerf !== 'undefined' && DragPerf) DragPerf.end();
       if (moved && dragSet) {
         let stickerMoved = false;
+        const autoAttached = [];
         dragSet.forEach((d) => {
           // 拖拽期位移在 --tw-drag-* 上，这里一次性提交为 left/top 并清空变量
           // （顺序不可反：先写 left/top 再清变量，避免视觉闪回。
@@ -1145,7 +1150,17 @@ export const CardInteractions = {
           d.el.style.removeProperty('--tw-drag-y');
           if (d.el.classList && d.el.classList.contains('bm-sticker')) {
             const rec = mm && mm.recForEl(d.el);
-            if (rec) { rec.x = nx; rec.y = ny; stickerMoved = true; }
+            if (rec) {
+              rec.x = nx; rec.y = ny; stickerMoved = true;
+              // 自动挂：松手落点（贴纸中心）落在某张便签内 → 挂到该便签（「松手即贴」）。
+              // 只认松手那一刻、不认拖动中途（避免路过便签就被吸走）。可经「取下」回到自由态。
+              const sw = Number(rec.w) || d.el.offsetWidth || 0;
+              const sh = Number(rec.h) || d.el.offsetHeight || 0;
+              const card = CardInteractions._cardUnderPoint(ctrl, nx + sw / 2, ny + sh / 2);
+              if (card && rec.parentId !== (card.dataset.id || null) && mm._attachSticker(rec, card)) {
+                autoAttached.push(card);
+              }
+            }
           } else {
             const id = d.el.dataset && d.el.dataset.id;
             if (id) ctrl._notes = WritingDoc.setPos(ctrl._notes, id, nx, ny);
@@ -1155,6 +1170,10 @@ export const CardInteractions = {
         dragSet.forEach((d) => { if (d.el.classList && !d.el.classList.contains('bm-sticker')) ctrl._measureCard(d.el); });
         ctrl._scheduleRenderLinks();   // 便签移动，连线端点跟随
         if (mm && stickerMoved) mm._saveStickers();
+        if (autoAttached.length) {
+          try { if (ctrl && typeof ctrl._showScreenMsg === 'function') ctrl._showScreenMsg('已贴到便签', 1100); }
+          catch (_) { /* 屏幕未挂载则忽略通知，不影响已完成的挂载 */ }
+        }
       }
       primaryEl.classList.remove('dragging');
       primaryEl.style.willChange = '';
@@ -1199,6 +1218,27 @@ export const CardInteractions = {
     document.addEventListener('pointermove', onMove);
     document.addEventListener('pointerup', onUp);
     document.addEventListener('pointercancel', onUp);
+  },
+
+  /** 画布内容坐标 (x,y) 落在哪张便签内（取 z 最高、即最上层的那张）；无则 null。
+   *  用卡片的 left/top/offsetWidth/offsetHeight —— 与贴纸自由态坐标同属画布内容坐标系。 */
+  _cardUnderPoint(ctrl, x, y) {
+    const canvas = ctrl && ctrl._canvas;
+    if (!canvas || !canvas.querySelectorAll) return null;
+    const cards = canvas.querySelectorAll('.tw-card');
+    let hit = null, hitZ = -Infinity;
+    for (let i = 0; i < cards.length; i += 1) {
+      const c = cards[i];
+      const left = parseFloat(c.style.left) || 0;
+      const top = parseFloat(c.style.top) || 0;
+      const w = c.offsetWidth || 0;
+      const h = c.offsetHeight || 0;
+      if (w <= 0 || h <= 0) continue;
+      if (x < left || x > left + w || y < top || y > top + h) continue;
+      const z = parseInt(c.style.zIndex, 10) || 0;
+      if (z >= hitZ) { hitZ = z; hit = c; }
+    }
+    return hit;
   },
 
   // (was _makeCanvasDraggable)

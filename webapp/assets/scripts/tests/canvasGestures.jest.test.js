@@ -307,6 +307,19 @@ describe('抓手/空格态下的平移优先级（对齐 Excalidraw 手工具）
     detach(); hand.destroy(); host.remove();
   });
 
+  test('中键抓在卡片上 → 平移（不触发框选），无需开抓手', () => {
+    const { host, card } = makeHost();
+    const { log, hand, detach } = setup(host);
+    firePointer(card, 'pointerdown', { pointerId: 1, pointerType: 'mouse', button: 1, clientX: 100, clientY: 100 });
+    expect(log).toContain('beforePan');
+    expect(log).not.toContain('empty');
+    firePointer(window, 'pointermove', { pointerId: 1, clientX: 150, clientY: 120 });
+    expect(log.some((l) => Array.isArray(l) && l[0] === 'setView')).toBe(true);
+    firePointer(window, 'pointerup', { pointerId: 1 });
+    expect(log).toContain('panEnd');
+    detach(); hand.destroy(); host.remove();
+  });
+
   test('平移中第二指落下 → 平移让位给捏合（不叠加）', () => {
     const { host } = makeHost();
     const { log, hand, detach } = setup(host);

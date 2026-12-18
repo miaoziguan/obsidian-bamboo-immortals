@@ -2033,6 +2033,8 @@ export const MindmapFeature = {
     // 与便签画布同一约定：translate(平移) scale(缩放)，transform-origin 已在 CSS(.tw-mm-canvas) 定为 0 0
     const s = CanvasViewport.scaleOf(this._view);
     this._canvas.style.transform = `translate(${this._view.x}px, ${this._view.y}px) scale(${s})`;
+    // 底纹相位同步（与便签/写作同一机制）：导图 view 变化时同步层根 CSS 变量。
+    if (this._ctrl) CanvasViewport.syncGridBg({ ctrl: this._ctrl }, this._view.x, this._view.y, s);
     // 与便签/写作画布同一约定：反写线宽，让多选轮廓缩小视图下仍是屏幕 1px。
     this._canvas.style.setProperty('--tw-sel-hairline', String(1 / s) + 'px');
     // 平移/缩放时让备注卡片跟随节点：必须在写入 transform **之后**重算，

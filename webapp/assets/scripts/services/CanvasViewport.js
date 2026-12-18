@@ -64,6 +64,9 @@ export const CanvasViewport = {
     const off = this.getOffset(ctrl);
     const s = this.getScale(ctrl);
     ctrl._canvas.style.transform = `translate(${off.x}px, ${off.y}px) scale(${s})`;
+    // 底纹相位同步：底纹挂在层根（不参与画布 transform），靠这三个变量跟随平移/缩放。
+    // 必须在写 transform 的同一入口更新，保证卡片与底纹永远同一相位。
+    this.syncGridBg(ctx, off.x, off.y, s);
     // 选中轮廓随画布 transform 一起缩放；反写一份线宽，让 CSS 里始终是屏幕 1px。
     // 0.25x 时画布内画 4px、3x 时画 0.333px，乘法抵消后用户看到的粗细恒定。
     ctrl._canvas.style.setProperty('--tw-sel-hairline', String(1 / s) + 'px');
@@ -77,6 +80,27 @@ export const CanvasViewport = {
     if (typeof ctrl._syncZoomUI === 'function') {
       try { ctrl._syncZoomUI(); } catch (_) { /* 不阻塞缩放 */ }
     }
+  },
+
+  /**
+   * 底纹相位同步 —— 便签/写作画布与导图画布共用同一套机制。
+   *
+   * 背景：底纹不能挂在带 transform 的画布上（固定 inset 覆盖不了无限世界坐标，
+   * 写作档长文章 y 可达上万 px，滚出覆盖范围就露白），改为挂层根 ::before 铺满视口。
+   * 这里把 view 的平移/缩放同步成 CSS 变量，让 radial/linear gradient 的相位随相机走：
+   *   background-position = (tx, ty)，background-size = 基准格距 × scale
+   * 于是底纹相对卡片永远同一坐标系（世界刻度），平移跟着滚、缩放点距同比变化。
+   * 只在 view 写入口调用（平移/缩放/载入/切档），不是每帧循环，零 rAF 成本。
+   * @param {object} ctx  { ctrl } —— 宿主 feature 实例，用它的 _el（层根）挂变量
+   */
+  syncGridBg(ctx, x, y, s) {
+    const { ctrl } = ctx;
+    const root = ctrl && ctrl._el;
+    if (!root || !root.style) return;
+    const scale = this.clamp(s);
+    root.style.setProperty('--tw-bg-x', Math.round(x || 0) + 'px');
+    root.style.setProperty('--tw-bg-y', Math.round(y || 0) + 'px');
+    root.style.setProperty('--tw-bg-s', String(scale));
   },
 
   /** 屏幕坐标 → 画布坐标（内容坐标，未缩放空间）。 */

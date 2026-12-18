@@ -22,6 +22,9 @@ const { loadModule } = require('./__helpers__/testUtils');
 
 const SCROLL_CSS = fs.readFileSync(path.join(__dirname, '../../styles/scroll-pager.css'), 'utf8');
 const EXPORT_JS = fs.readFileSync(path.join(__dirname, '../handlers/features/exportPng.js'), 'utf8');
+const VIEWPORT_JS = fs.readFileSync(
+  path.join(__dirname, '../services/CanvasViewport.js'), 'utf8'
+);
 const TWF_JS = fs.readFileSync(
   path.join(__dirname, '../handlers/features/typewriterFeature.js'), 'utf8'
 );
@@ -162,24 +165,46 @@ describe('底纹的 CSS 契约（世界刻度 / 门控 / 导出隔离）', () =>
     });
   });
 
-  test('底纹同时覆盖 .tw-canvas 与 .tw-mm-canvas（三档通用）', () => {
+  test('底纹挂层根 ::before 铺满视口（修长文章滚出露白：不再挂画布 + 固定 inset）', () => {
     const dots = paintRules().filter((r) => r.sel.includes('.tw-bg-dots'));
     const grid = paintRules().filter((r) => r.sel.includes('.tw-bg-grid'));
     expect(dots.length).toBeGreaterThan(0);
     expect(grid.length).toBeGreaterThan(0);
     dots.concat(grid).forEach((r) => {
-      expect(r.sel).toMatch(/\.tw-canvas::before/);
-      expect(r.sel).toMatch(/\.tw-mm-canvas::before/);
+      // 单层根选择器一处覆盖三档；绝不再回到 .tw-canvas::before（长文章 y 上万 px 会露白）
+      expect(r.sel).toMatch(/\.scroll-typewriter-feature\.tw-bg-/);
+      expect(r.sel).not.toMatch(/\.tw-canvas|\.tw-mm-canvas/);
     });
+    // 铺满视口：inset:0，没有固定外扩值
+    const host = RULES.find((r) => r.sel.includes('.tw-bg-dots') && /inset:/.test(r.body));
+    expect(host.body).toMatch(/inset:\s*0\s*;/);
+    // 不再有任何负向 inset 外扩声明（基于剥注释后的 RULES，注释里提旧值不算）
+    RULES.forEach((r) => expect(r.body).not.toMatch(/inset:\s*-\d+px/));
   });
 
-  test('点阵用 radial-gradient、网格用 linear-gradient，格距 24px（世界刻度基准）', () => {
+  test('点阵 radial / 网格 linear，格距 = 24px × view 缩放（世界刻度，CSS 变量驱动）', () => {
     const dots = paintRules().find((r) => r.sel.includes('.tw-bg-dots'));
     const grid = paintRules().find((r) => r.sel.includes('.tw-bg-grid'));
     expect(dots.body).toMatch(/radial-gradient\(circle/);
     expect(grid.body).toMatch(/linear-gradient\(to right/);
     expect(grid.body).toMatch(/linear-gradient\(to bottom/);
-    [dots, grid].forEach((r) => expect(r.body).toMatch(/background-size:\s*24px 24px/));
+    [dots, grid].forEach((r) => {
+      expect(r.body).toMatch(/background-size:\s*calc\(24px \* var\(--tw-bg-s/);
+    });
+    // 相位跟随 view 平移
+    const host = RULES.find((r) => r.sel.includes('.tw-bg-dots') && /background-position/.test(r.body));
+    expect(host.body).toMatch(/background-position:\s*var\(--tw-bg-x[^)]*\) var\(--tw-bg-y/);
+  });
+
+  test('两个 view 写入口都同步底纹 CSS 变量（CanvasViewport.apply + mindmap._applyView）', () => {
+    // 便签/写作：CanvasViewport.apply 调 syncGridBg
+    expect(VIEWPORT_JS).toMatch(/this\.syncGridBg\(ctx, off\.x, off\.y, s\)/);
+    expect(VIEWPORT_JS).toMatch(/syncGridBg\(ctx, x, y, s\)/);
+    expect(VIEWPORT_JS).toMatch(/--tw-bg-x/);
+    expect(VIEWPORT_JS).toMatch(/--tw-bg-y/);
+    expect(VIEWPORT_JS).toMatch(/--tw-bg-s/);
+    // 导图：_applyView 里同步
+    expect(MM_JS).toMatch(/CanvasViewport\.syncGridBg\(\{ ctrl: this\._ctrl \}, this\._view\.x, this\._view\.y, s\)/);
   });
 
   test('底纹层 pointer-events:none 且 z-index 低于卡片（纯视觉不拦命中）', () => {

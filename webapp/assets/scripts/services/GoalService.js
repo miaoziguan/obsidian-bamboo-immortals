@@ -269,6 +269,92 @@ export const GoalService = {
         return Math.min(100, Math.max(0, Math.round((covered / totalDistance) * 100)));
     },
 
+    /**
+     * 构造「今日完成」凭据（供「打印」按钮送到画中卷便签档出一张专属小票卡）。
+     *
+     * 口径与右侧面板一致：以当天 goalTaskCompletions 里勾选完成的项为准（用户实际完成的），
+     * 回到 goals 取子项名称与进度，用 timeline 里 eval==='完成' 的同名条目取勾选时间。
+     * 全程 peek 只读，不写 store、不触发自动保存。
+     *
+     * 返回 text（纯文本，兼容旧消费者）与 receipt（结构化数据，供小票 DOM 渲染）。
+     * 允许超长，不截断。
+     *
+     * @returns {{ text: string, count: number, receipt: object } | null} 今天没有完成项时返回 null
+     */
+    buildDailyCompletedPrint(dateStr) {
+        const key = dateStr || store.getDateKey();
+        const dayData = store.peekDataByDate(key);
+        const completions = dayData?.goalTaskCompletions || {};
+        const goals = this.getAll();
+
+        // timeline 完成条目的 task 文本形如 `${goal.title} - ${item.name}`，据此回取勾选时间。
+        const timeByTask = new Map();
+        (dayData?.timeline || []).forEach((period) => {
+            (period.items || []).forEach((it) => {
+                if (!it || it.eval !== '完成' || !it.task) return;
+                if (!timeByTask.has(it.task) && it.time) timeByTask.set(it.task, it.time);
+            });
+        });
+
+        const rows = [];
+        goals.forEach((goal) => {
+            const done = completions[goal.id] || {};
+            (goal.items || []).forEach((item, idx) => {
+                if (!done[idx]) return;
+                const taskText = `${goal.title} - ${item.name}`;
+                const time = timeByTask.get(taskText) || '';
+                const percent = this.calcProgressFromValues(item);
+                const hasTarget = item.targetValue !== undefined && item.targetValue !== null && item.targetValue !== '';
+                const cur = (item.currentValue !== undefined && item.currentValue !== '')
+                    ? item.currentValue : (item.startValue || '0');
+                let progress;
+                let value = '';
+                if (hasTarget) {
+                    progress = `${cur}/${item.targetValue} · ${percent}%`;
+                    value = `${cur}/${item.targetValue}`;
+                } else {
+                    progress = `已完成`;
+                    value = `已完成`;
+                }
+                rows.push({ time, taskText, progress, value, percent, hasTarget });
+            });
+        });
+
+        if (!rows.length) return null;
+
+        const parts = String(key).split('-');
+        const label = parts.length === 3 ? `${Number(parts[1])}月${Number(parts[2])}日` : key;
+        const lines = [`今日完成 · ${label}（共 ${rows.length} 项）`, ''];
+        rows.forEach((r) => {
+            lines.push(`${r.time ? r.time + '  ' : ''}${r.taskText}`);
+            lines.push(`      进度 ${r.progress}`);
+        });
+
+        // 允许超长：今日完成是一项不落的凭据，不做字数截断。
+        // 单卡编辑态的 MAX_LEN 只约束手输，不影响这里程序生成的汇总卡。
+        const text = lines.join('\n').trimEnd();
+
+        // 结构化凭据：小票 DOM 直接按这些字段渲染（名称/数值/进度分栏精确可控）。
+        // 条码数字 = 日期(YYYYMMDD) + 序号(0001) + EAN-13 校验位，随日期稳定、有逻辑。
+        const compact = key.replace(/-/g, '');
+        const base12 = /^\d{8}$/.test(compact) ? compact + '0001' : '202601010001';
+        let sum = 0;
+        for (let i = 0; i < 12; i++) sum += Number(base12.charAt(i)) * (i % 2 === 0 ? 1 : 3);
+        const check = (10 - (sum % 10)) % 10;
+        const ean = base12 + String(check);
+
+        const receipt = {
+            date: key,
+            dateLabel: label,
+            serial: `NO.${compact}-01`,
+            time: rows[rows.length - 1].time || '',
+            rows,
+            count: rows.length,
+            ean,
+        };
+        return { text, count: rows.length, receipt };
+    },
+
     isDailyCompleted(item, goalId, itemIdx, dateStr) {
         if (!item.dailyMin) return false;
         const dailyMin = parseFloat(item.dailyMin) || 0;

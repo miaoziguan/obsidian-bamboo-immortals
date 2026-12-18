@@ -98,6 +98,7 @@ const CONTRACT: string[] = [
     'app:openModule',
     'app:openScroll',
     'app:openScrollLeftSidebar',
+    'app:printDailyCompleted',
     'app:proxyAudioUrl',
     'app:readLocalFile',
     'app:readVaultFile',

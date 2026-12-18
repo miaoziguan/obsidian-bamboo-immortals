@@ -186,3 +186,54 @@ describe('吸管钮 UI 位置', () => {
     expect(eye).toBeLessThan(exp);
   });
 });
+
+describe('禁止吸取凭据专用样式', () => {
+  test('_applyEyedropStyle：来源 paper=receipt 直接拒绝，目标样式不变', () => {
+    const target = card('a', 'plain', 'modern');
+    const source = card('b', 'receipt', 'modern');   // 凭据卡作为来源
+    const ctx = ctrl(target, [
+      { id: 'a', paper: 'plain', font: 'modern' },
+      { id: 'b', paper: 'receipt', font: 'modern' },
+    ]);
+    const ok = TypewriterFeature._applyEyedropStyle.call(ctx, target, source);
+    expect(ok).toBe(false);
+    expect(target.dataset.paper).toBe('plain');
+    expect(ctx._notes[0].paper).toBe('plain');
+  });
+
+  test('点到凭据来源卡：提示不可吸取并退出吸管模式，目标样式不变', () => {
+    const target = card('a', 'plain', 'modern');
+    const receipt = card('b', 'receipt', 'modern');
+    receipt.setAttribute('data-tw-receipt', '1');
+    const ctx = ctrl(target, [
+      { id: 'a', paper: 'plain', font: 'modern' },
+      { id: 'b', paper: 'receipt', font: 'modern' },
+    ]);
+    ctx._mountedCards.set('a', target);
+    ctx._mountedCards.set('b', receipt);
+    TypewriterFeature._toggleEyedropper.call(ctx, target);
+    receipt.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
+    expect(ctx._eyedrop).toBe(null);
+    expect(ctx._showScreenMsg).toHaveBeenCalledWith('凭据样式不可吸取', 1600);
+    expect(target.dataset.paper).toBe('plain');
+  });
+});
+
+describe('凭据卡可作为吸管发起方', () => {
+  test('凭据卡吸普通便签样式：成功、paper 改掉（降级由 rerender 钩子处理）', () => {
+    const target = card('r', 'receipt', 'modern');   // 凭据卡作为目标（发起方）
+    target.setAttribute('data-tw-receipt', '1');
+    const source = card('a', 'bamboo', 'kai');
+    const ctx = ctrl(target, [
+      { id: 'r', paper: 'receipt', font: 'modern' },
+      { id: 'a', paper: 'bamboo', font: 'kai' },
+    ]);
+    ctx._rerenderCardText = jest.fn();
+    const ok = TypewriterFeature._applyEyedropStyle.call(ctx, target, source);
+    expect(ok).toBe(true);
+    expect(target.dataset.paper).toBe('bamboo');
+    expect(target.dataset.font).toBe('kai');
+    expect(ctx._notes[0].paper).toBe('bamboo');
+    expect(ctx._rerenderCardText).toHaveBeenCalledWith(target);  // 触发降级重渲染
+  });
+});

@@ -2458,6 +2458,35 @@
    只在 drag 档摘（dense 档保留 hover 可用，否则密集时用户将拿不到卡片操作入口）。 */
 .tw-canvas.tw-lod-drag .tw-card-tools { display: none; }
 
+/* ===== 纸样便签的层级区分（取代被纸样一刀切关掉的 box-shadow）=====
+   38 个 paper 纸样里 32 个按模板写了 box-shadow:none —— 因为不少是透明切割设计，
+   矩形 box-shadow 会在图形外露出一圈方角。但一刀切后，连「流浪地球」这类整块不透明
+   纸样也失去了与画布的区分；开启「显示原色」露出 Obsidian 纯色背景时尤其明显。
+
+   行业对不规则图形的标准解法是 alpha 轮廓投影（filter:drop-shadow），贴纸层早已用同法
+   （见下方 .bm-sticker 注释）。这里把同一范式平移到纸样卡：
+     · filter 不受纸样的 box-shadow:none 影响 → 主题一处改动，所有纸样始终生效；
+     · drop-shadow 跟随绘制轮廓，矩形 / 切割纸样都不会露方角；
+     · 单层 1px 偏移 / 2px 模糊、0.10 透明度的「接触影」（elevation 最低档），
+       只暗示「贴在画布上」，明暗各取一套，与贴纸同档；
+     · 顺带统一关掉 [data-paper] 的 box-shadow：梦珑系列 6 个纸样没写 none，
+       留着会与新投影叠成双重阴影；其余纸样本就是 none，结果一致；
+     · 拖动期 filter:none —— 复用贴纸同一枚 .dragging hook（CardInteractions 按下时加），
+       避免 transform 每帧更新时重栅格化模糊。LOD dense 档不摘：单层小模糊成本可忽略，
+       且那是常驻态，摘掉等于又回到「没有区分」。
+   个别自带阴影的纸样可声明 --tw-paper-shadow:none 关掉（与 --bm-sticker-shadow 对称）。 */
+:where(.tw-canvas.tw-mode-notes) .tw-card[data-paper] {
+  box-shadow: none;
+  filter: var(--tw-paper-shadow, drop-shadow(0 1px 2px rgba(var(--deep-rgb), 0.10)));
+}
+:host(.dark) :where(.tw-canvas.tw-mode-notes) .tw-card[data-paper] {
+  filter: var(--tw-paper-shadow, drop-shadow(0 1px 2px rgba(var(--black-rgb), 0.22)));
+}
+:where(.tw-canvas.tw-mode-notes) .tw-card[data-paper].dragging,
+:host(.dark) :where(.tw-canvas.tw-mode-notes) .tw-card[data-paper].dragging {
+  filter: none;
+}
+
 /* 多选浮动操作条：选中 ≥2 张时浮在选框上方，提供「合并 N 张 / 删除」批量入口。
    避免去追单卡的 hover 工具条（易隐藏、难点击）。rAF 跟随选区/平移/缩放实时定位。 */
 .tw-sel-bar {

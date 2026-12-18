@@ -216,6 +216,25 @@ export const Handlers = {
         });
     },
 
+    /** 打印今日完成：拼装汇总文本 → 经宿主送到画中卷便签档出一张卡 */
+    async printDailyCompleted() {
+        if (typeof GoalService === 'undefined' || typeof storageManager === 'undefined') {
+            Toast.showToast('打印功能暂不可用', 'error');
+            return;
+        }
+        const built = GoalService.buildDailyCompletedPrint(store.getDateKey());
+        if (!built) {
+            Toast.showToast('今天还没有完成的项目', 'info');
+            return;
+        }
+        const res = await storageManager.printDailyCompleted(built.text, built.receipt);
+        if (res && res.ok === false) {
+            Toast.showToast(res.error || '打印失败', 'error');
+        } else {
+            Toast.showToast(`今日完成 ${built.count} 项已印成凭据`, 'success');
+        }
+    },
+
     openDatePicker() {
         DatePicker.open();
     },
@@ -283,6 +302,7 @@ ActionDispatcher.registerMany({
     'close-modal': () => Handlers.closeModal(),
     'close-modal-overlay': (data, target, e) => Handlers.closeModal(e),
     'open-date-picker': () => Handlers.openDatePicker(),
+    'print-daily-completed': () => { void Handlers.printDailyCompleted(); },
     'fab-strategy': () => { 
         if (typeof GoalsRenderer !== 'undefined') GoalsRenderer.openHealthScoreDetail(); 
         if (typeof FABManager !== 'undefined') FABManager.close();

@@ -15,6 +15,7 @@ export type ViewFileHost = Pick<HostContext,
     | 'openScrollLeftSidebar'
     | 'moveScroll'
     | 'openModule'
+    | 'printDailyCompleted'
     | 'openVaultFileByPath'
     | 'writeVaultText'
     | 'writeVaultBinary'
@@ -125,7 +126,20 @@ const handleCopyPng: RouteHandler<ViewFileHost> = async (ctx, id, payload) => {
     }
 };
 
+/** 复盘面板「打印」：把今日完成凭据（文本 + 结构化数据）送到画中卷便签档 */
+const handlePrintDailyCompleted: RouteHandler<ViewFileHost> = async (ctx, id, payload) => {
+    const text = typeof payload.text === 'string' ? payload.text : '';
+    if (!text) {
+        ctx.respondError(id, '今日完成内容为空');
+        return;
+    }
+    const receipt = payload.receipt && typeof payload.receipt === 'object' ? payload.receipt : undefined;
+    ctx.printDailyCompleted(text, receipt);
+    ctx.respond(id, { ok: true });
+};
+
 export const viewFileRoutes: Record<string, RouteHandler<ViewFileHost>> = {
+    'app:printDailyCompleted': handlePrintDailyCompleted,
     'app:openArchive': handleOpenArchive,
     'app:openScroll': handleOpenScroll,
     'app:openScrollLeftSidebar': handleOpenScrollLeftSidebar,

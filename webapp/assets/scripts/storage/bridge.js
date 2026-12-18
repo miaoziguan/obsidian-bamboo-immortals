@@ -339,6 +339,25 @@ export class BridgeStorage {
       return;
     }
 
+    // 从复盘面板「打印」按钮送达的今日完成汇总（宿主转发）：交给打字机出一卡汇总便签。
+    // 与 app:importNote 同款握手重试：bridge.js 排在 typewriterFeature.js 之前，
+    // 短暂重试避免把请求丢在加载窗口里（类型自身还有 _whenMounted 兜底）。
+    if (data.type === 'app:renderDailyCompleted' && data.payload) {
+      let tries = 0;
+      const deliver = () => {
+        const Tw = (typeof window !== 'undefined' && window.TypewriterFeature) || null;
+        if (!Tw || typeof Tw._printDailyCompleted !== 'function') {
+          if (++tries <= 20) setTimeout(deliver, 100);
+          else console.warn('[Bridge] 打字机模块未就绪，今日完成打印被丢弃');
+          return;
+        }
+        Promise.resolve(Tw._printDailyCompleted(data.payload))
+          .catch((e) => console.warn('[Bridge] 今日完成打印失败：', e));
+      };
+      deliver();
+      return;
+    }
+
     // 调色联动开关更新
     if (data.type === 'theme:syncPaletteEnabled' && data.payload) {
       this.syncPaletteToObsidian = data.payload.enabled;
@@ -985,6 +1004,17 @@ export class BridgeStorage {
       return await this._send('app:openFile', { path });
     } catch (e) {
       console.warn('[Bridge] app:openFile 不可用:', e && e.message);
+    }
+  }
+
+  /** 请求宿主把「今日完成」汇总打印到画中卷便签档（宿主负责找/开 typewriter leaf 并送达） */
+  async printDailyCompleted(text, receipt) {
+    await this.ensureReady();
+    try {
+      return await this._send('app:printDailyCompleted', { text, receipt });
+    } catch (e) {
+      console.warn('[Bridge] app:printDailyCompleted 不可用:', e && e.message);
+      return { ok: false, error: e && e.message ? e.message : '发送失败' };
     }
   }
 

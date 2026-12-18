@@ -38,6 +38,8 @@ export interface HostContext {
     openScrollLeftSidebar(feature?: string): void;
     moveScroll(location?: string): void;
     openModule(moduleId: string, location?: 'left' | 'center' | 'right'): void;
+    /** 把「今日完成」汇总文本打印到画中卷便签档（由视图层注入，转发到插件） */
+    printDailyCompleted(text: string, receipt?: unknown): void;
 
     // ---- 数据源（由视图层注入，可能未注入 → handler 回「未配置数据源」）----
     strategyOverview?: () => Promise<StrategyOverview | null>;

@@ -243,6 +243,9 @@ export const TypewriterFeature = {
     // 写作档「数字徽章」开关：默认显示（保持既有观感），只有用户显式关闭才隐藏。
     // 只切画布上的 .tw-hide-order-badges class（纯呈现），徽章 DOM 与序号逻辑完全不动。
     this._orderBadges = true;
+    // 画布底纹（三档共用）：none→dots→grid 三态，默认关（保持既有工作台渐变观感）。
+    // 只切层根 .scroll-typewriter-feature 的 tw-bg-* class，纯呈现，不动任何卡片/导图数据。
+    this._bgMode = 'none';
     this._switching = false;           // 切档重入锁
     this._pendingModeDir = 0;          // 切档期间连拨的累积净步数：切完后接续，避免快速拨动丢档
     this._levelMenu = null;            // 类型选择浮层（全画布共用一个，按需创建）
@@ -510,6 +513,7 @@ export const TypewriterFeature = {
     this._loadLevelTint();
     // 数字徽章开关：异步读回用户上次的选择（默认显示）；放在 _mountZoomUI 之后以便点亮按钮。
     this._loadOrderBadges();
+    this._loadBgMode();           // 画布底纹：三档共用，读回上次选择并点亮缩放条按钮
     this._loadLight();            // 光效：三档共用，读回上次参数并点亮缩放条按钮
     this._initMaterialMarket();   // 素材市场：挂抽屉 + 画布 drop 落卡 + 绑定缩放条市场按钮
   },
@@ -603,6 +607,9 @@ export const TypewriterFeature = {
       // 与 onTint / onLinkToggle 同一套协议，applyModeChrome 按档位显隐按钮。
       onToggleOrderBadges: () => ctrl._toggleOrderBadges(),
       isOrderBadgesVisible: () => ctrl._orderBadges !== false,
+      // 画布底纹（三档共用）：无→点阵→网格循环；getBgMode 供按钮显当前态。
+      onBg: () => ctrl._toggleBgMode(),
+      getBgMode: () => ctrl._bgMode,
       // 光效（三档共用）：打开顶光/底光参数浮层；isLightOn 供按钮高亮
       onLight: () => ctrl._toggleLightPanel(),
       isLightOn: () => ctrl._isLightOn(),
@@ -738,6 +745,48 @@ export const TypewriterFeature = {
       this._orderBadges = v !== false;
       this._applyOrderBadges();
       if (this._zoomUI && typeof this._zoomUI.sync === 'function') this._zoomUI.sync();
+    } catch (_) { /* 忽略 */ }
+  },
+
+  // ===================== 画布底纹（无 / 点阵 / 网格，三档共用） =====================
+
+  /** 底纹三态循环：none → dots → grid → none。切换只改 class + 持久化，不碰数据。 */
+  _toggleBgMode() {
+    const ORDER = ['none', 'dots', 'grid'];
+    const i = ORDER.indexOf(this._bgMode);
+    this._bgMode = ORDER[(i + 1 + ORDER.length) % ORDER.length];
+    this._applyBgMode();
+    this._persistBgMode();
+    const LABEL = { none: '无', dots: '点阵', grid: '网格' };
+    this._showScreenMsg('画布底纹：' + LABEL[this._bgMode], 1000);
+  },
+
+  /** 把底纹状态落到层根（一处控制便签/写作画布与导图画布）。幂等。 */
+  _applyBgMode() {
+    if (!this._el) return;
+    const m = ['dots', 'grid'].indexOf(this._bgMode) >= 0 ? this._bgMode : 'none';
+    this._el.classList.toggle('tw-bg-dots', m === 'dots');
+    this._el.classList.toggle('tw-bg-grid', m === 'grid');
+    // 两条缩放条都要刷新高亮：便签/写作那条 + 导图那条（每条 bar 各有一枚底纹键）。
+    if (this._zoomUI && typeof this._zoomUI.sync === 'function') this._zoomUI.sync();
+    if (typeof MindmapFeature !== 'undefined' && MindmapFeature._zoomUI &&
+      typeof MindmapFeature._zoomUI.sync === 'function') MindmapFeature._zoomUI.sync();
+  },
+
+  async _persistBgMode() {
+    const sm = (typeof window !== 'undefined') ? window.storageManager : null;
+    if (!sm || typeof sm.putSetting !== 'function') return;
+    try { await sm.putSetting('typewriter:bgMode', this._bgMode); } catch (_) { /* 忽略 */ }
+  },
+
+  /** mount 时读回（默认 none）：非法值一律回落 none，读失败静默不影响本次会话。 */
+  async _loadBgMode() {
+    const sm = (typeof window !== 'undefined') ? window.storageManager : null;
+    if (!sm || typeof sm.getSetting !== 'function') return;
+    try {
+      const v = await sm.getSetting('typewriter:bgMode');
+      this._bgMode = ['none', 'dots', 'grid'].indexOf(v) >= 0 ? v : 'none';
+      this._applyBgMode();   // 内部已同步两条 bar
     } catch (_) { /* 忽略 */ }
   },
 
@@ -2939,6 +2988,45 @@ export const TypewriterFeature = {
     return true;
   },
 
+  /** 复盘面板「打印」：把今日完成汇总文本出一卡到便签档（每一次打印追加一张，不覆盖、不去重）。
+   *  编排同 _importNoteSnapshot：先等挂载（宿主可能在 app:ready 握手时就推来）、
+   *  若不在便签档则先切过去并复查被拒情况，再走 _spawn 出单卡。
+   *  文本由复盘面板按 MAX_LEN 上限拼好，这里不再切块 —— 用户要的是「一卡汇总」。 */
+  async _printDailyCompleted(payload) {
+    const p = payload || {};
+    // 新链路：结构化凭据编码成标记串存进 note.text（零改模型，沿用全部保存/剔除/撤销链路）；
+    // 旧链路兼容：没有 receipt 时退回纯文本。
+    const MARK = '⟦BAMBOO_RECEIPT⟧';   // 与 ViewportCuller.parseReceipt 的标记头一致
+    let text;
+    if (p.receipt && typeof p.receipt === 'object') {
+      try { text = MARK + JSON.stringify(p.receipt); }
+      catch { return false; }
+    } else {
+      text = String(p.text || '').trim();
+    }
+    if (!text) return false;
+    const ready = await this._whenMounted();
+    if (!ready) {
+      if (this._el) this._showScreenMsg('画布还没准备好，请稍后再试', 1600);
+      else if (typeof Toast !== 'undefined' && Toast && typeof Toast.showToast === 'function') {
+        Toast.showToast('画布还没准备好，请稍后再试', 'error');
+      }
+      return false;
+    }
+    if (this._mode !== 'notes') {
+      await ModeController.setMode({ state: this._state, ctrl: this }, 'notes');
+      if (this._mode !== 'notes') {          // 正在读写/切档被拒
+        this._showScreenMsg('正在切换，请稍后再试', 1600);
+        return false;
+      }
+    }
+    // 用专用 paper='receipt'：任何内置/市场纸样的 [data-paper="X"] CSS 都命不中这张卡，
+    // 避免当前纸样（如橘色花卉）串到凭据上；小票外观全由 RECEIPT_CSS 的 [data-tw-receipt] 提供。
+    this._spawn(text, 'p', { paper: 'receipt' });
+    this._showScreenMsg('今日完成已印成凭据', 1600);
+    return true;
+  },
+
   /** 思维子弹选区 → 写作模式大纲卡：单块注入，得到恰好一张 ul 卡（不切块、不建连线链）。
    *  与 _importNoteSnapshot 同款编排：先等挂载就绪、再切档并复查、再建组；
    *  选区快照由调用方在切档前抓完（切档会 deactivate 导图清空选区）。
@@ -4453,6 +4541,22 @@ export const TypewriterFeature = {
   /** 卡正文重渲染委托壳：与挂载期同一口径（task → 勾选框、表格 → <table>、其余 → 纯文本）。
    *  给「模型变了但不想整卡重挂」的增量路径用（如退出编辑后把 raw markdown 还原成投影）。
    *  测试 harness 的 ViewportCuller 是简化 mock，缺 applyCardText 时回退纯文本，不炸调用方。 */
+  /** 纸样变更后重渲染正文：小票凭据换到普通纸样即降级成纯文本普通便签（清掉 data-tw-receipt），
+   *  其余卡片按新纸样重新走一遍投影。两个换纸样入口（按钮循环 / 拖市场皮肤）都调这里。 */
+  _rerenderCardText(card) {
+    const id = card && card.dataset && card.dataset.id;
+    if (!id) return;
+    const note = (this._notes || []).find((n) => n.id === id);
+    const textEl = card.querySelector('.tw-card-text');
+    if (!note || !textEl) return;
+    // 换到非 receipt 纸样时，先清掉结构标记，让 renderCardText 走降级分支
+    if ((note.paper || '') !== 'receipt' && card.getAttribute('data-tw-receipt') === '1') {
+      card.removeAttribute('data-tw-receipt');
+      delete textEl.dataset.twReceipt;
+    }
+    this._applyCardText(textEl, note);
+  },
+
   _applyCardText(textEl, note) {
     if (ViewportCuller && typeof ViewportCuller.applyCardText === 'function') {
       return ViewportCuller.applyCardText(textEl, note);
@@ -4930,6 +5034,14 @@ export const TypewriterFeature = {
         e.stopPropagation();
         e.preventDefault();
         if (c === st.targetCard) { TypewriterFeature._exitEyedropper.call(this); return; }  // 点自己 = 取消
+        // 禁止吸取「竹林修仙凭据」专用样式：凭据卡不作为吸管来源，避免专用外观流到普通便签
+        if (c.getAttribute && c.getAttribute('data-tw-receipt') === '1') {
+          if (typeof this._showScreenMsg === 'function') {
+            this._showScreenMsg('凭据样式不可吸取', 1600);
+          }
+          TypewriterFeature._exitEyedropper.call(this);
+          return;
+        }
         const ok = TypewriterFeature._applyEyedropStyle.call(this, st.targetCard, c);
         if (!ok && typeof this._showScreenMsg === 'function') {
           this._showScreenMsg('那张便签没有可吸取的纸样/字体', 1600);
@@ -4970,6 +5082,8 @@ export const TypewriterFeature = {
     const srcNote = sid && (this._notes || []).find((n) => n.id === sid);
     const paper = (source && source.dataset && source.dataset.paper) || (srcNote && srcNote.paper);
     const font = (source && source.dataset && source.dataset.font) || (srcNote && srcNote.font);
+    // 兜底：receipt 是凭据专用 paper，永不作为吸管来源（含离屏卡的模型回退路径）
+    if (paper === 'receipt') return false;
     if (!tid || (!paper && !font)) return false;
     const id = tid;
     if (paper) {
@@ -4991,6 +5105,8 @@ export const TypewriterFeature = {
       if (typeof this._scheduleRenderLinks === 'function') this._scheduleRenderLinks();
       if (typeof this._refreshTip === 'function') this._refreshTip();
     }
+    // 凭据卡吸到普通纸样即降级为纯文本普通便签（同换纸样链路），避免 paper 改了却留着小票结构
+    if (typeof this._rerenderCardText === 'function') this._rerenderCardText(target);
     if (typeof this._showScreenMsg === 'function') {
       this._showScreenMsg('已吸取纸样' + (font ? '与字体' : ''), 1400);
     }

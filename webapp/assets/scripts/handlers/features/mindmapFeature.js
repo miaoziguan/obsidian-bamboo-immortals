@@ -251,6 +251,9 @@ export const MindmapFeature = {
       onSharePng: () => mm._openPngPreview(),
       // 节点搜索：缩放条放大镜打开画布内搜索浮层（与便签/写作档 onSearch 同一机制）
       onSearch: () => mm._openNodeSearch(),
+      // 画布底纹：与便签/写作共用同一份设置（状态挂在宿主 ctrl 上）
+      onBg: () => { if (mm._ctrl && typeof mm._ctrl._toggleBgMode === 'function') mm._ctrl._toggleBgMode(); },
+      getBgMode: () => (mm._ctrl && mm._ctrl._bgMode) || 'none',
       // 光效：与便签/写作共用同一个浮层与参数（状态挂在宿主 ctrl 上）
       onLight: () => { if (mm._ctrl && typeof mm._ctrl._toggleLightPanel === 'function') mm._ctrl._toggleLightPanel(); },
       isLightOn: () => !!(mm._ctrl && typeof mm._ctrl._isLightOn === 'function' && mm._ctrl._isLightOn()),

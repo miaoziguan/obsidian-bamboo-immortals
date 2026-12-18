@@ -33,6 +33,130 @@ import { paintCode } from '../utils/codeHighlight.js';
 // toggle 时回写 marker（CardInteractions.onTaskToggle），导出时原样透传（buildCardsMarkdown）。
 export const TASK_LINE_RE = /^([-*])\s+\[([ xX])\]\s+(.*)$/;
 
+// ── 「竹林修仙凭据」专属小票卡 ──────────────────────────────────────────────
+// 打印今日完成功能生成的卡：note.text = 标记头 + JSON，结构化数据不进模型新字段，
+// 因此持久化 / 撤销 / 视口剔除 / 导出全部沿用现有链路，零改 WritingDoc 结构。
+const RECEIPT_MARK = '⟦BAMBOO_RECEIPT⟧';
+function parseReceipt(text) {
+    if (typeof text !== 'string' || text.indexOf(RECEIPT_MARK) !== 0) return null;
+    try { return JSON.parse(text.slice(RECEIPT_MARK.length)); } catch { return null; }
+}
+
+// EAN-13 条码：43 位 n/w 舞蹈模式的标准实现（L/G/R + 校验位已随数据算好）。
+// 这里按 data-ean 字符串生成等效的黑白条：用与原型一致的 L/G/R 位表 + 奇偶校验布局。
+const EAN_L = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
+const EAN_G = ['0100111','0110011','0011011','0100001','0011101','0111001','0000101','0010001','0001001','0010111'];
+const EAN_R = ['1110010','1100110','1101100','1000010','1011100','1001110','1010000','1000100','1001000','1110100'];
+const EAN_PARITY = ['LLLLLL','LLGLGG','LLGGLG','LLGGGL','LGLLGG','LGGLLG','LGGGLL','LGLGLG','LGLGGL','LGGLGL'];
+function ean13Pattern(digits) {
+    let bits = '101';
+    const parity = EAN_PARITY[Number(digits.charAt(0))] || EAN_PARITY[0];
+    for (let i = 0; i < 6; i++) {
+        const d = Number(digits.charAt(i + 1));
+        bits += parity.charAt(i) === 'L' ? EAN_L[d] : EAN_G[d];
+    }
+    bits += '01010';
+    for (let j = 0; j < 6; j++) bits += EAN_R[Number(digits.charAt(j + 7))];
+    return bits + '101';
+}
+function buildBarcodeSvg(ean) {
+    const digits = /^\d{13}$/.test(ean) ? ean : '2026010100016';
+    const core = ean13Pattern(digits);
+    const quiet = '0000';                       // 两端各 4 模块，收紧空隙
+    const bits = quiet + core + quiet;
+    const mw = 2, H = 48;
+    // 全 DOM API 构建，不用 innerHTML：既无属性注入面，也不触发 html-escape 闸门
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 ' + (bits.length * mw) + ' ' + H);
+    svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'EAN-13 条码 ' + digits);
+    for (let i = 0; i < bits.length; i++) {
+        if (bits.charAt(i) !== '1') continue;
+        let j = i;
+        while (j < bits.length && bits.charAt(j) === '1') j++;
+        const rect = document.createElementNS(NS, 'rect');
+        rect.setAttribute('x', String(i * mw));
+        rect.setAttribute('y', '0');
+        rect.setAttribute('width', String((j - i) * mw));
+        rect.setAttribute('height', String(H));
+        svg.appendChild(rect);
+        i = j - 1;
+    }
+    const code = digits.charAt(0) + ' ' + digits.slice(1, 7) + ' ' + digits.slice(7, 13);
+    return { svg, code };
+}
+
+let receiptStyleInjected = false;
+function ensureReceiptStyle() {
+    if (receiptStyleInjected) return;
+    receiptStyleInjected = true;
+    try {
+        const root = (typeof getStyleMount === 'function') ? getStyleMount()
+            : ((typeof window !== 'undefined' && window.__bambooShadowRoot) || (typeof document !== 'undefined' ? document.head : null));
+        if (!root) return;
+        const style = document.createElement('style');
+        style.setAttribute('data-bamboo-receipt', '1');
+        style.textContent = RECEIPT_CSS;
+        root.appendChild(style);
+    } catch { /* 无 DOM 环境（单测）静默跳过，不阻塞渲染 */ }
+}
+
+const RECEIPT_CSS = `
+/* 小票卡只在 paper=receipt 时存在（换皮肤即降级为普通便签、清掉 data-tw-receipt），
+   故外观规则直接用 [data-tw-receipt] 命中即可，无需再按 paper 限定。 */
+.tw-card[data-tw-receipt="1"]{ width:calc(300px * var(--tw-card-zoom, 1)); }
+/* 凭据卡继承便签基础能力：字号±、缩放手柄、删除、PNG 导出、换纸样、吸管都保留
+   （换纸样/吸管到普通纸样即降级为普通便签，走已有降级链路）；
+   只隐藏与凭据语义冲突的按钮（层级/排序/拆分/MD导出）。 */
+.tw-card[data-tw-receipt="1"] .tw-card-level,
+.tw-card[data-tw-receipt="1"] .tw-card-move,
+.tw-card[data-tw-receipt="1"] .tw-card-lv,
+.tw-card[data-tw-receipt="1"] .tw-card-split,
+.tw-card[data-tw-receipt="1"] .tw-card-export,
+.tw-card[data-tw-receipt="1"] .tw-card-edge,
+.tw-card[data-tw-receipt="1"] .tw-card-noise,
+.tw-card[data-tw-receipt="1"] .tw-card-head,
+.tw-card[data-tw-receipt="1"] .tw-card-meta{ display:none !important; }
+.tw-card[data-tw-receipt="1"] .tw-card-main{ padding:0; background:transparent !important; }
+.tw-card[data-tw-receipt="1"]::after,
+.tw-card[data-tw-receipt="1"]::before,
+.tw-card[data-tw-receipt="1"] .tw-card-main::after,
+.tw-card[data-tw-receipt="1"] .tw-card-main::before{ display:none !important; background:none !important; }
+.tw-card[data-tw-receipt="1"] .tw-card-text{
+  background:
+    repeating-linear-gradient(0deg, rgba(60,90,55,.022) 0 1px, transparent 1px 4px),
+    repeating-linear-gradient(90deg, rgba(60,90,55,.014) 0 1px, transparent 1px 7px),
+    radial-gradient(120% 26% at 50% 106%, rgba(126,166,108,.14), transparent 72%),
+    linear-gradient(180deg,#ffffff 0%,#fbfdfa 46%,#eff6e9 100%);
+  color:#211f1a; padding:26px 24px 24px; border-radius:3px 5px 4px 3px;
+  font-family:"SFMono-Regular",Consolas,"Liberation Mono",Menlo,monospace;
+  font-size:calc(12px * var(--tw-text-zoom, 1)); line-height:1.5; position:relative; overflow:hidden;
+}
+.rcpt-head{text-align:center;letter-spacing:1px}
+.rcpt-brand{font-size:15px;font-weight:800;letter-spacing:3px}
+.rcpt-sub{font-size:9px;letter-spacing:2px;opacity:.7;margin-top:3px}
+.rcpt-dash{border-top:1.5px dashed #4a4639;margin:14px 0;opacity:.6}
+.rcpt-dash.solid{border-top-style:solid;border-width:2px;opacity:.9}
+.rcpt-meta{display:flex;justify-content:space-between;gap:10px;font-size:10px;opacity:.72}
+.rcpt-title{text-align:center;font-weight:700;font-size:12px;letter-spacing:1px;margin:4px 0 10px}
+.rcpt-row{display:flex;align-items:flex-end;gap:6px;margin:12px 0 0}
+.rcpt-row .k{flex:0 1 auto;min-width:0;overflow-wrap:anywhere;word-break:break-word}
+.rcpt-row .dots{flex:1 1 12px;min-width:30px;overflow:hidden;white-space:nowrap;letter-spacing:1px;opacity:.4;margin-bottom:.18em;line-height:1}
+.rcpt-row .dots::before{content:"················································"}
+.rcpt-row .v{flex:0 0 auto;white-space:nowrap;font-weight:600;text-align:right}
+.rcpt-row.no-v .k{flex:1 1 auto}
+.rcpt-row.no-v .v{margin-left:auto}
+.rcpt-prog{font-size:10px;opacity:.62;margin:3px 0 2px;padding-left:8px}
+.rcpt-total{display:flex;justify-content:space-between;gap:12px;font-weight:800;font-size:12.5px;margin-top:4px}
+.rcpt-barcode{margin:18px 0 2px;line-height:0;color:#211f1a}
+.rcpt-barcode svg{display:block;width:100%;height:42px}
+.rcpt-code{text-align:center;font-size:9.5px;letter-spacing:2px;opacity:.78;margin-top:4px}
+.rcpt-thanks{text-align:center;font-size:11px;letter-spacing:3px;margin-top:14px;font-weight:700}
+.rcpt-foot{text-align:center;font-size:9px;opacity:.55;letter-spacing:1px;margin-top:5px}
+`;
+
 // ── Markdown 行内格式（只做显示投影，绝不拼 innerHTML）────────────────────────
 // note.text 是唯一真源，编辑态在 contenteditable 里改原始 markdown。这里把
 // **粗体** / *斜体* / `代码` / ~~删除线~~ / ==高亮== / [文字](url) 解析成 DOM 节点
@@ -577,10 +701,95 @@ function renderListText(textEl, raw, kind) {
   });
 }
 
+// 凭据降级：用户换纸样（data-paper≠receipt）后，标记串还原成可读纯文本，
+// 这张卡从此就是一张普通便签 —— 不再有小票结构，跟普通便签的换肤用法一致。
+function receiptToPlainText(receipt) {
+  const lines = [`今日完成 · ${receipt.dateLabel}（共 ${receipt.count} 项）`, ''];
+  (receipt.rows || []).forEach((r) => {
+    lines.push(`${r.time ? r.time + '  ' : ''}${r.taskText}`);
+    lines.push(`      进度 ${r.progress}`);
+  });
+  return lines.join('\n').trimEnd();
+}
+
+// 「竹林修仙凭据」专属小票：按结构化数据渲染 DOM（名称/点线/数值分栏精确可控）。
+function renderReceiptCard(textEl, receipt) {
+  ensureReceiptStyle();
+  const card = textEl.closest ? textEl.closest('.tw-card') : null;
+  if (card) card.setAttribute('data-tw-receipt', '1');
+  textEl.innerHTML = '';
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  };
+
+  const head = el('div', 'rcpt-head');
+  head.appendChild(el('div', 'rcpt-brand', '竹林修仙凭据'));
+  head.appendChild(el('div', 'rcpt-sub', 'BAMBOO IMMORTALS · 功业凭据'));
+  textEl.appendChild(head);
+
+  textEl.appendChild(el('div', 'rcpt-dash solid'));
+  const meta1 = el('div', 'rcpt-meta');
+  meta1.appendChild(el('span', '', receipt.serial || ''));
+  meta1.appendChild(el('span', '', receipt.date || ''));
+  textEl.appendChild(meta1);
+  const meta2 = el('div', 'rcpt-meta');
+  meta2.appendChild(el('span', '', receipt.time || ''));
+  meta2.appendChild(el('span', '', '执事 001'));
+  textEl.appendChild(meta2);
+  textEl.appendChild(el('div', 'rcpt-dash'));
+
+  textEl.appendChild(el('div', 'rcpt-title', `今日完成 · 共 ${receipt.count} 项`));
+  const items = el('div', 'rcpt-items');
+  (receipt.rows || []).forEach((r) => {
+    const row = el('div', r.hasTarget ? 'rcpt-row' : 'rcpt-row no-v');
+    row.appendChild(el('span', 'k', r.taskText));
+    if (r.hasTarget) row.appendChild(el('span', 'dots'));
+    row.appendChild(el('span', 'v', r.value));
+    items.appendChild(row);
+    items.appendChild(el('div', 'rcpt-prog', `· ${r.hasTarget ? '进度 ' + r.percent + '%' : '已完成'}`));
+  });
+  textEl.appendChild(items);
+  textEl.appendChild(el('div', 'rcpt-dash'));
+
+  const total = el('div', 'rcpt-total');
+  total.appendChild(el('span', '', '合计完成'));
+  total.appendChild(el('span', '', `${receipt.count} 项`));
+  textEl.appendChild(total);
+
+  const { svg, code } = buildBarcodeSvg(receipt.ean);
+  const barcode = el('div', 'rcpt-barcode');
+  barcode.appendChild(svg);                   // DOM API 构建，无 innerHTML 注入面
+  textEl.appendChild(barcode);
+  textEl.appendChild(el('div', 'rcpt-code', code));
+  textEl.appendChild(el('div', 'rcpt-thanks', '凭 此 为 证'));
+  textEl.appendChild(el('div', 'rcpt-foot', '今日事今日毕 · 竹报平安'));
+
+  textEl.dataset.twRich = '1';
+  textEl.dataset.twReceipt = '1';
+}
+
 // 卡正文统一渲染入口：task → 勾选清单；quote → 引用块；ul/ol → 列表投影；
 // 表格/围栏 → 块渲染；行内格式 → DOM 节点；其余纯文本保持 textContent 快路径。
 export function renderCardText(textEl, note) {
-  const raw = (typeof (note && note.text) === 'string') ? note.text : '';
+  let raw = (typeof (note && note.text) === 'string') ? note.text : '';
+  const receipt = parseReceipt(raw);
+  if (receipt) {
+    const card = textEl.closest ? textEl.closest('.tw-card') : null;
+    const paper = (card && card.dataset && card.dataset.paper)
+      || (note && note.paper) || 'receipt';
+    if (paper === 'receipt') {
+      renderReceiptCard(textEl, receipt);
+    } else {
+      // 用户换了纸样 → 凭据降级为普通便签：正文还原成纯文本，结构标记清掉
+      if (card) card.removeAttribute('data-tw-receipt');
+      delete textEl.dataset.twReceipt;
+      textEl.textContent = receiptToPlainText(receipt);
+    }
+    return;
+  }
   if (note && note.level === 'task') {
     renderTaskText(textEl, raw);
     textEl.dataset.twRich = '1';
@@ -730,6 +939,10 @@ function serQuote(box) {
 
 /** 把当前投影 DOM 序列化回 markdown（无语法编辑的写回口径）。 */
 export function serializeRichText(textEl, note) {
+  // 小票卡是程序生成的只读凭据：若被编辑退出，原样回写标记串，不让 DOM 文本覆盖结构化数据
+  if (textEl && textEl.dataset && textEl.dataset.twReceipt === '1') {
+    return (note && typeof note.text === 'string') ? note.text : '';
+  }
   const level = note && note.level;
   if (level === 'task') {
     return Array.from(textEl.childNodes).map((row) => {

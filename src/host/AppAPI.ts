@@ -212,6 +212,12 @@ export class AppAPI {
   onMoveScroll?: (location?: string) => void;
 
   /**
+   * 「打印今日完成」回调（由 DailyReviewView 注入，转发到插件 printDailyCompletedToScroll）。
+   * webapp 复盘面板点打印时触发，把今日完成汇总文本交宿主送到画中卷便签档。
+   */
+  onPrintDailyCompleted?: (text: string, receipt?: unknown) => void;
+
+  /**
    * 「竹林模块」入口回调（由 DailyReviewView 注入，转发到插件 openModuleLeftSidebar）。
    * webapp 悬浮菜单点模块按钮时触发，把该模块视图以左侧边栏形态打开。
    *
@@ -394,6 +400,7 @@ export class AppAPI {
       },
       moveScroll: (location) => { if (self.onMoveScroll) self.onMoveScroll(location); },
       openModule: (moduleId, location) => { if (self.onOpenModule) self.onOpenModule(moduleId, location); },
+      printDailyCompleted: (text, receipt) => { if (self.onPrintDailyCompleted) self.onPrintDailyCompleted(text, receipt); },
       improveGoal: (req) => { if (self.onAiImproveGoal) self.onAiImproveGoal(req); },
       readVaultFile: (id, p) => self.handleReadVaultFile(id, p),
       readLocalFile: (id, p) => self.handleReadLocalFile(id, p),

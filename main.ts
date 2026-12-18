@@ -1273,6 +1273,31 @@ export default class BambooReviewPlugin extends Plugin {
   }
 
   /**
+   * 把复盘面板拼好的「今日完成」汇总文本打印到画中卷便签档。
+   * 复用 importNoteToScroll 的 leaf 定位：必须落在 typewriter leaf（画中卷双意境共用
+   * VIEW_TYPE_SCROLL，不指定 feature 会默认开香道）；已存在则复用并带到前台。
+   * 送达走 ScrollView.importDailyCompleted（带未 ready 排队，避免视图刚开时丢消息）。
+   */
+  async printDailyCompletedToScroll(text: string, receipt?: unknown): Promise<void> {
+    const typewriterLeaf = (): WorkspaceLeaf | null =>
+      this.app.workspace.getLeavesOfType(VIEW_TYPE_SCROLL)
+        .find((l) => (scrollLeafFeature(l) ?? 'incense') === 'typewriter') ?? null;
+    let leaf = typewriterLeaf();
+    if (!leaf) {
+      await this.openScrollAt('center', 'typewriter');
+      leaf = typewriterLeaf();
+    } else {
+      await this.app.workspace.revealLeaf(leaf);
+    }
+    const view = leaf && leaf.view instanceof ScrollView ? leaf.view : null;
+    if (!view) {
+      new Notice('画中卷视图未就绪');
+      return;
+    }
+    view.importDailyCompleted(text, receipt);
+  }
+
+  /**
    * 统一打开画中卷视图并停靠到指定位置（left/center/right）。
    * - center：中央新页签（getLeaf(true)，不抢占当前编辑笔记）
    * - left：左侧栏（getLeftLeaf，复用现有左栏 tab）

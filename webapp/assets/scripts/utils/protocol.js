@@ -107,6 +107,9 @@ export const APP_MESSAGE_TYPES = [
   // 回执（webapp → host）：落盘真的写完后才发，宿主等到它才销毁 iframe
   'app:beforeDetachDone',
   'app:importNote',
+  // 复盘面板「打印」：今日完成汇总 → 宿主 → 画中卷便签档出一张汇总卡
+  'app:printDailyCompleted',
+  'app:renderDailyCompleted',
   'theme:changed',
   'theme:manifests',
   // 画中卷：宿主注入「停靠位 / 功能选型 / 真实全屏态」

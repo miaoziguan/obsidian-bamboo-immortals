@@ -243,6 +243,7 @@ export const CardViewManager = {
     // 已渲染卡片自动套上，无需卡注册时机。
     ctrl._notes = ctrl._notes.map(n => n.id === card.dataset.id ? { ...n, paper: p } : n);
     ctrl._invalidateGeo(card.dataset.id);   // 纸样改了 padding/比例 → 尺寸变，几何失效
+    if (typeof ctrl._rerenderCardText === 'function') ctrl._rerenderCardText(card);  // 小票换普通纸样即降级为纯文本
     return p;
     
   },

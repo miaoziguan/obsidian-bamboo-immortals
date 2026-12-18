@@ -466,6 +466,22 @@ describe('落笔生光 / 轮廓辉光', () => {
     expect(notes).not.toMatch(/^\.tw-card:hover \.tw-card-tools/m);
   });
 
+  test('纸样便签用轮廓投影与画布区分，不依赖被纸样关掉的 box-shadow', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const notes = fs.readFileSync(path.resolve(__dirname, '../../styles/notes.css'), 'utf8');
+
+    // 纸样卡统一走 filter:drop-shadow：跟随 alpha 轮廓，透明切割纸样不露方角。
+    expect(notes).toMatch(/:where\(\.tw-canvas\.tw-mode-notes\) \.tw-card\[data-paper\] \{/);
+    expect(notes).toMatch(/filter: var\(--tw-paper-shadow, drop-shadow\(0 1px 2px rgba\(var\(--deep-rgb\), 0\.10\)\)\)/);
+    // 暗色独立档位，与贴纸同色系。
+    expect(notes).toMatch(/:host\(\.dark\) :where\(\.tw-canvas\.tw-mode-notes\) \.tw-card\[data-paper\] \{[^}]*drop-shadow\(0 1px 2px rgba\(var\(--black-rgb\), 0\.22\)\)/);
+    // 统一关掉 box-shadow：梦珑系列没写 none，留着会与新投影叠成双重阴影。
+    expect(notes).toMatch(/\.tw-card\[data-paper\] \{\s*box-shadow: none;/);
+    // 拖拽期摘掉 filter，避免 transform 每帧更新时重栅格化模糊。
+    expect(notes).toMatch(/\.tw-card\[data-paper\]\.dragging[^{]*\{[^}]*filter: none;/);
+  });
+
   test('主卡用同款轮廓加深标出，不引入角标/底色', () => {
     const fs = require('fs');
     const path = require('path');

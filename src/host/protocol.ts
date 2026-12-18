@@ -142,6 +142,9 @@ export const ALL_MESSAGE_TYPES = [
   'action:openSettings',
   'app:revealed',     // 视图已移到中央并绘制完成（webapp 据此折叠右栏，避免空白闪烁）
   'app:importNote',   // 把一篇笔记作为快照导入画布（文件右键菜单触发；只读一次、不回写）
+  // 复盘面板「打印」：今日完成汇总（webapp→host 请求；host→画中卷 webapp 送达）
+  'app:printDailyCompleted',
+  'app:renderDailyCompleted',
   'storage:response', // 存储请求的统一响应（payload 与 error 二选一）
   // ---- 主题市场（webapp → host）----
   'market:manifest',

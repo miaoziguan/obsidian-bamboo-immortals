@@ -36,6 +36,8 @@ export class ScrollView extends ItemView {
   private _webReady = false;
   /** 等待送达 webapp 的笔记导入请求（快照：路径 / 标题 / 正文） */
   private _pendingImport: { path: string; title: string; content: string } | null = null;
+  /** 等待送达 webapp 的「今日完成」打印请求（未 ready 时排队，避免视图刚开时丢消息） */
+  private _pendingDailyPrint: { text: string; receipt?: unknown } | null = null;
   /** 本 leaf 当前停靠位置，per-leaf 存储（替代原 static pendingLocation） */
   private _location: ScrollLocation = 'center';
   /** 「一键全屏」进入前左右侧栏的折叠态（退出时按此恢复；null = 当前不在全屏态） */
@@ -146,6 +148,18 @@ export class ScrollView extends ItemView {
     if (!this._pendingImport || !this._webReady || !this.appAPI) return;
     this.appAPI.pushRaw('app:importNote', this._pendingImport);
     this._pendingImport = null;
+  }
+
+  /** host → webapp：把复盘面板拼好的「今日完成」汇总文本交给打字机出一卡（未 ready 则排队） */
+  importDailyCompleted(text: string, receipt?: unknown): void {
+    this._pendingDailyPrint = { text, receipt };
+    this._flushPendingDailyPrint();
+  }
+
+  private _flushPendingDailyPrint(): void {
+    if (this._pendingDailyPrint === null || !this._webReady || !this.appAPI) return;
+    this.appAPI.pushRaw('app:renderDailyCompleted', this._pendingDailyPrint);
+    this._pendingDailyPrint = null;
   }
 
   private _resolveScrollContext(): void {
@@ -274,7 +288,8 @@ export class ScrollView extends ItemView {
       if (this.appAPI) {
         this.appAPI.onScrollContextRequest = () => {
           this._webReady = true;
-          this._flushPendingImport();   // 打开视图前就点过「导入为新卡片组」的，补在这里送达
+          this._flushPendingImport();       // 打开视图前就点过「导入为新卡片组」的，补在这里送达
+          this._flushPendingDailyPrint();   // 打开视图前就点过「打印今日完成」的，补在这里送达
           this._resolveScrollContext();
           return { feature: this._feature, location: this._location, zen: this._isZenNow() };
         };

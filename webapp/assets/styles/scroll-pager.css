@@ -59,6 +59,50 @@
 }
 .scroll-typewriter-feature.dragging { cursor: grabbing; }
 
+/* ===== 画布底纹：点阵 / 网格（三档通用，世界刻度） =====
+   用 .tw-canvas / .tw-mm-canvas 的 ::before 承载，随画布 transform 一起平移缩放：
+   缩放时点距随之 ×s（世界刻度，与 OB Canvas / Excalidraw 一致），底纹与卡片永远同一坐标系，
+   零 JS 逐帧同步、不新增 DOM 节点（切档清卡只摘 .tw-card / 直系 svg，碰不到伪元素）。
+   开关 class 挂层根，一处控制便签/写作画布与导图画布；导出只克隆单张卡片到全新 wrap
+   （不带层根 class），故底纹天然不进 PNG —— 避开 OB 官方 Canvas「导出必带点阵」的坑。 */
+.scroll-typewriter-feature.tw-bg-dots .tw-canvas::before,
+.scroll-typewriter-feature.tw-bg-dots .tw-mm-canvas::before,
+.scroll-typewriter-feature.tw-bg-grid .tw-canvas::before,
+.scroll-typewriter-feature.tw-bg-grid .tw-mm-canvas::before {
+  content: '';
+  position: absolute;
+  /* 向外扩一截：平移画布时底纹仍有覆盖，不会露出没有底纹的空白边。
+     纯 background 平铺层只光栅化可见区，不会像「巨型合成层」那样吃显存。 */
+  inset: -3000px;
+  z-index: 0;              /* 卡片 z-index:20 / 导图节点层 z-index:2，底纹恒在其下 */
+  pointer-events: none;    /* 纯视觉，绝不拦命中 */
+  background-position: 0 0;
+  background-repeat: repeat;
+}
+/* 基准格距 24 画布单位；画布被 scale(s) 后视觉间距 = 24*s，即「世界刻度」 */
+.scroll-typewriter-feature.tw-bg-dots .tw-canvas::before,
+.scroll-typewriter-feature.tw-bg-dots .tw-mm-canvas::before {
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--ink-light) 22%, transparent) 1.15px, transparent 1.35px);
+  background-size: 24px 24px;
+}
+.scroll-typewriter-feature.tw-bg-grid .tw-canvas::before,
+.scroll-typewriter-feature.tw-bg-grid .tw-mm-canvas::before {
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--ink-light) 12%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--ink-light) 12%, transparent) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+/* 缩放条底纹键的三态图标（无 / 点阵 / 网格），与 link-toggle 同一套 data 属性切换手法 */
+.tw-zoom-bg .tw-zoom-icon-bg-dots,
+.tw-zoom-bg .tw-zoom-icon-bg-grid { display: none; }
+.tw-zoom-bg[data-bg="dots"] .tw-zoom-icon-bg-none,
+.tw-zoom-bg[data-bg="dots"] .tw-zoom-icon-bg-grid { display: none; }
+.tw-zoom-bg[data-bg="dots"] .tw-zoom-icon-bg-dots,
+.tw-zoom-bg[data-bg="grid"] .tw-zoom-icon-bg-grid { display: block; }
+.tw-zoom-bg[data-bg="grid"] .tw-zoom-icon-bg-none,
+.tw-zoom-bg[data-bg="grid"] .tw-zoom-icon-bg-dots { display: none; }
+
 /* ===== 多选 / 框选 ===== */
 
 /* 写作档单选不再叠加漫反射/浮起/描边：选中只表现为工具条与连线锚点出现。

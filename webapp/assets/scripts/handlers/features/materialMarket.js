@@ -649,6 +649,8 @@ export const MaterialMarket = {
       ctrl._notes = ctrl._notes.map(n => n.id === id ? { ...n, font: patch.font } : n);
     }
     if (typeof ctrl._invalidateGeo === 'function') ctrl._invalidateGeo(id);   // 纸样改了 padding/比例 → 尺寸变
+    // 小票凭据拖上普通皮肤 → 降级为纯文本普通便签（清掉结构标记、重渲染正文）
+    if (patch.paper && typeof ctrl._rerenderCardText === 'function') ctrl._rerenderCardText(targetCard);
     if (typeof ctrl._scheduleSave === 'function') ctrl._scheduleSave();
   },
 

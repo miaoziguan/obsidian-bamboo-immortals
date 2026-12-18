@@ -231,6 +231,14 @@ export class DailyReviewView extends ItemView {
       void plugin?.openScrollAt?.(location ?? 'center', undefined, true);
     };
 
+    // 打印今日完成：webapp 复盘面板点打印 → 插件把凭据送到画中卷便签档出一张专属小票卡。
+    this.appAPI.onPrintDailyCompleted = (text, receipt) => {
+      const plugin = this.plugin as
+        | { printDailyCompletedToScroll?: (t: string, r?: unknown) => Promise<void> }
+        | undefined;
+      void plugin?.printDailyCompletedToScroll?.(text, receipt);
+    };
+
     // 竹林模块入口：webapp 悬浮菜单的模块按钮 → 插件打开该模块的宿主视图。
     // 模块按需下载、代码不在主 bundle 内，故此处只转发模块 id（视图侧再经 module:load 取代码）。
     this.appAPI.onOpenModule = (moduleId, location) => {

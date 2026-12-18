@@ -78,6 +78,17 @@ export const CanvasZoomUI = {
     const searchBtn = (typeof adapter.onSearch === 'function')
       ? '<button type="button" class="tw-zoom-btn tw-zoom-search" data-act="search" title="跳转卡片：按内容模糊搜索并定位" aria-label="搜索并跳转卡片"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg></button>'
       : '';
+    // 画布底纹开关（三档共用）：无 → 点阵 → 网格 三态循环。
+    // 只有 adapter 提供 onBg 的档位才生成；主 bar 与导图 bar 各有一枚，共用同一份设置。
+    // 三态图标对应三种 data-bg（none/dots/grid），CSS 按属性切换显隐；当前态高亮由 sync 写 .active。
+    // 图标：none=空框加斜线（无底纹），dots=3×3 点阵，grid=十字网格 —— 图标即功能预览。
+    const bgBtn = (typeof adapter.onBg === 'function')
+      ? '<button type="button" class="tw-zoom-btn tw-zoom-bg" data-act="bg" data-bg="none" title="画布底纹：无（点击切换 点阵 / 网格）" aria-label="画布底纹开关（当前：无）">'
+        + '<svg class="tw-zoom-icon-bg-none" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M4 20 20 4"/></svg>'
+        + '<svg class="tw-zoom-icon-bg-dots" viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><circle cx="6" cy="6" r="1.6"/><circle cx="12" cy="6" r="1.6"/><circle cx="18" cy="6" r="1.6"/><circle cx="6" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18" cy="12" r="1.6"/><circle cx="6" cy="18" r="1.6"/><circle cx="12" cy="18" r="1.6"/><circle cx="18" cy="18" r="1.6"/></svg>'
+        + '<svg class="tw-zoom-icon-bg-grid" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="1"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/></svg>'
+        + '</button>'
+      : '';
     // 光效入口（三档共用）：顶光 / 底光参数浮层的唯一开关。
     // 只有 adapter 提供 onLight 时才生成；主 bar 与导图 bar 各有一枚，共用同一份状态与浮层。
     const lightBtn = (typeof adapter.onLight === 'function')
@@ -111,7 +122,7 @@ export const CanvasZoomUI = {
       <button type="button" class="tw-zoom-btn" data-act="out"  title="缩小" aria-label="缩小">−</button>
       <button type="button" class="tw-zoom-val" data-act="reset" title="点击重置为 100%" aria-label="重置缩放为 100%">100%</button>
       <button type="button" class="tw-zoom-btn" data-act="in"   title="放大" aria-label="放大">+</button>
-      <button type="button" class="tw-zoom-btn" data-act="fit"  title="适应内容" aria-label="适应内容">⤢</button>` + marketBtn + linkToggleBtn + orderBtn + lightBtn + searchBtn;
+      <button type="button" class="tw-zoom-btn" data-act="fit"  title="适应内容" aria-label="适应内容">⤢</button>` + marketBtn + linkToggleBtn + orderBtn + bgBtn + lightBtn + searchBtn;
     host.appendChild(bar);
 
     const valEl = bar.querySelector('.tw-zoom-val');
@@ -120,6 +131,7 @@ export const CanvasZoomUI = {
     const notesEl = bar.querySelector('.tw-zoom-notes');
     const linkEl = bar.querySelector('.tw-zoom-link-toggle');
     const orderEl = bar.querySelector('.tw-zoom-order');
+    const bgEl = bar.querySelector('.tw-zoom-bg');
     const lightEl = bar.querySelector('.tw-zoom-light');
     const sync = () => {
       const s = CanvasViewport.scaleOf(adapter.getView());
@@ -163,6 +175,19 @@ export const CanvasZoomUI = {
             : '数字徽章：已隐藏，点击显示卡片顺序编号';
         }
       }
+      // 画布底纹：三态循环，按钮显当前态（data-bg 驱动图标）、title/aria 说明「点下去会切到哪一态」。
+      // 非 none 即视为「底纹开」→ 高亮。当前态取自 adapter.getBgMode()。
+      if (bgEl && typeof adapter.getBgMode === 'function') {
+        const BG_LABELS = { none: '无', dots: '点阵', grid: '网格' };
+        const NEXT_LABELS = { none: '点阵', dots: '网格', grid: '无' };
+        const mode = adapter.getBgMode();
+        const cur = BG_LABELS[mode] ? mode : 'none';
+        if (bgEl.dataset.bg !== cur) bgEl.dataset.bg = cur;
+        bgEl.classList.toggle('active', cur !== 'none');
+        const label = '画布底纹开关（当前：' + BG_LABELS[cur] + '）';
+        if (bgEl.getAttribute('aria-label') !== label) bgEl.setAttribute('aria-label', label);
+        bgEl.title = '画布底纹：' + BG_LABELS[cur] + '（点击切换为 ' + NEXT_LABELS[cur] + '）';
+      }
       // 光效开启态：顶光或底光任一开启即高亮，面板开关与按钮状态同源
       if (lightEl && typeof adapter.isLightOn === 'function') {
         lightEl.classList.toggle('active', !!adapter.isLightOn());
@@ -187,6 +212,7 @@ export const CanvasZoomUI = {
         else if (act === 'notes' && typeof adapter.onToggleAllNotes === 'function') adapter.onToggleAllNotes();
         else if (act === 'link-toggle' && typeof adapter.onLinkToggle === 'function') adapter.onLinkToggle();
         else if (act === 'order-badges' && typeof adapter.onToggleOrderBadges === 'function') adapter.onToggleOrderBadges();
+        else if (act === 'bg' && typeof adapter.onBg === 'function') adapter.onBg();
         else if (act === 'light' && typeof adapter.onLight === 'function') adapter.onLight();
         else if (act === 'search' && typeof adapter.onSearch === 'function') adapter.onSearch();
         else if (act === 'import' && typeof adapter.onImport === 'function') adapter.onImport();

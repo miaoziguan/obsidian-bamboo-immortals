@@ -1996,6 +1996,88 @@ export const CardInteractions = {
     // 所有滚轮事件一律放行给画布层做平移/缩放，卡片不再拦截滚轮。
   
   },
+
+  /** 凭据卡右边缘宽度拖拽（只改宽度、字号不变；与右下角等比缩放手柄独立）。
+   *  仅便签档 + paper=receipt 挂手柄，其它卡片直接返回。hover 提示由 CSS .tw-card-width 负责。 */
+  makeWidthResizable(ctx, card) {
+    const { ctrl } = ctx;
+    if (!ModePolicy.manualCardSize(ctrl._mode)) return;
+    if (card.dataset.paper !== 'receipt' && card.getAttribute('data-tw-receipt') !== '1') return;
+    const handle = document.createElement('div');
+    handle.className = 'tw-card-width';
+    handle.setAttribute('role', 'slider');
+    handle.setAttribute('aria-label', '调整凭据宽度');
+    handle.setAttribute('aria-valuemin', '60');
+    handle.setAttribute('aria-valuemax', '240');
+    handle.title = '左右拖动调整宽度 · 双击复位';
+    const syncW = (w) => {
+      handle.setAttribute('aria-valuenow', String(Math.round(w * 100)));
+      handle.setAttribute('aria-valuetext', Math.round(w * 100) + '%');
+    };
+    syncW(Number(card.dataset.paperW) || 1);
+    card._twSyncWidth = syncW;
+    card.appendChild(handle);
+
+    let dragging = false, pid = null, startX = 0, startY = 0, cosRot = 1, sinRot = 0, baseW = 1, startW = 1, pendingW = 1, raf = 0;
+    let lastTapAt = 0, lastTapMoved = false, tapX = 0, tapY = 0;
+    const apply = () => { raf = 0; ctrl._applyPaperW(card, pendingW); };
+    const onMove = (e) => {
+      if (!dragging || (pid != null && e.pointerId !== pid)) return;
+      if (!lastTapMoved && Math.abs(e.clientX - tapX) + Math.abs(e.clientY - tapY) > 4) lastTapMoved = true;
+      // 只取卡片局部 X 方向位移（忽略 Y）→ 只改宽度，字号/高度不变
+      const sdx = e.clientX - startX, sdy = e.clientY - startY;
+      const lx = sdx * cosRot + sdy * sinRot;
+      pendingW = ((baseW + lx) / baseW) * startW;
+      if (!raf) raf = requestAnimationFrame(apply);
+    };
+    const onUp = (e) => {
+      if (!dragging || (e && pid != null && e.pointerId !== pid)) return;
+      dragging = false;
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      ctrl._applyPaperW(card, pendingW);
+      card.classList.remove('is-width-resizing');
+      document.removeEventListener('pointermove', onMove);
+      document.removeEventListener('pointerup', onUp);
+      document.removeEventListener('pointercancel', onUp);
+      const capEl = ctrl._canvas || card;
+      if (capEl && capEl.releasePointerCapture && pid != null && capEl.hasPointerCapture && capEl.hasPointerCapture(pid)) {
+        try { capEl.releasePointerCapture(pid); } catch (_) {}
+      }
+      if (ctrl._cardGestureCancel === cancel) ctrl._cardGestureCancel = null;
+      ctrl._measureCard(card);
+      ctrl._scheduleSave();
+    };
+    const cancel = () => { if (dragging) onUp({ type: 'pointercancel', pointerId: pid }); };
+    const reset = () => { ctrl._applyPaperW(card, 1); ctrl._measureCard(card); ctrl._scheduleSave(); };
+
+    handle.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault(); e.stopPropagation();
+      const now = Date.now();
+      if (now - lastTapAt < 320 && !lastTapMoved) { reset(); return; }
+      lastTapAt = now; lastTapMoved = false; tapX = e.clientX; tapY = e.clientY;
+      if (typeof ctrl._cardGestureCancel === 'function') ctrl._cardGestureCancel();
+      const capEl = ctrl._canvas || card;
+      pid = e.pointerId;
+      if (capEl && capEl.setPointerCapture && pid != null) { try { capEl.setPointerCapture(pid); } catch (_) {} }
+      dragging = true;
+      startX = e.clientX; startY = e.clientY;
+      startW = ctrl._clampPaperW(card.dataset.paperW);
+      pendingW = startW;
+      const rotRad = (Number(card.dataset.rot) || 0) * Math.PI / 180;
+      cosRot = Math.cos(rotRad); sinRot = Math.sin(rotRad);
+      // offsetWidth = 300 × zoom × paperW（布局 px）；除以 paperW 再乘画布 scale
+      // = paperW=1 时的屏幕宽度 = paperW 每 +1 对应的屏幕位移基准（zoom 已含在 offsetWidth 里）
+      baseW = (card.offsetWidth || 300) / (Number(card.dataset.paperW) || 1) * CanvasViewport.getScale(ctrl);
+      syncW(startW);
+      card.classList.add('is-width-resizing');
+      card.style.zIndex = String(++ctrl._zTop);
+      ctrl._cardGestureCancel = cancel;
+      document.addEventListener('pointermove', onMove);
+      document.addEventListener('pointerup', onUp);
+      document.addEventListener('pointercancel', onUp);
+    });
+  },
   // (was _makeRotatable)
   makeRotatable(ctx, card) {
     const { state, ctrl } = ctx;

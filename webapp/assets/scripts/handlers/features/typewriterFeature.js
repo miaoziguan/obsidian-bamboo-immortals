@@ -3143,7 +3143,7 @@ export const TypewriterFeature = {
     const paper = o.paper || PAPERS[this._paperIdx];
     const date = this._now();
     const id = WritingDoc.newId();
-    const card = this._createCardEl({ id, font, paper, date, level, fontScale: o.fontScale, rot: o.rot, zoom: o.zoom });
+    const card = this._createCardEl({ id, font, paper, date, level, fontScale: o.fontScale, rot: o.rot, zoom: o.zoom, paperW: o.paperW });
 
     // 落点按模式分流：
     //  便签档 —— 以打字机中轴线吐纸，垂直停在画布中央略偏上（纸是从机器里吐出来的）。
@@ -3193,6 +3193,8 @@ export const TypewriterFeature = {
       card.style.left = (cxCanvas - cw / 2) + 'px';
       card.style.top = (outletTopCanvas - ch + EJECT_SINK + stackOffset) + 'px';
       card.style.bottom = 'auto';
+      // 暂存出纸参数：此刻 ch 是空卡高度，文本渲染后要按真实高度重算（底部钉住出纸口）
+      card._eject = { outletTopCanvas, cxCanvas, cw, stackOffset };
     }
     // 连续编辑改走 WritingDoc 原语：新卡即时进入规范模型（x/y 取刚算出的落点、
     // 视觉属性取卡片实际应用的 dataset 值），保存/撤销/导出自此同源。
@@ -3213,6 +3215,7 @@ export const TypewriterFeature = {
       date: card.dataset.date || '',
       zoom: parseFloat(card.dataset.zoom) || 1,
       fontScale: Number(card.dataset.fontScale) || 1,
+      paperW: Number(card.dataset.paperW) || 1,
       rot: Number(card.dataset.rot) || 0,
       }]);
       this._mountedCards.set(id, card);   // 登记到挂载表（视口剔除据此判断在屏/离屏；须早于任何 cull 触发，避免重复建卡）
@@ -3269,6 +3272,19 @@ export const TypewriterFeature = {
     this._input.value = '';
     this._input.focus();
 
+    // 【出纸精度】便签档：文本落定后按真实高度重算落点，让卡片底部严格钉在出纸口
+    // （机身顶边 + 极浅探入），避免高卡/矮卡因空卡高度偏差穿过机身下方。行业做法是
+    // "measure-after-layout + 机身做遮罩"：机身高 z-index 已盖住探入段，这里只需底部对齐。
+    if (card._eject && this._mode !== 'write') {
+      const ej = card._eject;
+      const realH = card.offsetHeight || 200;   // 极端情况下 DOM 未布局，回退空卡基准
+      card.style.top = (ej.outletTopCanvas - realH + EJECT_SINK + ej.stackOffset) + 'px';
+      card.style.left = (ej.cxCanvas - (card.offsetWidth || ej.cw) / 2) + 'px';
+      this._notes = this._notes.map((n) => n.id === id
+        ? Object.assign({}, n, { y: parseFloat(card.style.top) || n.y, x: parseFloat(card.style.left) || n.x })
+        : n);
+      delete card._eject;
+    }
     this._measureCard(card);            // 文本已落定：量一次几何进缓存，连线/剔除都读它
     // 新卡入画布：刷新写作档顺序徽标。
     // 批量导入时跳过：_importDraft 末尾会统一 reflowWriteOrder 一次，
@@ -4287,6 +4303,10 @@ export const TypewriterFeature = {
       改这一个变量即整体等比（框宽、字号、留白、装饰全部同步）。 */
     _applyZoom(card, zoom) { return CardViewManager.applyZoom({ state: this._state, ctrl: this }, card, zoom); },
 
+  /** 凭据宽度钳制 / 应用（独立宽度倍率，只改外框宽度、字号不变） */
+    _clampPaperW(w) { return CardViewManager.clampPaperW({ state: this._state, ctrl: this }, w); },
+    _applyPaperW(card, w) { return CardViewManager.applyPaperW({ state: this._state, ctrl: this }, card, w); },
+
   /** 写入便签纸样：更新 dataset、抬头与按钮提示（提示里带当前纸样名）。
    *  只作用于这一张便签 —— 与寻呼机上的 PAPER 键（只影响「之后打印」的便签）互不干扰。 */
     _applyPaper(card, paper) { return CardViewManager.applyPaper({ state: this._state, ctrl: this }, card, paper); },
@@ -4433,6 +4453,9 @@ export const TypewriterFeature = {
   /** 右下角手柄拖拽缩放 + 双击手柄复位 + ⌘/Ctrl 滚轮微调。
       缩放以卡片左上角为锚（left/top 不变，向右下生长），与拖拽定位逻辑一致。 */
     _makeResizable(card) { return CardInteractions.makeResizable({ state: this._state, ctrl: this }, card); },
+
+  /** 凭据卡右边缘宽度拖拽（只改宽度、字号不变） */
+    _makeWidthResizable(card) { return CardInteractions.makeWidthResizable({ state: this._state, ctrl: this }, card); },
 
   /** 应用旋转：只写 --tw-card-rot（与 hover 微放 --tw-card-scale 同处一张 transform 上，互不覆盖）。
    *  角度归一化到 (-180, 180]，便签无论转多少圈都落在可读区间。 */
@@ -4868,7 +4891,7 @@ export const TypewriterFeature = {
       cards: cards.map((c) => ({
         text: c.text || '', level: c.level || 'p', font: c.font || '',
         paper: c.paper || '', fontScale: c.fontScale || 1, rot: c.rot || 0,
-        zoom: c.zoom || 1, x: c.x || 0, y: c.y || 0,
+        zoom: c.zoom || 1, paperW: c.paperW || 1, x: c.x || 0, y: c.y || 0,
       })),
     }));
     this._showScreenMsg('已复制 ' + cards.length + (kind === 'notes' ? ' 张便签' : ' 张卡片'), 1400);
@@ -4920,6 +4943,7 @@ export const TypewriterFeature = {
               fontScale: Number(c && c.fontScale) || undefined,
               rot: Number(c && c.rot) || undefined,
               zoom: Number(c && c.zoom) || undefined,
+              paperW: Number(c && c.paperW) || undefined,
             }))
             .filter((c) => c.text.trim());
         }
@@ -4956,7 +4980,7 @@ export const TypewriterFeature = {
     // 单张走 _spawn 与打字出卡同样不入栈）。必须在 forEach 之前 push，入的是粘贴前快照。
     if (chunks.length > 1 && this._undoStack) this._undoStack.push();
     chunks.forEach((c) => this._spawn(c.text, c.level, {
-      font: c.font, paper: c.paper, fontScale: c.fontScale, rot: c.rot, zoom: c.zoom,
+      font: c.font, paper: c.paper, fontScale: c.fontScale, rot: c.rot, zoom: c.zoom, paperW: c.paperW,
     }));
     this._showScreenMsg('已粘贴 ' + chunks.length + ' 张便签', 1600);
     return true;

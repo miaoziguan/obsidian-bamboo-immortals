@@ -2,7 +2,7 @@
 // 方法体逐字搬运，所有内部调用经 ctrl._xxx 由 feature 委托壳自动解析回原对象。
 // 共享常量（裸名引用由本 import 提供；测试 harness 剥离 import 时由 twConfig 挂 globalThis 兜底）
 import { ICON_FONT, ICON_GRID, ICON_PRINT, ICON_X, ICON_FONT_DOWN, ICON_FONT_UP, ICON_PAPER, ICON_EXPORT, ICON_EXPORT_PNG, ICON_PREVIEW, ICON_MOVE_UP, ICON_MOVE_DOWN, ICON_LV_UP, ICON_LV_DOWN, ICON_ROTATE, ICON_SPLIT } from './twConfig.js';
-import { STACK_STEP, STACK_LEVELS, TYPE_SPEED, MAX_LEN, NOTE_CAP, WRITE_FLOW_GAP, SAVE_DEBOUNCE, LOD_DENSITY, ZOOM_MIN, ZOOM_MAX, ZOOM_STEP } from './twConfig.js';
+import { STACK_STEP, STACK_LEVELS, TYPE_SPEED, MAX_LEN, NOTE_CAP, WRITE_FLOW_GAP, SAVE_DEBOUNCE, LOD_DENSITY, ZOOM_MIN, ZOOM_MAX, ZOOM_STEP, PAPER_W_MIN, PAPER_W_MAX } from './twConfig.js';
 import { FONT_SCALES, FONT_SCALE_DEFAULT_IDX, FONT_SCALE_LABELS } from './twConfig.js';
 import { FONTS, FONT_LABELS, FONT_FEEDBACK, DEFAULT_FONT } from './twConfig.js';
 import { PAPERS, PAPER_LABELS, PAPER_FEEDBACK, PAPER_TITLES, MARKET_PAPERS } from './twConfig.js';
@@ -48,6 +48,8 @@ export const CardViewManager = {
     const isWrite = ctrl._mode === 'write';
     // 手动缩放：读落盘值（旧数据无 zoom → 默认 1，观感与历史便签一致）
     ctrl._applyZoom(card, note.zoom);
+    // 凭据卡独立宽度：读落盘值（旧数据无 paperW → 默认 1）；非凭据卡该变量不生效
+    ctrl._applyPaperW(card, note.paperW);
     if (isWrite) {
       // 文章里没有「斜放的段落」：呈现上归零。
       // 注意不能走 _applyRot —— 它会把角度回写进模型（WritingDoc.setRot），
@@ -186,6 +188,7 @@ export const CardViewManager = {
     }
     ctrl._makeDraggable(card);
     ctrl._makeResizable(card);
+    if (!isWrite) ctrl._makeWidthResizable(card);   // 凭据卡右边缘宽度拖拽（内部按 paper 判定，非凭据直接返回）
     if (!isWrite) ctrl._makeRotatable(card);   // 【P4】写入档不提供旋转手柄
     ctrl._makeLinkable(card);
     ctrl._watchCardSize(card);
@@ -220,6 +223,26 @@ export const CardViewManager = {
     if (!isFinite(n) || n <= 0) return 1;
     return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, n));
   
+  },
+  // (was _applyPaperW) — 凭据卡独立宽度：只写外框变量 --tw-paper-w，不碰字号(--rz)
+  applyPaperW(ctx, card, paperW) {
+    const { state, ctrl } = ctx;
+    const w = ctrl._clampPaperW(paperW);
+    card.dataset.paperW = w.toFixed(3);
+    if (w === 1) card.style.removeProperty('--tw-paper-w');
+    else card.style.setProperty('--tw-paper-w', w.toFixed(3));
+    if (typeof card._twSyncWidth === 'function') card._twSyncWidth(w);
+    ctrl._notes = WritingDoc.setPaperW(ctrl._notes, card.dataset.id, w);
+    ctrl._invalidateGeo(card.dataset.id);   // 宽度变了 → 几何失效
+    ctrl._scheduleRenderLinks();            // 端点随宽度移动
+    return w;
+  },
+  // (was _clampPaperW)
+  clampPaperW(ctx, w) {
+    const { state, ctrl } = ctx;
+    const n = Number(w);
+    if (!isFinite(n) || n <= 0) return 1;
+    return Math.min(PAPER_W_MAX, Math.max(PAPER_W_MIN, n));
   },
   // (was _applyPaper)
   applyPaper(ctx, card, paper) {

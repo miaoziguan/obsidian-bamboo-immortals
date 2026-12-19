@@ -705,7 +705,7 @@ export const MaterialMarket = {
     const maxSeq = ctrl._notes.reduce((m, n) => (Number.isFinite(n.seq) && n.seq > m ? n.seq : m), -1);
     ctrl._notes = ctrl._notes.concat([{
       id, seq: maxSeq + 1, text: '', x: parseFloat(card.style.left) || 0, y: parseFloat(card.style.top) || 0,
-      font: card.dataset.font || 'modern', paper: paperId, level: 'p', date, zoom: 1, fontScale: 1, rot: 0,
+      font: card.dataset.font || 'modern', paper: paperId, level: 'p', date, zoom: 1, fontScale: 1, paperW: 1, rot: 0,
     }]);
     ctrl._mountedCards.set(id, card);
     ViewportCuller.setGeom({ state: ctrl._state, ctrl }, id, { x: parseFloat(card.style.left) || 0, y: parseFloat(card.style.top) || 0, w: cw, h: ch, rot: 0 });

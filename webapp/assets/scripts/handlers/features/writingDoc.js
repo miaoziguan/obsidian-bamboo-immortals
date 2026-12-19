@@ -2,8 +2,8 @@
  * writingDoc — MD可视化写作档的纯逻辑（无 DOM、无存储、无副作用）
  *
  * 数据模型（与思维子弹 MindmapDoc 同构，作为「数据模型为源」的改写基础）：
- *   note = { id, seq, text, x, y, font, paper, level, date, zoom, fontScale, rot }
- *         卡片：一句/一段文本 + 视觉属性（字体/纸样/层级/缩放/字级/旋转）+ 自由坐标
+ *   note = { id, seq, text, x, y, font, paper, level, date, zoom, fontScale, paperW, rot }
+ *         卡片：一句/一段文本 + 视觉属性（字体/纸样/层级/缩放/字级/凭据宽度/旋转）+ 自由坐标
  *         seq  = 【顺序一等数据】文章顺序真值（唯一且连续 0..N-1）。坐标 x/y 自此退化为
  *                纯呈现，不再参与任何语义判定（顺序、导出、徽标一律读 seq）。
  *                旧数据无 seq：由 normalize → normalizeSeq 按 orderIds 推导补齐（读档即升维）。
@@ -18,7 +18,7 @@
  * 全部不可变：增改返回新数组/新对象，绝不就地改（与 MindmapDoc 同一不变量——将来若接撤销栈、
  * 或做「屏外卡片卸载」的视口剔除，就不需要担心 DOM 把数据带偏，几何缓存也才有唯一真源）。
  */
-import { FONTS, PAPERS, MARKET_PAPERS, MARKET_FONTS, LEVELS, ZOOM_MIN, ZOOM_MAX, MAX_LEN, WRITING_SCHEMA_VERSION } from './twConfig.js';
+import { FONTS, PAPERS, MARKET_PAPERS, MARKET_FONTS, LEVELS, ZOOM_MIN, ZOOM_MAX, PAPER_W_MIN, PAPER_W_MAX, MAX_LEN, WRITING_SCHEMA_VERSION } from './twConfig.js';
 
 // GFM 表格判定：与 ViewportCuller 的投影判定同源。刻意各存一份 —— 测试桩会剥离 import，
 // 纯逻辑层不能反向依赖渲染层；两处正则保持一致，改一处务必同步另一处。
@@ -73,6 +73,13 @@ export const WritingDoc = {
     const n = Number(z);
     if (!isFinite(n) || n <= 0) return 1;
     return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, n));
+  },
+
+  /** 凭据卡宽度倍率钳制（独立于 zoom，只改外框宽度、字号不变；默认 1） */
+  _clampPaperW(w) {
+    const n = Number(w);
+    if (!isFinite(n) || n <= 0) return 1;
+    return Math.min(PAPER_W_MAX, Math.max(PAPER_W_MIN, n));
   },
 
   /** 旋转角归一到 (-180, 180]（与 _applyRot 一致） */
@@ -196,6 +203,7 @@ export const WritingDoc = {
         date: typeof n.date === 'string' ? n.date : '',
         zoom: this._clampZoom(n.zoom),
         fontScale: (isFinite(Number(n.fontScale)) && Number(n.fontScale) > 0) ? Number(n.fontScale) : 1,
+        paperW: this._clampPaperW(n.paperW),
         rot: this._normRot(n.rot),
       });
     });
@@ -242,6 +250,7 @@ export const WritingDoc = {
       date: typeof o.date === 'string' ? o.date : '',
       zoom: this._clampZoom(o.zoom),
       fontScale: (isFinite(Number(o.fontScale)) && Number(o.fontScale) > 0) ? Number(o.fontScale) : 1,
+      paperW: this._clampPaperW(o.paperW),
       rot: this._normRot(o.rot),
     };
     return notes.concat([note]);
@@ -298,6 +307,7 @@ export const WritingDoc = {
       date: orig.date || '',
       zoom: Number.isFinite(orig.zoom) ? orig.zoom : 1,
       fontScale: (Number.isFinite(orig.fontScale) && orig.fontScale > 0) ? orig.fontScale : 1,
+      paperW: this._clampPaperW(orig.paperW),
       rot: orig.rot || 0,
     }));
     const out = [];
@@ -586,6 +596,10 @@ export const WritingDoc = {
   setFontScale(notes, id, fontScale) {
     const fs = (isFinite(Number(fontScale)) && Number(fontScale) > 0) ? Number(fontScale) : 1;
     return notes.map((n) => (n.id === id ? Object.assign({}, n, { fontScale: fs }) : n));
+  },
+
+  setPaperW(notes, id, paperW) {
+    return notes.map((n) => (n.id === id ? Object.assign({}, n, { paperW: this._clampPaperW(paperW) }) : n));
   },
 
   setRot(notes, id, rot) {

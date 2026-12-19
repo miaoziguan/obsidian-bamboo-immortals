@@ -1279,6 +1279,36 @@
   pointer-events: auto;
 }
 
+/* 凭据卡右边缘宽度拖拽手柄：平时透明，选中/悬停时露出一条竖直握把线；只改宽度不改字号 */
+.tw-card-width {
+  position: absolute;
+  right: -9px;
+  top: 28%;
+  width: 16px;
+  height: 44%;
+  z-index: var(--bm-card-control-z);
+  cursor: ew-resize;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-instant);
+  touch-action: none;
+}
+.tw-canvas.tw-mode-notes .tw-card[data-tw-receipt="1"].selected:not(.is-multi-active):not(.editing) .tw-card-width,
+.tw-card-width:hover { opacity: 1; pointer-events: auto; }
+.tw-card-width::before {
+  content: "";
+  position: absolute;
+  right: 5px;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  border-radius: var(--radius-pill);
+  background: rgba(var(--deep-rgb), .5);
+  transition: background var(--duration-instant);
+}
+.tw-card-width:hover::before,
+.tw-card.is-width-resizing .tw-card-width::before { background: rgba(var(--bamboo-primary-rgb), .9); }
+
 /* 纸白圆点：中心落在卡片右下角顶点，一半悬在纸外。
    填充必须用独立的白色，不能复用卡片的 --rice-paper；
    否则亮色纸面下圆点与纸同色，只剩一圈描边，看起来就是空心圆。 */

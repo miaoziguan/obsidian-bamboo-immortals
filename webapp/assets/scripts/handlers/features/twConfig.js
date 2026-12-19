@@ -47,9 +47,11 @@ export const DRAFT_MAX_LEN = 20000; // 写作档输入框「草稿箱」上限�
 // 不设限即彻底消除它。上限机制本身保留可配置：改回一个有限数字即可恢复（见 enforceCap）。
 export const NOTE_CAP = Infinity;
 export const WRITE_FLOW_GAP = 24; // 写作档「文章流」卡片间距
-export const EJECT_SINK = 12;     // 便签档吐纸：纸的下沿沉到机身(.tw-beeper)顶边之下多少 px。
+export const EJECT_SINK = 2;      // 便签档吐纸：纸的下沿沉到机身(.tw-beeper)顶边之下多少 px。
                                   // 画布 overflow:visible，纸可探入机身区；机身 z:30 > 便签 20，
                                   // 这段被机身盖住 —— 正是「从出纸口吐出」的视觉来源。
+                                  // 值尽量小（2px）：让新纸更完整地露在机身上方，出纸更利落精致；
+                                  // 保留极轻微探入感即可，过大（旧值 12）会让纸"埋"进机身、露出太少。
 export const SAVE_DEBOUNCE = 350; // 写盘防抖(ms)，合并拖拽/删除等连续操作
 
 // LOD 分级渲染阈值（带滞回，见 LOD_DENSITY_EXIT）
@@ -68,6 +70,9 @@ export const WRITE_NO_CULL_MAX = 300;
 export const ZOOM_MIN = 0.6;
 export const ZOOM_MAX = 2.4;
 export const ZOOM_STEP = 0.08;    // ⌘/Ctrl+滚轮 每格步进（乘性，手感均匀）
+// 凭据卡独立宽度倍率（只改外框宽度、字号不变；与 zoom 等比缩放解耦）
+export const PAPER_W_MIN = 0.6;
+export const PAPER_W_MAX = 2.4;
 
 // 字级档位
 export const FONT_SCALES = [0.6, 0.72, 0.85, 1, 1.18, 1.4, 1.65, 1.95];
@@ -166,6 +171,8 @@ if (typeof globalThis !== 'undefined') {
   globalThis.ZOOM_MIN = ZOOM_MIN;
   globalThis.ZOOM_MAX = ZOOM_MAX;
   globalThis.ZOOM_STEP = ZOOM_STEP;
+  globalThis.PAPER_W_MIN = PAPER_W_MIN;
+  globalThis.PAPER_W_MAX = PAPER_W_MAX;
   globalThis.FONT_SCALES = FONT_SCALES;
   globalThis.FONT_SCALE_DEFAULT_IDX = FONT_SCALE_DEFAULT_IDX;
   globalThis.FONT_SCALE_LABELS = FONT_SCALE_LABELS;

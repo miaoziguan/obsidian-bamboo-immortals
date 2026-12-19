@@ -106,7 +106,8 @@ function ensureReceiptStyle() {
 const RECEIPT_CSS = `
 /* 小票卡只在 paper=receipt 时存在（换皮肤即降级为普通便签、清掉 data-tw-receipt），
    故外观规则直接用 [data-tw-receipt] 命中即可，无需再按 paper 限定。 */
-.tw-card[data-tw-receipt="1"]{ width:calc(300px * var(--tw-card-zoom, 1)); }
+/* 宽度 = 基数 × 等比缩放 × 独立宽度倍率；--tw-paper-w 只走外框，不进 --rz（字号不变） */
+.tw-card[data-tw-receipt="1"]{ width:calc(300px * var(--tw-card-zoom, 1) * var(--tw-paper-w, 1)); }
 /* 凭据卡继承便签基础能力：字号±、缩放手柄、删除、PNG 导出、换纸样、吸管都保留
    （换纸样/吸管到普通纸样即降级为普通便签，走已有降级链路）；
    只隐藏与凭据语义冲突的按钮（层级/排序/拆分/MD导出）。 */
@@ -125,36 +126,40 @@ const RECEIPT_CSS = `
 .tw-card[data-tw-receipt="1"] .tw-card-main::after,
 .tw-card[data-tw-receipt="1"] .tw-card-main::before{ display:none !important; background:none !important; }
 .tw-card[data-tw-receipt="1"] .tw-card-text{
+  /* --rz = 卡片缩放 × 字号档：下面所有固定 px 都乘它，缩放手柄拖大时内容跟着等比放大
+     （外框 width:calc(300px * --tw-card-zoom) 仍保留，offsetWidth 随缩放变大，
+     贴纸挂载 / 连线端点 / 剔除 / 缩放灵敏度都依赖它，不能改成只缩放内容的 zoom 属性）。 */
+  --rz: calc(var(--tw-card-zoom, 1) * var(--tw-text-zoom, 1));
   background:
     repeating-linear-gradient(0deg, rgba(60,90,55,.022) 0 1px, transparent 1px 4px),
     repeating-linear-gradient(90deg, rgba(60,90,55,.014) 0 1px, transparent 1px 7px),
     radial-gradient(120% 26% at 50% 106%, rgba(126,166,108,.14), transparent 72%),
     linear-gradient(180deg,#ffffff 0%,#fbfdfa 46%,#eff6e9 100%);
-  color:#211f1a; padding:26px 24px 24px; border-radius:3px 5px 4px 3px;
+  color:#211f1a; padding:calc(26px * var(--rz)) calc(24px * var(--rz)) calc(24px * var(--rz)); border-radius:3px 5px 4px 3px;
   font-family:"SFMono-Regular",Consolas,"Liberation Mono",Menlo,monospace;
-  font-size:calc(12px * var(--tw-text-zoom, 1)); line-height:1.5; position:relative; overflow:hidden;
+  font-size:calc(12px * var(--rz)); line-height:1.5; position:relative; overflow:hidden;
 }
 .rcpt-head{text-align:center;letter-spacing:1px}
-.rcpt-brand{font-size:15px;font-weight:800;letter-spacing:3px}
-.rcpt-sub{font-size:9px;letter-spacing:2px;opacity:.7;margin-top:3px}
-.rcpt-dash{border-top:1.5px dashed #4a4639;margin:14px 0;opacity:.6}
-.rcpt-dash.solid{border-top-style:solid;border-width:2px;opacity:.9}
-.rcpt-meta{display:flex;justify-content:space-between;gap:10px;font-size:10px;opacity:.72}
-.rcpt-title{text-align:center;font-weight:700;font-size:12px;letter-spacing:1px;margin:4px 0 10px}
-.rcpt-row{display:flex;align-items:flex-end;gap:6px;margin:12px 0 0}
+.rcpt-brand{font-size:calc(15px * var(--rz));font-weight:800;letter-spacing:3px}
+.rcpt-sub{font-size:calc(9px * var(--rz));letter-spacing:2px;opacity:.7;margin-top:calc(3px * var(--rz))}
+.rcpt-dash{border-top:calc(1.5px * var(--rz)) dashed #4a4639;margin:calc(14px * var(--rz)) 0;opacity:.6}
+.rcpt-dash.solid{border-top-style:solid;border-width:calc(2px * var(--rz));opacity:.9}
+.rcpt-meta{display:flex;justify-content:space-between;gap:calc(10px * var(--rz));font-size:calc(10px * var(--rz));opacity:.72}
+.rcpt-title{text-align:center;font-weight:700;font-size:calc(12px * var(--rz));letter-spacing:1px;margin:calc(4px * var(--rz)) 0 calc(10px * var(--rz))}
+.rcpt-row{display:flex;align-items:flex-end;gap:calc(6px * var(--rz));margin:calc(12px * var(--rz)) 0 0}
 .rcpt-row .k{flex:0 1 auto;min-width:0;overflow-wrap:anywhere;word-break:break-word}
-.rcpt-row .dots{flex:1 1 12px;min-width:30px;overflow:hidden;white-space:nowrap;letter-spacing:1px;opacity:.4;margin-bottom:.18em;line-height:1}
+.rcpt-row .dots{flex:1 1 12px;min-width:calc(30px * var(--rz));overflow:hidden;white-space:nowrap;letter-spacing:1px;opacity:.4;margin-bottom:.18em;line-height:1}
 .rcpt-row .dots::before{content:"················································"}
 .rcpt-row .v{flex:0 0 auto;white-space:nowrap;font-weight:600;text-align:right}
 .rcpt-row.no-v .k{flex:1 1 auto}
 .rcpt-row.no-v .v{margin-left:auto}
-.rcpt-prog{font-size:10px;opacity:.62;margin:3px 0 2px;padding-left:8px}
-.rcpt-total{display:flex;justify-content:space-between;gap:12px;font-weight:800;font-size:12.5px;margin-top:4px}
-.rcpt-barcode{margin:18px 0 2px;line-height:0;color:#211f1a}
-.rcpt-barcode svg{display:block;width:100%;height:42px}
-.rcpt-code{text-align:center;font-size:9.5px;letter-spacing:2px;opacity:.78;margin-top:4px}
-.rcpt-thanks{text-align:center;font-size:11px;letter-spacing:3px;margin-top:14px;font-weight:700}
-.rcpt-foot{text-align:center;font-size:9px;opacity:.55;letter-spacing:1px;margin-top:5px}
+.rcpt-prog{font-size:calc(10px * var(--rz));opacity:.62;margin:calc(3px * var(--rz)) 0 calc(2px * var(--rz));padding-left:calc(8px * var(--rz))}
+.rcpt-total{display:flex;justify-content:space-between;gap:calc(12px * var(--rz));font-weight:800;font-size:calc(12.5px * var(--rz));margin-top:calc(4px * var(--rz))}
+.rcpt-barcode{margin:calc(18px * var(--rz)) 0 calc(2px * var(--rz));line-height:0;color:#211f1a}
+.rcpt-barcode svg{display:block;width:100%;height:calc(42px * var(--rz))}
+.rcpt-code{text-align:center;font-size:calc(9.5px * var(--rz));letter-spacing:2px;opacity:.78;margin-top:calc(4px * var(--rz))}
+.rcpt-thanks{text-align:center;font-size:calc(11px * var(--rz));letter-spacing:3px;margin-top:calc(14px * var(--rz));font-weight:700}
+.rcpt-foot{text-align:center;font-size:calc(9px * var(--rz));opacity:.55;letter-spacing:1px;margin-top:calc(5px * var(--rz))}
 `;
 
 // ── Markdown 行内格式（只做显示投影，绝不拼 innerHTML）────────────────────────
@@ -1096,7 +1101,7 @@ export const ViewportCuller = {
     const _t0 = ctrl._perfBegin();
     const card = ctrl._createCardEl({
       id: note.id, font: note.font, paper: note.paper, date: note.date,
-      zoom: note.zoom, fontScale: note.fontScale, rot: note.rot, level: note.level,
+      zoom: note.zoom, fontScale: note.fontScale, paperW: note.paperW, rot: note.rot, level: note.level,
     });
     card.style.zIndex = String(++ctrl._zTop);
     card.style.left = (typeof note.x === 'number' ? note.x : 0) + 'px';

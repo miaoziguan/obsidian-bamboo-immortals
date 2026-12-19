@@ -118,8 +118,20 @@ describe('凭据卡继承便签基础能力', () => {
     expect(vc).toContain('.tw-card-split,');
   });
 
-  test('字号走主题链路，字号按钮可生效', () => {
-    expect(vc).toContain('font-size:calc(12px * var(--tw-text-zoom, 1))');
+  test('字号与内部尺寸跟随卡片缩放（--rz = card-zoom × text-zoom），外框 width 仍留 calc', () => {
+    // 回归锁（2026-12-18）：凭据卡内部原写死 px，缩放手柄拖大时外框变大、内容不变 →
+    // 看起来「无法等比缩放」。修复：所有内部尺寸乘 --rz；外框 width calc 保留（offsetWidth 依赖）。
+    expect(vc).toContain('--rz: calc(var(--tw-card-zoom, 1) * var(--tw-text-zoom, 1))');
+    expect(vc).toContain('font-size:calc(12px * var(--rz))');
+    expect(vc).toContain('height:calc(42px * var(--rz))');       // 条码跟随缩放
+    expect(vc).toContain('padding:calc(26px * var(--rz))');       // padding 跟随缩放
+    // 外框宽度 = 基数 × 等比缩放 × 独立宽度倍率（拖右边缘改宽度的能力保留，offsetWidth 依赖不破）
+    expect(vc).toContain('width:calc(300px * var(--tw-card-zoom, 1) * var(--tw-paper-w, 1))');
+    // 独立宽度倍率只走外框，绝不进 --rz（否则字号跟着变，违背「只改宽度」）
+    const rzLine = (vc.match(/--rz:[^;]+;/) || [''])[0];
+    expect(rzLine).not.toContain('paper-w');
+    // 内部不应再有写死的裸 px 字号（除 letter-spacing/border 的细小项）
+    expect(vc).not.toMatch(/\.rcpt-brand\{font-size:15px/);
   });
 });
 

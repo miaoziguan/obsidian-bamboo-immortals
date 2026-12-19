@@ -2134,3 +2134,18 @@ describe('曲径通幽水波密度与呼吸', () => {
     expect(next.host.classList.contains('tw-light-backdrop-on')).toBe(false);
   });
 });
+
+describe('便签档出纸精度（measure-after-layout）', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const src = fs.readFileSync(path.join(__dirname, '../handlers/features/typewriterFeature.js'), 'utf8');
+
+  test('文本落定后按真实高度重算出纸落点，并同步模型 y（高卡不穿机身下方）', () => {
+    // 渲染后重算分支存在：用 card.offsetHeight 真实高度 + EJECT_SINK 钉住底部
+    expect(src).toMatch(/card\._eject[\s\S]{0,600}card\.offsetHeight[\s\S]{0,400}EJECT_SINK/);
+    // 重算后同步模型 x/y（刷新后位置不回退）
+    expect(src).toMatch(/_eject[\s\S]{0,900}\{ y: parseFloat\(card\.style\.top\)/);
+    // 重算只在便签档（非 write）
+    expect(src).toMatch(/card\._eject && this\._mode !== 'write'/);
+  });
+});

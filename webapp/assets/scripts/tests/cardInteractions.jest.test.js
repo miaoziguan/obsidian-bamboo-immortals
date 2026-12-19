@@ -1341,3 +1341,83 @@ describe('贴纸拖拽：落点在便签内自动挂', () => {
     } finally { restore(); }
   });
 });
+
+// 凭据卡右边缘宽度拖拽：只改宽度、字号不变；非凭据卡不挂手柄
+describe("凭据卡右边缘宽度拖拽（makeWidthResizable）", () => {
+  const mkCtrl = (applyPaperW) => ({
+    _mode: "notes",
+    _zTop: 0,
+    _clampPaperW: (w) => Math.min(2.4, Math.max(0.6, Number(w) || 1)),
+    _applyPaperW: applyPaperW || jest.fn((el, w) => { el.dataset.paperW = String(w); return w; }),
+    _cardGestureCancel: null,
+    _scheduleRenderLinks: jest.fn(),
+    _measureCard: jest.fn(),
+    _scheduleSave: jest.fn(),
+    _canvas: null,
+    _el: null,
+  });
+
+  test("非凭据卡不挂手柄；凭据卡挂 .tw-card-width", () => {
+    const plain = document.createElement("div");
+    CardInteractions.makeWidthResizable({ state: {}, ctrl: mkCtrl() }, plain);
+    expect(plain.querySelector(".tw-card-width")).toBeNull();
+
+    const receipt = document.createElement("div");
+    receipt.className = "tw-card";
+    receipt.dataset.paper = "receipt";
+    receipt.dataset.paperW = "1";
+    CardInteractions.makeWidthResizable({ state: {}, ctrl: mkCtrl() }, receipt);
+    expect(receipt.querySelector(".tw-card-width")).not.toBeNull();
+  });
+
+  test("拖 X 改宽度、拖 Y 不改（核心：字号/高度不变）", () => {
+    const prevRaf = global.requestAnimationFrame;
+    const prevCaf = global.cancelAnimationFrame;
+    const prevVp = global.CanvasViewport;
+    global.requestAnimationFrame = (cb) => { cb(0); return 1; };
+    global.cancelAnimationFrame = () => {};
+    global.CanvasViewport = { getScale: () => 1 };
+    try {
+      const apply = jest.fn((el, w) => { el.dataset.paperW = String(w); return w; });
+      const ctrl = mkCtrl(apply);
+      const card = document.createElement("div");
+      card.className = "tw-card";
+      card.dataset.paper = "receipt";
+      card.dataset.paperW = "1";
+      card.dataset.rot = "0";
+      Object.defineProperty(card, "offsetWidth", { value: 300, configurable: true });
+      CardInteractions.makeWidthResizable({ state: {}, ctrl }, card);
+      const handle = card.querySelector(".tw-card-width");
+      const down = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 });
+      Object.defineProperty(down, "pointerId", { value: 1 });
+      Object.defineProperty(down, "pointerType", { value: "mouse" });
+      handle.dispatchEvent(down);
+      // 向右拖 60px → paperW 变大；向下拖 100px（Y）不应影响
+      const move = new MouseEvent("pointermove", { bubbles: true, cancelable: true });
+      Object.defineProperty(move, "pointerId", { value: 1 });
+      Object.defineProperty(move, "clientX", { value: 60 });
+      Object.defineProperty(move, "clientY", { value: 100 });
+      document.dispatchEvent(move);
+      const up = new MouseEvent("pointerup", { bubbles: true, cancelable: true });
+      Object.defineProperty(up, "pointerId", { value: 1 });
+      document.dispatchEvent(up);
+      expect(apply).toHaveBeenCalled();
+      // 只按 X=60 算：pendingW = (300+60)/300*1 = 1.2；若误用了 Y=100 会更大
+      const lastW = apply.mock.calls[apply.mock.calls.length - 1][1];
+      expect(lastW).toBeCloseTo(1.2, 2);
+    } finally {
+      global.requestAnimationFrame = prevRaf;
+      global.cancelAnimationFrame = prevCaf;
+      global.CanvasViewport = prevVp;
+    }
+  });
+
+  test("写作档不挂宽度手柄", () => {
+    const ctrl = mkCtrl();
+    ctrl._mode = "write";
+    const card = document.createElement("div");
+    card.dataset.paper = "receipt";
+    CardInteractions.makeWidthResizable({ state: {}, ctrl }, card);
+    expect(card.querySelector(".tw-card-width")).toBeNull();
+  });
+});

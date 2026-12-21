@@ -3372,7 +3372,7 @@ export const TypewriterFeature = {
     const paper = o.paper || PAPERS[this._paperIdx];
     const date = this._now();
     const id = WritingDoc.newId();
-    const card = this._createCardEl({ id, font, paper, date, level, fontScale: o.fontScale, rot: o.rot, zoom: o.zoom, paperW: o.paperW });
+    const card = this._createCardEl({ id, font, paper, date, level, fontScale: o.fontScale, rot: o.rot, zoom: o.zoom, paperW: o.paperW, text });
 
     // 落点按模式分流：
     //  便签档 —— 以打字机中轴线吐纸，垂直停在画布中央略偏上（纸是从机器里吐出来的）。

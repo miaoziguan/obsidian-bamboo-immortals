@@ -1397,6 +1397,7 @@ export const ViewportCuller = {
     const card = ctrl._createCardEl({
       id: note.id, font: note.font, paper: note.paper, date: note.date,
       zoom: note.zoom, fontScale: note.fontScale, paperW: note.paperW, rot: note.rot, level: note.level,
+      text: note.text,
     });
     card.style.zIndex = String(++ctrl._zTop);
     card.style.left = (typeof note.x === 'number' ? note.x : 0) + 'px';

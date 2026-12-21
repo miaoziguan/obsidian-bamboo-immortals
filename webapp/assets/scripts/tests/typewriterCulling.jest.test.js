@@ -2149,3 +2149,60 @@ describe('便签档出纸精度（measure-after-layout）', () => {
     expect(src).toMatch(/card\._eject && this\._mode !== 'write'/);
   });
 });
+
+describe('目标规划卡宽度手柄：真实创建/挂载路径必须带上 text（回归）', () => {
+  const MARK = '⟦BAMBOO_GOAL_PLAN⟧';
+  const planText = MARK + JSON.stringify({ v: 1, title: 'x', items: [] });
+
+  const notesFixture = () => {
+    culledFixture();
+    feature._mode = 'notes';
+    feature._zTop = 100;
+    feature._spawnIdx = 0;
+    feature._linkLayer = {
+      makeLinkable: () => {}, watchSize: () => {}, highlightFor: () => {},
+      clearControls: () => {}, render: () => {}, scheduleRender: () => {}, removeLinksOf: () => {},
+      unwatchSize: () => {},
+    };
+    // 前面用例可能把 _createCardEl 换成桩 → 还原真身
+    feature._createCardEl = (note) => CardViewManager.createCardEl({ state: feature._state, ctrl: feature }, note);
+    feature._ensureAudio = () => {};
+    feature._playFeedSound = () => {};
+    feature._measureCard = () => {};
+    feature._scheduleSave = () => {};
+    feature._ensureCardVisible = () => {};
+    feature._enforceCap = () => {};
+    feature._refreshToMindmap = () => {};
+    feature._flushSave = () => {};
+    feature._input = { value: '', focus: () => {} };
+    feature._el.innerHTML += '<div class="tw-beeper"></div>';
+    feature._links = [];
+    feature._notes = [];
+  };
+
+  test('_spawn 新建规划卡：createCardEl 收到 text → 挂上 .tw-card-width', () => {
+    notesFixture();
+    feature._spawn(planText, 'p');
+    const card = feature._canvas.querySelector('.tw-card');
+    expect(card).not.toBeNull();
+    expect(card.getAttribute('data-tw-goalplan')).toBe('1');
+    expect(card.querySelector('.tw-card-width')).not.toBeNull();
+  });
+
+  test('_spawn 新建普通便签：不误挂规划卡身份与宽度手柄', () => {
+    notesFixture();
+    feature._spawn('普通便签', 'p');
+    const card = feature._canvas.querySelector('.tw-card');
+    expect(card.getAttribute('data-tw-goalplan')).toBeNull();
+    expect(card.querySelector('.tw-card-width')).toBeNull();
+  });
+
+  test('_mountCard 挂载已落盘规划卡：createCardEl 收到 text → 挂上 .tw-card-width', () => {
+    notesFixture();
+    const note = { id: 'gp1', seq: 0, x: 0, y: 0, text: planText, level: 'p', paper: 'plain', paperW: 1 };
+    feature._notes = [note];
+    const card = feature._mountCard(note);
+    expect(card.getAttribute('data-tw-goalplan')).toBe('1');
+    expect(card.querySelector('.tw-card-width')).not.toBeNull();
+  });
+});

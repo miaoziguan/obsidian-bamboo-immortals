@@ -72,6 +72,25 @@ fi
 CURRENT_VERSION=$(grep '"version"' "$MANIFEST" | head -1 | sed 's/.*"\([0-9.]*\)".*/\1/')
 MIN_APP=$(grep '"minAppVersion"' "$MANIFEST" | head -1 | sed 's/.*"\([0-9.]*\)".*/\1/')
 
+# Changelog 闸门：版本发布前必须在 CHANGELOG.md 写好该版本条目（写法见 AGENTS.md §6.1）
+if ! grep -q "^## \[${NEW_VERSION}\]" "$SRC_DIR/CHANGELOG.md"; then
+  echo "ERROR: CHANGELOG.md 缺少 [${NEW_VERSION}] 条目。"
+  echo "请先在 CHANGELOG.md 顶部补充该版本发行说明（写法见 AGENTS.md §6.1），再执行发布。"
+  exit 1
+fi
+
+# 抽取 CHANGELOG 中指定版本的段落（到下一个 ## [ 之前），供 GitHub Release 使用
+extract_changelog() {
+  local ver="$1"
+  awk -v ver="$ver" '
+    /^## \[/ {
+      if (found) exit
+      if (index($0, "## [" ver "]") == 1) { found = 1; next }
+    }
+    found { print }
+  ' "$SRC_DIR/CHANGELOG.md" | sed '/./,$!d'
+}
+
 echo "版本: ${CURRENT_VERSION} -> ${NEW_VERSION} (minAppVersion ${MIN_APP})"
 
 # 1. manifest.json
@@ -139,13 +158,19 @@ echo ""
 if gh release view "$NEW_VERSION" --repo "$REPO" >/dev/null 2>&1; then
   echo "  warn Release ${NEW_VERSION} 已存在，跳过创建"
 else
-  PREV=$(git describe --tags --abbrev=0 2>/dev/null || true)
-  if [ -n "$PREV" ]; then
-    NOTES=$(git log "${PREV}..HEAD" --oneline)
-  else
-    NOTES=$(git log -8 --oneline)
+  NOTES_FILE="$(mktemp "${TMPDIR:-/tmp}/bamboo-release-notes.XXXXXX")"
+  extract_changelog "$NEW_VERSION" > "$NOTES_FILE"
+  if [ ! -s "$NOTES_FILE" ]; then
+    # 兜底：CHANGELOG 段落为空时退回相对上一版本的提交列表（上一标签取新标签的父提交，避免取到自己）
+    PREV=$(git describe --tags --abbrev=0 "${NEW_VERSION}^" 2>/dev/null || true)
+    if [ -n "$PREV" ]; then
+      git log "${PREV}..${NEW_VERSION}" --oneline > "$NOTES_FILE"
+    else
+      git log -8 --oneline > "$NOTES_FILE"
+    fi
   fi
-  gh release create "$NEW_VERSION" --repo "$REPO" --title "$NEW_VERSION" --notes "$NOTES" main.js manifest.json styles.css
+  gh release create "$NEW_VERSION" --repo "$REPO" --title "$NEW_VERSION" --notes-file "$NOTES_FILE" main.js manifest.json styles.css
+  rm -f "$NOTES_FILE"
   echo "  ok 创建 Release ${NEW_VERSION}（资产: main.js / manifest.json / styles.css）"
 fi
 

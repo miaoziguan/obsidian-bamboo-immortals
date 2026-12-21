@@ -86,6 +86,12 @@ CI（`release.yml`）现已跑上述全部闸门 + `lint:css` + `lint` + `lint:w
 - 新增或修改的闸门/测试，必须现场演示一次"违规即失败"。
 - 改动清单里注明：哪些**没有改**以及原因。
 
+## 6.1 发行说明（CHANGELOG.md）
+- 每个版本发布前，必须在 `CHANGELOG.md` 顶部新增 `## [x.y.z] — YYYY-MM-DD` 条目；`release.sh` 会校验，缺失即拒绝发布。
+- 写法参考 WorkBuddy Code CN 的发行说明：面向用户说结果，不写实现细节（不出现函数名 / CSS 类 / 文件路径 / 内部术语）。
+- 结构：一行「版本发布 🚀」+ 分组 `### 新增` / `### 优化` / `### 修复`；每条一句话，说清「改了什么、对用户意味着什么」。
+- GitHub Release 说明直接取该版本的 CHANGELOG 段落，不再从 commit log 拼凑。
+
 ## 7. 不做
 - 不做无证据的重构；不为了行数好看而搬运代码。
 - 不在缺少特征测试网时动核心交互（`_spawn` / `_beginMoveDrag` / `bindViewEvents` 等）。

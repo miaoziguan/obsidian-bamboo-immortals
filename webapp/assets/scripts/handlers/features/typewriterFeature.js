@@ -23,6 +23,8 @@
 import { TypewriterStore } from '../../services/TypewriterStore.js';
 // HTML 安全数字插值（项目约定工具；htmlUtils.HTMLUtils.num）
 import { HTMLUtils } from '../../utils/htmlUtils.js';
+// 本地日历日（不用 toISOString：东八区凌晨会落到前一天）
+import { dateKeyOf } from '../../utils/dateUtils.js';
 // P8 空间索引：把「每张卡 occupy 的网格单元」建索引，cull/框选/命中从 O(n) 降到 O(可视)
 import { SpatialIndex } from '../../services/SpatialIndex.js';
 import { GeoCache } from '../../services/GeoCache.js';
@@ -497,7 +499,6 @@ export const TypewriterFeature = {
     // 「点空白退出编辑」则由下方 makeCanvasDraggable 的 root 捕获阶段监听负责。
     // 导图层与便签画布互斥显示：同挂在 wrap 下、同为 flex:1，机身仍是底部那一项
     MindmapFeature.mount({ state: this._state, ctrl: this }, wrap);
-    this._applyModeChrome();   // 首次挂载即把面板语义对齐（默认便签模式）
     // 档位作用域 class 必须在首帧就位：后续把便签/写作各自的样式迁进
     // tw-mode-notes / tw-mode-write 作用域后，首屏才不会丢样式（切档时由 setMode 负责）。
     this._refreshModeScope();
@@ -508,6 +509,13 @@ export const TypewriterFeature = {
       this._cullRo.observe(this._canvas);
     }
     this._mountZoomUI();
+    // 首次挂载把面板语义对齐（默认便签模式）。必须放在 _mountZoomUI 之后：
+    // applyModeChrome 按档位隐藏缩放条里的写作专属按钮（.tw-zoom-tint /
+    // .tw-zoom-link-toggle / .tw-zoom-order / .tw-zoom-goalplan / .tw-zoom-market），
+    // 而缩放条是 _mountZoomUI 才创建的；若先调 chrome，querySelector 全落空 → 隐藏不生效。
+    // 重启且在便签档时 restore 不会调 _setMode（也就不会补刷 chrome），
+    // 写作档工具条按钮就会一直露在便签工具条上，直到手动切一次档才被纠正。
+    this._applyModeChrome();
     // 层级配色开关：异步读回用户上次的选择（默认关，失败静默）。
     // 放在 _mountZoomUI 之后：读回后会调 _zoomUI.sync() 点亮按钮高亮。
     this._loadLevelTint();
@@ -615,6 +623,8 @@ export const TypewriterFeature = {
       isLightOn: () => ctrl._isLightOn(),
       // 卡片模糊跳转（便签 / 写作共用 ctrl._notes）：打开画布内搜索浮层
       onSearch: () => ctrl._openCardSearch(),
+      // 目标规划卡（便签档专属）：直接生成一张规划卡，免打 /目标规划 口令
+      onGoalPlan: () => ctrl._spawnGoalPlanCard(),
     });
 
     const lightLampDim = document.createElement('div');
@@ -2489,6 +2499,7 @@ export const TypewriterFeature = {
     // 否则导图里打字回车会打出一张落在隐藏画布上的便签 —— 屏幕上什么都没有。
     const doPrint = () => this._commitInput();
     this._bindRbtn('#twPrint', doPrint);
+
     // 回车即打印：便签模式吐纸条、导图模式射出子弹（Ctrl/Cmd+Enter 亦同）。
     // Shift+Enter 保留换行，便于在便签里写多行；空输入由 _commitInput 各自提示。
     input.addEventListener('keydown', (e) => {
@@ -2918,6 +2929,12 @@ export const TypewriterFeature = {
       const one = chunks[0] || { text, level: 'p' };
       this._spawn(one.text, one.level);
     } else {
+      // 目标规划卡口令：/目标规划 或 /goalplan → 生成一张可编辑的全字段规划卡
+      if (text === '/目标规划' || text === '/goalplan') {
+        this._spawnGoalPlanCard();
+        input.value = '';
+        return;
+      }
       this._spawn(text);
     }
   },
@@ -3025,6 +3042,218 @@ export const TypewriterFeature = {
     this._spawn(text, 'p', { paper: 'receipt' });
     this._showScreenMsg('今日完成已印成凭据', 1600);
     return true;
+  },
+
+  // ── 目标规划卡（v9 定稿：字段对齐产品 UI + 新建写入）──────────────────────
+  /** 生成一张空白目标规划卡（便签档口令 /目标规划 触发）。 */
+  _spawnGoalPlanCard() {
+    const MARK = '⟦BAMBOO_GOAL_PLAN⟧';
+    // 只留产品目标板块 UI 有的字段；currentValue 由宿主补 0
+    const blank = {
+      // 起点默认本地今天（按天粒度）；终点留空，由用户或 AI 依据背景时长补，避免伪造截止日
+      v: 1, title: '', category: '', startDate: dateKeyOf(new Date()) || '', endDate: '',
+      priority: 'medium',
+      items: [{ name: '', targetValue: '100', dailyMin: '', startDate: '', endDate: '' }],
+      synced: false,
+    };
+    this._spawn(MARK + JSON.stringify(blank), 'p', { paper: 'plain' });
+    this._showScreenMsg('目标规划卡已生成 · 填好后点「发送到目标板块」', 2200);
+  },
+
+  /** 表单控件改动 → 回写 note.text（保留标记头），并即时落盘/量几何。 */
+  _commitGoalPlan(card, plan) {
+    const id = card && card.dataset && card.dataset.id;
+    if (!id || !plan) return;
+    const MARK = '⟦BAMBOO_GOAL_PLAN⟧';
+    const text = MARK + JSON.stringify(plan);
+    this._notes = this._notes.map((n) => n.id === id ? Object.assign({}, n, { text }) : n);
+    if (typeof this._measureCard === 'function') this._measureCard(card);
+    if (typeof this._scheduleSave === 'function') this._scheduleSave();
+  },
+
+  /** 点「发送到目标板块」：经桥接发 app:createGoalFromPlan，宿主负责读回合并/去重/写回/通知。 */
+  _syncGoalPlan(card, plan) {
+    const id = card && card.dataset && card.dataset.id;
+    if (!id || !plan) return;
+    const textEl = card.querySelector('.tw-card-text');
+    const msg = (textEl && textEl.querySelector('.gp-msg')) || null;
+    const fail = (m) => { if (msg) msg.textContent = m; };
+    if (!(plan.title || '').trim()) { fail('请先填目标标题'); return; }
+    if (!(plan.items || []).some((it) => (it.name || '').trim())) { fail('请至少填一个子项名称'); return; }
+    if (typeof msg !== 'undefined' && msg) msg.textContent = '正在同步…';
+    const send = () => {
+      if (typeof window === 'undefined' || !window.storageManager || typeof window.storageManager.createGoalFromPlan !== 'function') {
+        fail('同步通道暂不可用'); return;
+      }
+      Promise.resolve(window.storageManager.createGoalFromPlan({ plan, cardId: id }))
+        .then((res) => {
+          if (res && res.ok === false) { fail(res.error || '发送失败'); return; }
+          // 同步成功：保留规划卡（synced=true），是否「转为便签」由用户自己点（不可逆，不自动做）
+          const next = Object.assign({}, plan, { synced: true });
+          this._commitGoalPlan(card, next);
+          if (msg) msg.textContent = '已发送到目标板块 · 可点「转为便签」收成只读便签';
+          this._showScreenMsg('目标已发送到目标板块', 1600);
+          // 重绘以更新按钮（重新发送 + 转为便签）
+          if (typeof this._applyCardText === 'function' && textEl) {
+            this._applyCardText(textEl, { text: '⟦BAMBOO_GOAL_PLAN⟧' + JSON.stringify(next), level: 'p' });
+          }
+        })
+        .catch((e) => fail('发送失败：' + (e && e.message ? e.message : '未知错误')));
+    };
+    send();
+  },
+
+  /** 目标规划卡 → 目标专属便签（只读格式便签）。
+   *  「转变」是单向的：数据保留结构化（⟦BAMBOO_GOAL_PLAN⟧ + graduated:true），但呈现为只读格式
+   *  （无输入控件/无规划按钮）；普通便签能力（拖动/缩放/换纸样/删除/导出等）全部保留。 */
+  _graduateGoalPlanCard(card, plan) {
+    const id = card && card.dataset && card.dataset.id;
+    if (!id || !plan) return;
+    const textEl = card.querySelector('.tw-card-text');
+    const next = Object.assign({}, plan, { graduated: true });
+    const nextText = '⟦BAMBOO_GOAL_PLAN⟧' + JSON.stringify(next);
+    // 模型：结构化数据保留（graduated 标记），宽度倍率归 1
+    this._notes = this._notes.map((n) => n.id === id
+      ? Object.assign({}, n, { text: nextText, paperW: 1 })
+      : n);
+    // 卡片：从规划卡身份切到专属便签身份（移除规划卡专用宽度手柄）
+    card.removeAttribute('data-tw-goalplan');
+    card.setAttribute('data-tw-goalnote', '1');
+    card.dataset.paperW = '1';
+    card.style.removeProperty('--tw-paper-w');
+    const widthHandle = card.querySelector('.tw-card-width');
+    if (widthHandle) widthHandle.remove();
+    if (textEl) {
+      delete textEl.dataset.twGoalplan;
+      textEl._goalPlan = null;
+    }
+    // 按专属便签重渲染正文（renderCardText → graduated 分支 → renderGoalPlanNote）
+    if (typeof this._applyCardText === 'function' && textEl) {
+      this._applyCardText(textEl, { text: nextText, level: card.dataset.level || 'p' });
+    }
+    if (typeof this._measureCard === 'function') this._measureCard(card);
+    if (typeof this._scheduleSave === 'function') this._scheduleSave();
+    this._showScreenMsg('目标已发送到目标板块，卡片已转为便签', 1800);
+  },
+
+  /** AI 细化 / 重新细化：空卡=直接生成；有子项=带已有方案复盘后重规划。
+   *  手动添加/编辑过的子项（origin:'manual'）在重新细化时保留，只替换 AI 生成的（origin:'ai'）。
+   *  重新细化需卡片内二次确认（3 秒内再点一次），并压一帧撤销快照。 */
+  _aiRefineGoalPlan(card, plan) {
+    const textEl = card && card.querySelector ? card.querySelector('.tw-card-text') : null;
+    const setMsg = (m) => {
+      const el = textEl && textEl.querySelector('.gp-msg');
+      if (el) el.textContent = m;
+    };
+    // 基础信息门禁：目标 / 分类 / 起点日期。终点允许留空——由背景时长或用户后续补，
+    // 否则新卡刚默认了起点却仍被「日期范围未填完」拦住，AI 也就没法帮忙推算终点。
+    const p = plan || {};
+    const title = String(p.title || '').trim();
+    const hint = String(p.hint || '').trim();
+    const missing = [];
+    if (!title) missing.push('目标');
+    if (!String(p.category || '').trim()) missing.push('分类');
+    if (!String(p.startDate || '').trim()) missing.push('起点日期');
+    if (missing.length) { setMsg('请先填完基础信息：' + missing.join('、')); return; }
+
+    // 明显无法落地的许愿/玩梗目标：在发请求前拦掉，避免无谓 token 消耗。
+    // 只拦“虚构身份 / 纯金额 / 一夜暴富 / 明确玩梗”；带具体背景的赚钱目标仍允许细化。
+    const tail = '[。.!！？?~～\\s]*$';
+    const fantasyWish = new RegExp('^\\s*(?:我想|我要|我希望|我打算|我)?\\s*(?:成为|当)\\s*'
+      + '(?:海贼王|海贼王的男人|火影|忍者王|世界首富|皇帝|国王|女王|神仙|神|上帝|救世主|'
+      + '超级英雄|蝙蝠侠|蜘蛛侠|钢铁侠|奥特曼|皮卡丘|孙悟空|哆啦A梦|公主|王子)' + tail).test(title);
+    const moneyWish = new RegExp('^\\s*(?:我想|我要|我希望|我打算|我)?\\s*(?:赚|挣|赚到|挣到|拿到|拥有|得到)\\s*(?:它)?\\s*'
+      + '(?:[0-9]+(?:\\.[0-9]+)?|[一二三四五六七八九十百千万亿两]+|一个亿|[xX]{2,})'
+      + '(?:万|亿|千|百|元|块钱|块|w|W|k|K)?(?:钱|元|块)?' + tail).test(title);
+    const pureWish = new RegExp('^\\s*(?:我想|我要|我希望|我打算|我)?\\s*'
+      + '(?:一夜暴富|暴富|发财|中彩票|中大奖|财务自由|财富自由|走上人生巅峰|逆袭人生)' + tail).test(title);
+    // 玩梗目标：典型「打捞海水过滤器，住上高级避难所」。用荒诞手段换荒诞结果，不是可执行目标。
+    const memeWish = /(打捞.{0,8}(过滤器|净化器|滤芯)|海水过滤器|住[上进].{0,4}高级避难所)/.test(title + '\n' + hint);
+    const hasConcreteHint = hint.length >= 8
+      && /[0-9一二三四五六七八九十]|计划|方案|步骤|每天|每周|每月|通过|先|再|然后|渠道|客户|技能|资源|学习|攒|存|投/.test(hint);
+    if (fantasyWish || memeWish || ((moneyWish || pureWish) && !hasConcreteHint)) {
+      setMsg('该目标过于离谱，未通过审核，不建议继续浪费token ');
+      return;
+    }
+    if (typeof window === 'undefined' || !window.storageManager || typeof window.storageManager.aiRefineGoalPlan !== 'function') {
+      setMsg('AI 细化通道暂不可用'); return;
+    }
+    const cur = Array.isArray(plan.items) ? plan.items : [];
+    const named = cur.filter((it) => it && String(it.name || '').trim());
+    const reRefine = named.length > 0;
+
+    // 二次确认（仅重新细化）：第一次点武装 + 提示，3 秒内再点才执行
+    if (reRefine && !card._aiRefineArmed) {
+      card._aiRefineArmed = true;
+      setMsg('确认复盘并重新生成？3 秒内再点「重新细化」确认（手动子项会保留）');
+      if (card._aiRefineTimer) clearTimeout(card._aiRefineTimer);
+      card._aiRefineTimer = setTimeout(() => {
+        card._aiRefineArmed = false;
+        setMsg('已取消重新细化');
+      }, 3000);
+      return;
+    }
+    if (card._aiRefineTimer) { clearTimeout(card._aiRefineTimer); card._aiRefineTimer = null; }
+    card._aiRefineArmed = false;
+    setMsg('正在让 AI 细化…');
+
+    // 带上下文：把已有子项（名/每日量/目标值）交给宿主，供 prompt 复盘
+    const existingItems = named.map((it) => ({
+      name: String(it.name || '').trim(),
+      dailyMin: String(it.dailyMin || '').trim(),
+      targetValue: String(it.targetValue || '').trim(),
+    }));
+    Promise.resolve(window.storageManager.aiRefineGoalPlan({
+      title,
+      category: String(p.category || '').trim(),
+      startDate: String(p.startDate || '').trim(),
+      endDate: String(p.endDate || '').trim(),
+      hint: String(p.hint || '').trim(),
+      existingItems,
+    })).then((res) => {
+      if (!res || res.ok === false) { setMsg((res && res.error) || 'AI 细化失败'); return; }
+      const items = Array.isArray(res.items) ? res.items : [];
+      if (!items.length) { setMsg('AI 没有返回可用子项，请重试'); return; }
+
+      // 重新细化：保留 manual 子项（含用户改过的），替换 ai 子项；空卡则全部替换
+      const kept = reRefine ? named.filter((it) => it.origin !== 'ai') : [];
+      const names = new Set(kept.map((it) => String(it.name || '').trim()));
+      const added = [];
+      for (const it of items) {
+        const name = String((it && it.name) || '').trim();
+        if (!name || names.has(name)) continue;
+        added.push({
+          name,
+          targetValue: it.targetValue != null ? String(it.targetValue) : '',
+          dailyMin: it.dailyMin != null ? String(it.dailyMin) : '',
+          startDate: '', endDate: '',
+          origin: 'ai',
+        });
+        names.add(name);
+      }
+      if (!added.length) { setMsg('AI 生成的子项与已有子项同名，未新增'); return; }
+      // 背景里给出明确时长时，AI 会返回建议的日期范围 —— 回写目标级区间（子项默认跟随它）
+      const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+      const aiStart = typeof res.startDate === 'string' && dateRe.test(res.startDate) ? res.startDate : '';
+      const aiEnd = typeof res.endDate === 'string' && dateRe.test(res.endDate) ? res.endDate : '';
+      const dateChanged = !!(aiStart && aiEnd) && (aiStart !== String(p.startDate || '') || aiEnd !== String(p.endDate || ''));
+      const next = Object.assign({}, plan, {
+        items: kept.concat(added),
+        ...(dateChanged ? { startDate: aiStart, endDate: aiEnd } : {}),
+      });
+      // 批量替换值得单独留撤销快照（普通 gpchange 不进栈）
+      if (this._undoStack && typeof this._undoStack.push === 'function') this._undoStack.push();
+      this._commitGoalPlan(card, next);
+      const baseMsg = reRefine
+        ? `已复盘重新生成 ${added.length} 项，保留 ${kept.length} 项手动`
+        : `AI 已细化出 ${added.length} 个子项`;
+      const msgText = baseMsg + (dateChanged ? `；已按背景把日期范围调整为 ${aiStart} 至 ${aiEnd}` : '') + '；目标板块内容需重新发送';
+      this._showScreenMsg(msgText, 1800);
+      if (typeof this._applyCardText === 'function' && textEl) {
+        this._applyCardText(textEl, { text: '⟦BAMBOO_GOAL_PLAN⟧' + JSON.stringify(next), level: 'p' });
+        setMsg(msgText);
+      }
+    }).catch((e) => setMsg('AI 细化失败：' + (e && e.message ? e.message : '未知错误')));
   },
 
   /** 思维子弹选区 → 写作模式大纲卡：单块注入，得到恰好一张 ul 卡（不切块、不建连线链）。
@@ -4569,13 +4798,34 @@ export const TypewriterFeature = {
   _rerenderCardText(card) {
     const id = card && card.dataset && card.dataset.id;
     if (!id) return;
-    const note = (this._notes || []).find((n) => n.id === id);
+    let note = (this._notes || []).find((n) => n.id === id);
     const textEl = card.querySelector('.tw-card-text');
     if (!note || !textEl) return;
     // 换到非 receipt 纸样时，先清掉结构标记，让 renderCardText 走降级分支
     if ((note.paper || '') !== 'receipt' && card.getAttribute('data-tw-receipt') === '1') {
       card.removeAttribute('data-tw-receipt');
       delete textEl.dataset.twReceipt;
+    }
+    // 目标专属便签（规划卡转为的只读格式便签）：换纸样 / 吸样式即降级为普通便签——
+    // 与凭据卡「换普通纸样即降级纯文本」同口径：结构数据还原成可读纯文本并清掉专属身份，
+    // 否则 renderCardText 会按 graduated 继续渲染成专属便签（吸样式看似成功、其实没转变）。
+    if (card.getAttribute('data-tw-goalnote') === '1') {
+      const raw = String(note.text || '');
+      if (raw.indexOf('⟦BAMBOO_GOAL_PLAN⟧') === 0) {
+        let plan = null;
+        try { plan = JSON.parse(raw.slice('⟦BAMBOO_GOAL_PLAN⟧'.length)); } catch (_) { plan = null; }
+        if (plan) {
+          const summary = (typeof ViewportCuller !== 'undefined' && typeof ViewportCuller.goalPlanToPlainText === 'function')
+            ? ViewportCuller.goalPlanToPlainText(plan)
+            : String(plan.title || '');
+          this._notes = this._notes.map((n) => n.id === id ? Object.assign({}, n, { text: summary }) : n);
+          note = (this._notes || []).find((n) => n.id === id) || note;
+          card.removeAttribute('data-tw-goalnote');
+          delete textEl.dataset.twGoalnote;
+          delete textEl.dataset.twRich;
+          textEl._goalPlan = null;
+        }
+      }
     }
     this._applyCardText(textEl, note);
   },
@@ -5066,6 +5316,14 @@ export const TypewriterFeature = {
           TypewriterFeature._exitEyedropper.call(this);
           return;
         }
+        // 目标专属便签（规划卡转为的只读格式便签）：同为专用格式卡，不作为吸管来源
+        if (c.getAttribute && c.getAttribute('data-tw-goalnote') === '1') {
+          if (typeof this._showScreenMsg === 'function') {
+            this._showScreenMsg('专属便签样式不可吸取', 1600);
+          }
+          TypewriterFeature._exitEyedropper.call(this);
+          return;
+        }
         const ok = TypewriterFeature._applyEyedropStyle.call(this, st.targetCard, c);
         if (!ok && typeof this._showScreenMsg === 'function') {
           this._showScreenMsg('那张便签没有可吸取的纸样/字体', 1600);
@@ -5108,6 +5366,14 @@ export const TypewriterFeature = {
     const font = (source && source.dataset && source.dataset.font) || (srcNote && srcNote.font);
     // 兜底：receipt 是凭据专用 paper，永不作为吸管来源（含离屏卡的模型回退路径）
     if (paper === 'receipt') return false;
+    // 兜底：目标专属便签（graduated 的规划卡）也不作为吸管来源（含离屏卡/模型回退路径）
+    if (source && source.getAttribute && source.getAttribute('data-tw-goalnote') === '1') return false;
+    if (srcNote && typeof srcNote.text === 'string' && srcNote.text.indexOf('⟦BAMBOO_GOAL_PLAN⟧') === 0) {
+      try {
+        const sp = JSON.parse(srcNote.text.slice('⟦BAMBOO_GOAL_PLAN⟧'.length));
+        if (sp && sp.graduated) return false;
+      } catch (_) { /* 坏 JSON 不当专属便签 */ }
+    }
     if (!tid || (!paper && !font)) return false;
     const id = tid;
     if (paper) {

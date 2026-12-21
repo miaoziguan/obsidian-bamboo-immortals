@@ -30,6 +30,7 @@ export const APP_MESSAGE_TYPES = [
   'app:readLocalFile',
   'app:proxyAudioUrl',
   'app:aiImproveGoal',
+  'app:aiRefineGoalPlan', // 画中卷目标规划卡：AI 细化目标名 → 可量化子项
   // 布局板块：侧边栏 ↔ 中央工作区迁移 + 折叠/展开右侧栏为多列腾宽
   'app:moveToCenter',
   'app:moveToSidebar',
@@ -108,6 +109,7 @@ export const APP_MESSAGE_TYPES = [
   'app:beforeDetachDone',
   'app:importNote',
   // 复盘面板「打印」：今日完成汇总 → 宿主 → 画中卷便签档出一张汇总卡
+  'app:createGoalFromPlan', // 画中卷目标规划卡 → 宿主写入目标板块
   'app:printDailyCompleted',
   'app:renderDailyCompleted',
   'theme:changed',

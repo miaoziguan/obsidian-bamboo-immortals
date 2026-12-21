@@ -15,6 +15,7 @@ const { CardInteractions } = loadModule('handlers/features/CardInteractions.js',
   ModePolicy: { manualCardSize: (m) => m === 'notes', linksDefineOrder: () => false, cardMaxLen: () => 1000, usesCardInteractions: () => true },
   fitCardText,
   isFromTextEntry: () => false,
+  deepActiveElement: () => document.activeElement,
   MAX_LEN: 1000,
 });
 
@@ -106,7 +107,9 @@ describe('第4步 / P3 缩放门控：写作档不提供拖角缩放手柄', () 
     expect(css).toMatch(/visibility:\s*hidden/);
     expect(css).toMatch(/visibility:\s*visible/);
     expect(css).toMatch(/pointer-events:\s*auto/);
-    expect(css).toMatch(/content:\s*"↺"/);
+    // 百分比胶囊只显示倍率，不放「↺」复位图标（旋转语义会误读为旋转角度）
+    expect(css).not.toMatch(/content:\s*"↺"/);
+    expect(css).not.toMatch(/\.tw-card-resize-pct::before/);
     // 胶囊锚在圆点右侧、纸角外侧，用 top:50% + translateY(-50%) 真正按高度居中；
     // 不能再写 bottom:7px 猜高度，否则纸样/字体/缩放一变中心就漂。
     const pctBlock = css.match(/\.tw-card-resize-pct \{([\s\S]*?)\n\}/)[1];
@@ -1153,6 +1156,7 @@ describe('选择出口：Cmd/Ctrl+A 与 Esc', () => {
       _syncPaperGlowSelection: jest.fn(),
       _updateSelBar: jest.fn(),
       _clearSelection: jest.fn(),
+      _deleteSelected: jest.fn(),
     };
     ctrl._selectAll = () => CardInteractions.selectAll({ state: {}, ctrl });
     global.CanvasKeys = { bind: () => () => {} };
@@ -1184,6 +1188,105 @@ describe('选择出口：Cmd/Ctrl+A 与 Esc', () => {
     ctrl._lightPanel = document.createElement('div');
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(ctrl._clearSelection).not.toHaveBeenCalled();
+  });
+
+  test('A 卡编辑中、选中 B 后 Delete 仍能删 B（旧全局 editing 守卫回归）', () => {
+    const { cards } = setup();
+    cards[0].classList.add('editing');
+    ctrl._selected.add(cards[1]);
+    const ev = new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true });
+    document.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(ctrl._deleteSelected).toHaveBeenCalledTimes(1);
+  });
+
+  test('选中卡自身处于编辑态时 Delete 仍让位给文本编辑', () => {
+    const { cards } = setup();
+    cards[0].classList.add('editing');
+    ctrl._selected.add(cards[0]);
+    const ev = new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true });
+    document.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(false);
+    expect(ctrl._deleteSelected).not.toHaveBeenCalled();
+  });
+
+  test('点另一张卡正文会退出旧编辑态（捕获阶段）', () => {
+    const root = document.createElement('div');
+    const canvas = document.createElement('div');
+    canvas.className = 'tw-canvas';
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 600 });
+    root.appendChild(canvas);
+    document.body.appendChild(root);
+    const a = document.createElement('div');
+    a.className = 'tw-card editing';
+    canvas.appendChild(a);
+    const b = document.createElement('div');
+    b.className = 'tw-card';
+    const text = document.createElement('div');
+    text.className = 'tw-card-text';
+    b.appendChild(text);
+    canvas.appendChild(b);
+    const c = {
+      _el: root,
+      _canvas: canvas,
+      _mode: 'notes',
+      _exitAllEdits: jest.fn(),
+      _clearSelection: jest.fn(),
+      _startMarquee: jest.fn(),
+      _setLodDragging: jest.fn(),
+      _scheduleSave: jest.fn(),
+    };
+    const savedGestures = global.CanvasGestures;
+    global.CanvasGestures = {
+      installSpaceHand: () => ({ state: {} }),
+      installWheel: () => {},
+      attach: () => () => {},
+    };
+    try {
+      CardInteractions.makeCanvasDraggable({ state: {}, ctrl: c });
+      text.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      expect(c._exitAllEdits).toHaveBeenCalledTimes(1);
+    } finally {
+      if (savedGestures === undefined) delete global.CanvasGestures;
+      else global.CanvasGestures = savedGestures;
+    }
+  });
+
+  test('选中别的卡时收掉规划卡表单焦点（Delete 不再被 isFromTextEntry 吞掉）', () => {
+    const gp = document.createElement('div');
+    gp.className = 'tw-card';
+    gp.setAttribute('data-tw-goalplan', '1');
+    const hint = document.createElement('textarea');
+    gp.appendChild(hint);
+    document.body.appendChild(gp);
+    const other = document.createElement('div');
+    other.className = 'tw-card';
+    other.dataset.id = 'b';
+    document.body.appendChild(other);
+    const c = {
+      _canvas: document.body,
+      _selected: new Set(),
+      _syncPaperGlowSelection: jest.fn(),
+      _updateSelBar: jest.fn(),
+    };
+    c._blurInput = () => CardInteractions.blurInput({ state: {}, ctrl: c });
+    hint.focus();
+    expect(document.activeElement).toBe(hint);
+    CardInteractions.selectOnly({ state: {}, ctrl: c }, other);
+    expect(document.activeElement).not.toBe(hint);
+  });
+
+  test('选中规划卡自身时保留其背景框焦点', () => {
+    const gp = document.createElement('div');
+    gp.className = 'tw-card';
+    gp.setAttribute('data-tw-goalplan', '1');
+    const hint = document.createElement('textarea');
+    gp.appendChild(hint);
+    document.body.appendChild(gp);
+    const c = { _canvas: document.body, _selected: new Set([gp]) };
+    hint.focus();
+    CardInteractions.blurInput({ state: {}, ctrl: c });
+    expect(document.activeElement).toBe(hint);
   });
 });
 
@@ -1368,6 +1471,15 @@ describe("凭据卡右边缘宽度拖拽（makeWidthResizable）", () => {
     receipt.dataset.paperW = "1";
     CardInteractions.makeWidthResizable({ state: {}, ctrl: mkCtrl() }, receipt);
     expect(receipt.querySelector(".tw-card-width")).not.toBeNull();
+
+    // 目标规划卡（结构化卡，非 receipt paper）也挂宽度手柄
+    const plan = document.createElement("div");
+    plan.className = "tw-card";
+    plan.setAttribute("data-tw-goalplan", "1");
+    plan.dataset.paperW = "1";
+    CardInteractions.makeWidthResizable({ state: {}, ctrl: mkCtrl() }, plan);
+    expect(plan.querySelector(".tw-card-width")).not.toBeNull();
+    expect(plan.querySelector(".tw-card-width").getAttribute("aria-label")).toContain("规划卡");
   });
 
   test("拖 X 改宽度、拖 Y 不改（核心：字号/高度不变）", () => {
@@ -1419,5 +1531,79 @@ describe("凭据卡右边缘宽度拖拽（makeWidthResizable）", () => {
     card.dataset.paper = "receipt";
     CardInteractions.makeWidthResizable({ state: {}, ctrl }, card);
     expect(card.querySelector(".tw-card-width")).toBeNull();
+  });
+});
+
+// 目标专属便签（只读格式便签）：默认整张可拖（同凭据卡）；单击选中（.selected）后正文放开
+// 原生选字/复制，此时文本区不启动拖拽、不 preventDefault；拖动走留白/头部。
+describe('目标专属便签：与凭据卡同交互（默认整卡可拖；双击进入编辑态选字复制）', () => {
+  function mkCard() {
+    const card = document.createElement('div');
+    card.className = 'tw-card';
+    card.setAttribute('data-tw-goalnote', '1');
+    card.dataset.id = 'gn-drag';
+    const main = document.createElement('div');
+    main.className = 'tw-card-main';
+    const text = document.createElement('div');
+    text.className = 'tw-card-text';
+    const span = document.createElement('span');
+    span.textContent = '练气期修行';
+    text.appendChild(span);
+    const chip = document.createElement('span');
+    chip.className = 'gp-chip';       // 只读说明文字（目标规划卡里 .gp-chip 是输入控件）
+    chip.textContent = '每日 30';
+    text.appendChild(chip);
+    main.appendChild(text);
+    card.appendChild(main);
+    document.body.appendChild(card);
+    return { card, main, span, chip };
+  }
+  function fire(el, pid) {
+    const e = new window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 });
+    Object.defineProperty(e, 'pointerId', { value: pid });
+    el.dispatchEvent(e);
+    return e;
+  }
+  const mkCtrl = () => ({
+    _hand: null, _selected: new Set(), _selectOnly: jest.fn(), _toggleSelect: jest.fn(), _enterEdit: jest.fn(),
+  });
+
+  test('默认（非编辑态）：文本区与 .gp-chip 只读 span 按下都启动拖拽（整卡可拖，像凭据卡）', () => {
+    const { card, span, chip } = mkCard();
+    const ctrl = mkCtrl();
+    CardInteractions.makeDraggable({ state: {}, ctrl }, card);
+    const drag = jest.spyOn(CardInteractions, 'startGroupDrag').mockImplementation(() => {});
+    ctrl._lastCardTap = null;
+    fire(span, 1);
+    expect(drag).toHaveBeenCalledTimes(1);
+    ctrl._lastCardTap = null;
+    fire(chip, 2);                    // 专属便签不套规划卡的表单控件豁免
+    expect(drag).toHaveBeenCalledTimes(2);
+    drag.mockRestore();
+    document.body.innerHTML = '';
+  });
+
+  test('双击文本区 → 进入编辑；编辑态下文本区不拖拽、不吞事件（可原生选字复制）', () => {
+    const { card, span } = mkCard();
+    const ctrl = mkCtrl();
+    CardInteractions.makeDraggable({ state: {}, ctrl }, card);
+    const drag = jest.spyOn(CardInteractions, 'startGroupDrag').mockImplementation(() => {});
+    // 同一毫秒内两次 pointerdown = 双击 → cardDoubleTapHit → _enterEdit
+    ctrl._lastCardTap = null;
+    fire(span, 1);
+    fire(span, 2);
+    expect(ctrl._enterEdit).toHaveBeenCalledTimes(1);
+    expect(ctrl._enterEdit).toHaveBeenCalledWith(card);
+    drag.mockRestore();
+
+    // 编辑态（contenteditable 取选区）：文本区不启动拖拽、不 preventDefault
+    card.classList.add('editing');
+    const drag2 = jest.spyOn(CardInteractions, 'startGroupDrag').mockImplementation(() => {});
+    ctrl._lastCardTap = null;
+    const inText = fire(span, 3);
+    expect(drag2).not.toHaveBeenCalled();
+    expect(inText.defaultPrevented).toBe(false);
+    drag2.mockRestore();
+    document.body.innerHTML = '';
   });
 });

@@ -149,6 +149,24 @@ describe('缩放条入口', () => {
     CanvasZoomUI.mount(host, mkAdapter());
     expect(host.querySelector('[data-act="search"]')).toBeNull();
   });
+
+  test('传了 onGoalPlan 才生成「目标规划卡」键，点击触发', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const onGoalPlan = jest.fn();
+    CanvasZoomUI.mount(host, mkAdapter({ onGoalPlan }));
+    const btn = host.querySelector('[data-act="goalplan"]');
+    expect(btn).toBeTruthy();
+    btn.click();
+    expect(onGoalPlan).toHaveBeenCalledTimes(1);
+  });
+
+  test('未传 onGoalPlan 的档位不生成规划键（导图/写作不串档）', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    CanvasZoomUI.mount(host, mkAdapter());
+    expect(host.querySelector('[data-act="goalplan"]')).toBeNull();
+  });
 });
 
 describe('搜索浮层', () => {

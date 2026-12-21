@@ -31,7 +31,7 @@ _b1mod('services/ViewportCuller.js', 'ViewportCuller');
 _b1mod('utils/domRef.js', 'isFromTextEntry');
 
 // materialMarket 依赖
-global.CanvasViewport = { scaleOf: () => 1 };
+global.CanvasViewport = { scaleOf: () => 1, getScale: () => 1 };
 global.SvgIsolate = { isolate: (s) => s };
 // materialMarket 现走带缓存的隔离（stickerIsolateCache），loadModule 会剥离其 import：
 const _sic2 = loadModule('utils/stickerIsolateCache.js', ['isolateStickerHtml', 'evictStickerIsolate']);
@@ -113,4 +113,72 @@ test('切便签组不重建画布节点、drop 监听前后均有效且不累加
   // 关键事实②：切组后 drop 仍生效，且因 init 只绑一次、未累加 → 仍是 1 个
   const after = dropOnCanvas(Tw._canvas, 'st1');
   expect(after).toBe(1);
+});
+
+test('挂载顺序：_mountZoomUI 先于 _applyModeChrome（否则写作专属缩放条按钮漏露在便签档）', () => {
+  Tw._mountZoomUI.mockClear();
+  Tw._applyModeChrome.mockClear();
+  Tw._el = null;   // 上一测试已挂载过；_ensureDom 有 `if (this._el) return` 重入守卫，清掉才能重走首挂路径
+  setup();
+  expect(Tw._mountZoomUI).toHaveBeenCalled();
+  expect(Tw._applyModeChrome).toHaveBeenCalled();
+  // 回归：applyModeChrome 按档位隐藏缩放条按钮；若先于缩放条创建调用，
+  // querySelector 全落空 → 重启且在便签档时写作档工具条按钮(层级配色/连线/数字徽章)
+  // 会一直露在便签工具条上，直到手动切一次档才被纠正。
+  expect(Tw._mountZoomUI.mock.invocationCallOrder[0])
+    .toBeLessThan(Tw._applyModeChrome.mock.invocationCallOrder[0]);
+});
+
+test('规划卡宽度手柄：createCardEl 阶段就设 data-tw-goalplan，手柄必须挂上（回归）', () => {
+  Tw._el = null;
+  Tw._notes = [];
+  Tw._links = [];
+  global.fitCardText = global.fitCardText || (() => {});
+  setup();
+  Tw._linkLayer = {   // setup 的 _ensureDom 会用 global.LinkLayer 桩重造，须在其后覆盖
+    makeLinkable: () => {}, watchSize: () => {}, highlightFor: () => {},
+    clearControls: () => {}, render: () => {}, scheduleRender: () => {},
+    removeLinksOf: () => {}, unwatchSize: () => {},
+  };
+  Tw._mode = 'notes';
+  Tw._zTop = 100;
+  const mk = (text) => ({
+    id: 'gp1', font: 'classic', paper: 'plain', date: '', zoom: 1, fontScale: 1, level: 'p', rot: 0, paperW: 1, text,
+  });
+  // 规划卡：note.text 以规划标记开头 → createCardEl 就要认出来（renderCardText 是之后才调）
+  const planCard = CardViewManager.createCardEl({ state: Tw._state, ctrl: Tw }, mk('⟦BAMBOO_GOAL_PLAN⟧{"v":1,"title":"x","items":[]}'));
+  expect(planCard.getAttribute('data-tw-goalplan')).toBe('1');
+  expect(planCard.querySelector('.tw-card-width')).not.toBeNull();
+  // 普通便签仍不挂宽度手柄
+  const plainCard = CardViewManager.createCardEl({ state: Tw._state, ctrl: Tw }, mk('随便写点字'));
+  expect(plainCard.getAttribute('data-tw-goalplan')).toBeNull();
+  expect(plainCard.querySelector('.tw-card-width')).toBeNull();
+});
+
+test('专属便签：graduated 的规划卡在 createCardEl 阶段就定为 data-tw-goalnote，不挂规划卡宽度手柄', () => {
+  Tw._el = null;
+  Tw._notes = [];
+  Tw._links = [];
+  global.fitCardText = global.fitCardText || (() => {});
+  setup();
+  Tw._linkLayer = {
+    makeLinkable: () => {}, watchSize: () => {}, highlightFor: () => {},
+    clearControls: () => {}, render: () => {}, scheduleRender: () => {},
+    removeLinksOf: () => {}, unwatchSize: () => {},
+  };
+  Tw._mode = 'notes';
+  Tw._zTop = 100;
+  const note = (text) => ({
+    id: 'gn1', font: 'classic', paper: 'plain', date: '', zoom: 1, fontScale: 1, level: 'p', rot: 0, paperW: 1, text,
+  });
+  const grad = CardViewManager.createCardEl({ state: Tw._state, ctrl: Tw },
+    note('⟦BAMBOO_GOAL_PLAN⟧{"v":1,"title":"x","items":[],"graduated":true}'));
+  expect(grad.getAttribute('data-tw-goalnote')).toBe('1');
+  expect(grad.getAttribute('data-tw-goalplan')).toBeNull();
+  expect(grad.querySelector('.tw-card-width')).toBeNull();
+  // 未 graduate 的规划卡仍是规划卡（挂宽度手柄）
+  const plan = CardViewManager.createCardEl({ state: Tw._state, ctrl: Tw },
+    note('⟦BAMBOO_GOAL_PLAN⟧{"v":1,"title":"x","items":[]}'));
+  expect(plan.getAttribute('data-tw-goalplan')).toBe('1');
+  expect(plan.querySelector('.tw-card-width')).not.toBeNull();
 });

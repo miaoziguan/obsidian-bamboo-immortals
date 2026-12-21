@@ -15,6 +15,7 @@ export type ProviderHost = Pick<HostContext,
     | 'bambooCoinBalance'
     | 'bambooCoinAvailableBalance'
     | 'improveGoal'
+    | 'refineGoalPlan'
     >;
 
 /**
@@ -106,10 +107,17 @@ const handleAiImproveGoal: RouteHandler<ProviderHost> = async (ctx, id, payload)
     ctx.respond(id, { ok: true });
 };
 
+/** 「AI 细化」：目标规划卡的目标名 → 可量化子项（结果原路回给卡片） */
+const handleAiRefineGoalPlan: RouteHandler<ProviderHost> = async (ctx, id, payload) => {
+    const res = await ctx.refineGoalPlan(payload);
+    ctx.respond(id, res);
+};
+
 export const providerRoutes: Record<string, RouteHandler<ProviderHost>> = {
     'app:getHealthOverview': handleGetHealthOverview,
     'app:getCultivationRealm': handleGetCultivationRealm,
     'app:getBambooCoinBalance': handleGetBambooCoinBalance,
     'app:getBambooCoinAvailableBalance': handleGetBambooCoinAvailableBalance,
     'app:aiImproveGoal': handleAiImproveGoal,
+    'app:aiRefineGoalPlan': handleAiRefineGoalPlan,
 };

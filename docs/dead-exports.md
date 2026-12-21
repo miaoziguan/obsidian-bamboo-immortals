@@ -42,7 +42,7 @@
 | `backfillItemDates` | 内部使用(冗余export) | 内部:2 测试:1 |
 | `getHolidays` | 内部使用(冗余export) | 内部:3 测试:2 |
 | `isValidAudioUrl` | 内部使用(冗余export) | 内部:1 测试:1 |
-| `ALL_MESSAGE_TYPES` | 内部使用(冗余export) | 内部:3 测试:1 |
+| `ALL_MESSAGE_TYPES` | 内部使用(冗余export) | 内部:3 测试:2 |
 | `normalizeUserIdentity` | 仅测试引用 | 内部:0 测试:1 |
 | `FOLDER_COMMIT_HINT` | 内部使用(冗余export) | 内部:2 测试:1 |
 | `FolderInputSuggest` | 内部使用(冗余export) | 内部:1 测试:2 |

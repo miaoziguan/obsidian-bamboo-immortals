@@ -76,6 +76,7 @@ const CONTRACT: string[] = [
     // app:*
     'app:activateLicense',
     'app:aiImproveGoal',
+    'app:aiRefineGoalPlan',
     'app:close',
     'app:collapseRightSidebar',
     'app:expandRightSidebar',
@@ -99,6 +100,7 @@ const CONTRACT: string[] = [
     'app:openScroll',
     'app:openScrollLeftSidebar',
     'app:printDailyCompleted',
+    'app:createGoalFromPlan',
     'app:proxyAudioUrl',
     'app:readLocalFile',
     'app:readVaultFile',

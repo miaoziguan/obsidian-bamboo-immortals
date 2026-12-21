@@ -207,15 +207,16 @@ export class BridgeStorage {
     }
   }
 
-  /** 发送请求到父窗口并等待响应 */
-  _send(type, payload) {
+  /** 发送请求到父窗口并等待响应。timeoutMs 可选：长耗时请求（如 AI 细化）显式传更大值，
+   *  默认 10s 保持不变（普通存储操作快速失败）。 */
+  _send(type, payload, timeoutMs = 10000) {
     return new Promise((resolve, reject) => {
       const id = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
 
       const timeout = setTimeout(() => {
         this._pendingRequests.delete(id);
         reject(new Error(`Bridge request timeout: ${type}`));
-      }, 10000);
+      }, timeoutMs);
 
       this._pendingRequests.set(id, { resolve, reject, timeout });
 
@@ -1004,6 +1005,28 @@ export class BridgeStorage {
       return await this._send('app:openFile', { path });
     } catch (e) {
       console.warn('[Bridge] app:openFile 不可用:', e && e.message);
+    }
+  }
+
+  /** 目标规划卡 → 宿主：AI 细化目标名 → 可量化子项（不写库，结果回给卡片） */
+  async aiRefineGoalPlan(payload) {
+    await this.ensureReady();
+    try {
+      return await this._send('app:aiRefineGoalPlan', payload, 90000);   // AI 网络请求+重试，10s 默认超时不够
+    } catch (e) {
+      console.warn('[Bridge] app:aiRefineGoalPlan 不可用:', e && e.message);
+      return { ok: false, error: e && e.message ? e.message : '发送失败' };
+    }
+  }
+
+  /** 目标规划卡 → 宿主：把规划卡的结构化目标写入目标板块（宿主负责读回合并/去重/写回/通知） */
+  async createGoalFromPlan(payload) {
+    await this.ensureReady();
+    try {
+      return await this._send('app:createGoalFromPlan', payload);
+    } catch (e) {
+      console.warn('[Bridge] app:createGoalFromPlan 不可用:', e && e.message);
+      return { ok: false, error: e && e.message ? e.message : '发送失败' };
     }
   }
 

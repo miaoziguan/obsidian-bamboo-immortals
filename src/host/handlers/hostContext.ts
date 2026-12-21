@@ -40,6 +40,8 @@ export interface HostContext {
     openModule(moduleId: string, location?: 'left' | 'center' | 'right'): void;
     /** 把「今日完成」汇总文本打印到画中卷便签档（由视图层注入，转发到插件） */
     printDailyCompleted(text: string, receipt?: unknown): void;
+    /** 目标规划卡 → 目标板块：读回合并/去重/写回/通知刷新（由 AppAPI 用 VaultStorage 实现） */
+    syncGoalPlan(plan: unknown): Promise<{ ok: boolean; error?: string; mode?: string; id?: string }>;
 
     // ---- 数据源（由视图层注入，可能未注入 → handler 回「未配置数据源」）----
     strategyOverview?: () => Promise<StrategyOverview | null>;
@@ -49,6 +51,8 @@ export interface HostContext {
 
     // ---- AI ----
     improveGoal(req: { goalId: string; title?: string; hints?: string }): void;
+    /** 「AI 细化」：把目标规划卡的目标名拆解为可量化子项（不跳视图、不写库，结果原路回给卡片） */
+    refineGoalPlan(input: unknown): Promise<{ ok: boolean; items?: { name: string; targetValue: string; dailyMin: string }[]; startDate?: string; endDate?: string; error?: string }>;
 
     // ---- 音频 / 本地文件读取（委托宿主私有实现，含路径安全与 CORS 代理）----
     readVaultFile(id: string, payload: unknown): Promise<void>;

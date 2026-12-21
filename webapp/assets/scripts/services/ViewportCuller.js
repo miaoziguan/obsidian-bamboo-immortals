@@ -23,6 +23,8 @@ import { SpatialIndex } from './SpatialIndex.js';
 import { ModePolicy } from '../handlers/features/modePolicy.js';
 import { fitCardText } from '../utils/cardTextFit.js';
 import { paintCode } from '../utils/codeHighlight.js';
+// 日期键唯一实现：本地日历日，避免 toISOString 在东八区凌晨串位
+import { dateKeyOf } from '../utils/dateUtils.js';
 
 // ── 卡正文渲染（task → 可勾选清单；其余 → 纯文本）──────────────────────────────
 // 放在本模块而非独立 util：卡片正文的唯一渲染入口就是 mountCard，同源好维护；
@@ -32,6 +34,26 @@ import { paintCode } from '../utils/codeHighlight.js';
 // （含 `- [ ]` / `- [x]` marker），故 note.text 即原始行；这里按行解析成勾选框，
 // toggle 时回写 marker（CardInteractions.onTaskToggle），导出时原样透传（buildCardsMarkdown）。
 export const TASK_LINE_RE = /^([-*])\s+\[([ xX])\]\s+(.*)$/;
+
+// ── 「目标规划卡」可编辑结构化卡（第一期：全字段表单 + 新建写入）────────────
+// 与第一期凭据卡同一范式：note.text = 标记头 + JSON，零改 WritingDoc 结构。
+// 凭据卡只读，规划卡可编辑：卡内表单控件改动 → 就地更新 JSON → 回写 note.text。
+const GOAL_PLAN_MARK = '⟦BAMBOO_GOAL_PLAN⟧';
+function parseGoalPlan(text) {
+    if (typeof text !== 'string' || text.indexOf(GOAL_PLAN_MARK) !== 0) return null;
+    try { return JSON.parse(text.slice(GOAL_PLAN_MARK.length)); } catch { return null; }
+}
+function encodeGoalPlan(plan) { return GOAL_PLAN_MARK + JSON.stringify(plan); }
+function defaultGoalPlanItem() {
+    // 只留产品目标板块 UI 里用户能编辑的字段；currentValue 由宿主补 0，其余产品没有的字段不进规划卡
+    return { name: '', targetValue: '100', dailyMin: '', startDate: '', endDate: '', origin: 'manual' };
+}
+function defaultGoalPlan() {
+    return {
+        v: 1, title: '', category: '', startDate: dateKeyOf(new Date()) || '', endDate: '',
+        priority: 'medium', hint: '', items: [defaultGoalPlanItem()], synced: false,
+    };
+}
 
 // ── 「竹林修仙凭据」专属小票卡 ──────────────────────────────────────────────
 // 打印今日完成功能生成的卡：note.text = 标记头 + JSON，结构化数据不进模型新字段，
@@ -88,79 +110,7 @@ function buildBarcodeSvg(ean) {
     return { svg, code };
 }
 
-let receiptStyleInjected = false;
-function ensureReceiptStyle() {
-    if (receiptStyleInjected) return;
-    receiptStyleInjected = true;
-    try {
-        const root = (typeof getStyleMount === 'function') ? getStyleMount()
-            : ((typeof window !== 'undefined' && window.__bambooShadowRoot) || (typeof document !== 'undefined' ? document.head : null));
-        if (!root) return;
-        const style = document.createElement('style');
-        style.setAttribute('data-bamboo-receipt', '1');
-        style.textContent = RECEIPT_CSS;
-        root.appendChild(style);
-    } catch { /* 无 DOM 环境（单测）静默跳过，不阻塞渲染 */ }
-}
 
-const RECEIPT_CSS = `
-/* 小票卡只在 paper=receipt 时存在（换皮肤即降级为普通便签、清掉 data-tw-receipt），
-   故外观规则直接用 [data-tw-receipt] 命中即可，无需再按 paper 限定。 */
-/* 宽度 = 基数 × 等比缩放 × 独立宽度倍率；--tw-paper-w 只走外框，不进 --rz（字号不变） */
-.tw-card[data-tw-receipt="1"]{ width:calc(300px * var(--tw-card-zoom, 1) * var(--tw-paper-w, 1)); }
-/* 凭据卡继承便签基础能力：字号±、缩放手柄、删除、PNG 导出、换纸样、吸管都保留
-   （换纸样/吸管到普通纸样即降级为普通便签，走已有降级链路）；
-   只隐藏与凭据语义冲突的按钮（层级/排序/拆分/MD导出）。 */
-.tw-card[data-tw-receipt="1"] .tw-card-level,
-.tw-card[data-tw-receipt="1"] .tw-card-move,
-.tw-card[data-tw-receipt="1"] .tw-card-lv,
-.tw-card[data-tw-receipt="1"] .tw-card-split,
-.tw-card[data-tw-receipt="1"] .tw-card-export,
-.tw-card[data-tw-receipt="1"] .tw-card-edge,
-.tw-card[data-tw-receipt="1"] .tw-card-noise,
-.tw-card[data-tw-receipt="1"] .tw-card-head,
-.tw-card[data-tw-receipt="1"] .tw-card-meta{ display:none !important; }
-.tw-card[data-tw-receipt="1"] .tw-card-main{ padding:0; background:transparent !important; }
-.tw-card[data-tw-receipt="1"]::after,
-.tw-card[data-tw-receipt="1"]::before,
-.tw-card[data-tw-receipt="1"] .tw-card-main::after,
-.tw-card[data-tw-receipt="1"] .tw-card-main::before{ display:none !important; background:none !important; }
-.tw-card[data-tw-receipt="1"] .tw-card-text{
-  /* --rz = 卡片缩放 × 字号档：下面所有固定 px 都乘它，缩放手柄拖大时内容跟着等比放大
-     （外框 width:calc(300px * --tw-card-zoom) 仍保留，offsetWidth 随缩放变大，
-     贴纸挂载 / 连线端点 / 剔除 / 缩放灵敏度都依赖它，不能改成只缩放内容的 zoom 属性）。 */
-  --rz: calc(var(--tw-card-zoom, 1) * var(--tw-text-zoom, 1));
-  background:
-    repeating-linear-gradient(0deg, rgba(60,90,55,.022) 0 1px, transparent 1px 4px),
-    repeating-linear-gradient(90deg, rgba(60,90,55,.014) 0 1px, transparent 1px 7px),
-    radial-gradient(120% 26% at 50% 106%, rgba(126,166,108,.14), transparent 72%),
-    linear-gradient(180deg,#ffffff 0%,#fbfdfa 46%,#eff6e9 100%);
-  color:#211f1a; padding:calc(26px * var(--rz)) calc(24px * var(--rz)) calc(24px * var(--rz)); border-radius:3px 5px 4px 3px;
-  font-family:"SFMono-Regular",Consolas,"Liberation Mono",Menlo,monospace;
-  font-size:calc(12px * var(--rz)); line-height:1.5; position:relative; overflow:hidden;
-}
-.rcpt-head{text-align:center;letter-spacing:1px}
-.rcpt-brand{font-size:calc(15px * var(--rz));font-weight:800;letter-spacing:3px}
-.rcpt-sub{font-size:calc(9px * var(--rz));letter-spacing:2px;opacity:.7;margin-top:calc(3px * var(--rz))}
-.rcpt-dash{border-top:calc(1.5px * var(--rz)) dashed #4a4639;margin:calc(14px * var(--rz)) 0;opacity:.6}
-.rcpt-dash.solid{border-top-style:solid;border-width:calc(2px * var(--rz));opacity:.9}
-.rcpt-meta{display:flex;justify-content:space-between;gap:calc(10px * var(--rz));font-size:calc(10px * var(--rz));opacity:.72}
-.rcpt-title{text-align:center;font-weight:700;font-size:calc(12px * var(--rz));letter-spacing:1px;margin:calc(4px * var(--rz)) 0 calc(10px * var(--rz))}
-.rcpt-row{display:flex;align-items:flex-end;gap:calc(6px * var(--rz));margin:calc(12px * var(--rz)) 0 0}
-.rcpt-row .k{flex:0 1 auto;min-width:0;overflow-wrap:anywhere;word-break:break-word}
-.rcpt-row .dots{flex:1 1 12px;min-width:calc(30px * var(--rz));overflow:hidden;white-space:nowrap;letter-spacing:1px;opacity:.4;margin-bottom:.18em;line-height:1}
-.rcpt-row .dots::before{content:"················································"}
-.rcpt-row .v{flex:0 0 auto;white-space:nowrap;font-weight:600;text-align:right}
-.rcpt-row.no-v .k{flex:1 1 auto}
-.rcpt-row.no-v .v{margin-left:auto}
-.rcpt-prog{font-size:calc(10px * var(--rz));opacity:.62;margin:calc(3px * var(--rz)) 0 calc(2px * var(--rz));padding-left:calc(8px * var(--rz))}
-.rcpt-total{display:flex;justify-content:space-between;gap:calc(12px * var(--rz));font-weight:800;font-size:calc(12.5px * var(--rz));margin-top:calc(4px * var(--rz))}
-.rcpt-barcode{margin:calc(18px * var(--rz)) 0 calc(2px * var(--rz));line-height:0;color:#211f1a}
-.rcpt-barcode svg{display:block;width:100%;height:calc(42px * var(--rz))}
-.rcpt-code{text-align:center;font-size:calc(9.5px * var(--rz));letter-spacing:2px;opacity:.78;margin-top:calc(4px * var(--rz))}
-.rcpt-thanks{text-align:center;font-size:calc(11px * var(--rz));letter-spacing:3px;margin-top:calc(14px * var(--rz));font-weight:700}
-.rcpt-foot{text-align:center;font-size:calc(9px * var(--rz));opacity:.55;letter-spacing:1px;margin-top:calc(5px * var(--rz))}
-`;
 
 // ── Markdown 行内格式（只做显示投影，绝不拼 innerHTML）────────────────────────
 // note.text 是唯一真源，编辑态在 contenteditable 里改原始 markdown。这里把
@@ -717,9 +667,342 @@ function receiptToPlainText(receipt) {
   return lines.join('\n').trimEnd();
 }
 
+// 「目标规划卡」：按结构化数据渲染可编辑全字段表单。
+// 控件改动 → 更新本地 plan → dispatch goalplan:change（由 CardInteractions 委托回写 note.text）。
+// 「目标规划卡」：按结构化数据渲染全字段表单（v9 版式）。
+// 字段严格对齐产品目标板块 UI：目标=标题/分类/优先级/开始/截止；子项=名称/总目标/每日/日期。
+// 两层分级：主行=身份+总目标，次行=执行参数（每日/日期）。日期点击弹快捷面板，不用手打。
+function renderGoalPlanCard(textEl, plan, note) {
+  const card = textEl.closest ? textEl.closest('.tw-card') : null;
+  if (card) card.setAttribute('data-tw-goalplan', '1');
+  textEl.innerHTML = '';
+  const P = plan || defaultGoalPlan();
+  textEl._goalPlan = P;
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  };
+  const fire = (type) => textEl.dispatchEvent(new window.CustomEvent(type, { bubbles: true, detail: {} }));
+  // 「编辑即认领」：用户改过任一子项字段 → 标记 manual，重新细化的整体替换不会冲掉它。
+  // 目标层字段（传入的是 P 本身）不改 origin。
+  const bind = (input, key, obj) => {
+    input.addEventListener('input', () => {
+      obj[key] = input.value;
+      if (obj !== P) obj.origin = 'manual';
+      textEl._goalPlan = P; fire('gpchange');
+    });
+  };
+  // 日期范围：直接摊开「从 / 至」两个原生 date input，键盘输入与系统日历都支持。
+  // 不再用快捷 pill + 弹窗筛选：规划卡是填写具体计划，不是筛选报表。
+  // display 只决定子项继承父级时的显示值；写入仍落在 obj 本身，避免把继承值写死进子项。
+  const makeDateInputs = (obj, cls, labelText, display) => {
+    const wrap = el('span', cls || 'gp-chip date');
+    wrap.title = '设置执行日期范围，用于生成每日任务';
+    if (labelText) wrap.appendChild(el('span', 'k', labelText));
+    const addInput = (key) => {
+      const inp = document.createElement('input');
+      inp.type = 'date';
+      inp.value = String((display && display[key] != null ? display[key] : obj[key]) || '');
+      inp.setAttribute('data-gp-key', key);
+      bind(inp, key, obj);
+      // 目标级日期改完（change=提交/离开输入）重渲一次，让没手填日期的子项重新继承
+      if (obj === P) inp.addEventListener('change', () => renderGoalPlanCard(textEl, P, note));
+      return inp;
+    };
+    wrap.appendChild(addInput('startDate'));
+    wrap.appendChild(el('span', 'gp-date-sep', '至'));
+    wrap.appendChild(addInput('endDate'));
+    return wrap;
+  };
+
+  // 背景是长文本：textarea 自动增高，输入时不横向截断，也不靠滚动条。
+  // 【重启恢复回归】mountCard 里 renderCardText 早于 appendChild：未布局节点 scrollHeight=0，
+  // 此时绝不能写 height:0px，否则背景框变成零高度、重启后点不到。交给 rows=2 兜底，下一帧再量。
+  const growTextarea = (node) => {
+    if (!node) return;
+    node.style.height = 'auto';
+    const measured = node.scrollHeight;
+    node.style.height = measured > 0 ? measured + 'px' : '';
+  };
+  const scheduleGrowTextarea = (node) => {
+    growTextarea(node);
+    const raf = typeof window !== 'undefined' && window.requestAnimationFrame
+      ? window.requestAnimationFrame.bind(window)
+      : null;
+    if (raf) raf(() => growTextarea(node));
+  };
+  const field = (label, key, obj, opts) => {
+    const row = el('div', 'gp-field' + (opts && opts.textarea ? ' hint' : ''));
+    row.appendChild(el('span', 'lab', label));
+    let input;
+    if (opts && opts.options) {
+      input = document.createElement('select');
+      opts.options.forEach((o) => {
+        const opt = document.createElement('option'); opt.value = o[0]; opt.textContent = o[1];
+        input.appendChild(opt);
+      });
+      input.value = String(obj[key] == null ? '' : obj[key]);
+    } else {
+      input = document.createElement(opts && opts.textarea ? 'textarea' : 'input');
+      if (opts && opts.textarea) {
+        input.rows = 2;
+        input.addEventListener('input', () => growTextarea(input));
+      } else {
+        input.type = (opts && opts.type) || 'text';
+      }
+      input.value = (obj[key] == null ? '' : String(obj[key]));
+      if (opts && opts.placeholder) input.placeholder = opts.placeholder;
+    }
+    input.className = 'val' + (opts && opts.textarea ? ' gp-hint' : '');
+    input.setAttribute('data-gp-key', key);   // 便于测试/调试定位字段
+    bind(input, key, obj);
+    row.appendChild(input);
+    return row;
+  };
+
+  const wrap = el('div', 'gp');
+  // 抬头（无状态标签、无朱印）
+  const head = el('div', 'gp-head');
+  head.appendChild(el('span', 'dot'));
+  head.appendChild(el('span', 'title', '目标规划助手卡'));
+  wrap.appendChild(head);
+
+  // 目标层字段：标题 / 分类+优先级 / 开始+截止
+  const fields = el('div', 'gp-fields');
+  // 「目标」行右侧：空卡=「AI 细化」起手引导；有已命名子项=「重新细化」（带复盘上下文重规划）
+  const titleRow = field('目标', 'title', P, { placeholder: '目标名称' });
+  const hasNamedItems = (P.items || []).some((it) => it && String(it.name || '').trim());
+  const aiBtn = el('button', 'gp-btn ghost gp-ai-inline', hasNamedItems ? '重新细化' : 'AI 细化');
+  aiBtn.type = 'button';
+  aiBtn.title = hasNamedItems
+    ? '让 AI 复盘已有子项并重新生成方案（手动添加/修改的子项会保留）'
+    : '让 AI 把目标细化成子项';
+  aiBtn.addEventListener('click', () => fire('gpai'));
+  titleRow.appendChild(aiBtn);
+  fields.appendChild(titleRow);
+  // 「目标」行正下方：给 AI 看的补充说明（偏好/排除/背景），语义紧接目标
+  fields.appendChild(field('背景', 'hint', P, {
+    placeholder: '给AI看的具体背景信息。',
+    textarea: true,
+  }));
+  const row1 = el('div', 'gp-field-row');
+  row1.appendChild(field('分类', 'category', P, { placeholder: '分类' }));
+  row1.appendChild(field('优先级', 'priority', P, { options: [['low', '低'], ['medium', '中'], ['high', '高']] }));
+  fields.appendChild(row1);
+  // 日期范围：从/至两个日期框直接摊在字段里，一眼可见、直接输入
+  const row2 = el('div', 'gp-field');
+  row2.appendChild(el('span', 'lab', '日期范围'));
+  row2.appendChild(makeDateInputs(P, 'date-val', '', P));
+  fields.appendChild(row2);
+  wrap.appendChild(fields);
+  wrap.appendChild(el('div', 'gp-divider'));
+
+  // 子项区
+  const itemsHd = el('div', 'gp-items-hd');
+  itemsHd.appendChild(el('span', '', `子项目 · ${(P.items || []).length} 项`));
+  // 用 <button> 而非 span：可聚焦、可键盘触发；且在拖拽守卫豁免列表内（pointerdown 不触发卡片拖拽）
+  const add = el('button', 'add', '＋ 添加子项');
+  add.type = 'button';
+  add.addEventListener('click', () => {
+    if (!Array.isArray(P.items)) P.items = [];
+    P.items.push(defaultGoalPlanItem());
+    renderGoalPlanCard(textEl, P, note);
+    fire('gpchange');
+  });
+  itemsHd.appendChild(add);
+  wrap.appendChild(itemsHd);
+
+  (P.items || []).forEach((it, idx) => {
+    const item = el('div', 'gp-item');
+    // 主行：名称 + 总目标 + 删除
+    const core = el('div', 'gp-item-core');
+    const name = document.createElement('input');
+    name.className = 'name'; name.type = 'text'; name.placeholder = '子项名称'; name.value = it.name || '';
+    name.setAttribute('data-gp-key', 'name');
+    name.addEventListener('input', () => { it.name = name.value; it.origin = 'manual'; textEl._goalPlan = P; fire('gpchange'); });
+    core.appendChild(name);
+    const goal = el('span', 'goal');
+    goal.appendChild(el('span', 'k', '总目标'));
+    const target = document.createElement('input');
+    target.type = 'text'; target.value = (it.targetValue == null ? '' : String(it.targetValue));
+    target.setAttribute('data-gp-key', 'targetValue');
+    target.addEventListener('input', () => { it.targetValue = target.value; it.origin = 'manual'; textEl._goalPlan = P; fire('gpchange'); });
+    goal.appendChild(target);
+    core.appendChild(goal);
+    const del = el('button', 'del', '×');
+    del.type = 'button'; del.title = '删除子项';
+    del.addEventListener('click', () => {
+      P.items.splice(idx, 1);
+      renderGoalPlanCard(textEl, P, note);
+      fire('gpchange');
+    });
+    core.appendChild(del);
+    item.appendChild(core);
+
+    // 次行：每日 + 日期（内联 date 输入，与父级同款）
+    const extra = el('div', 'gp-item-extra');
+    const daily = el('span', 'gp-chip');
+    daily.appendChild(el('span', 'k', '每日'));
+    const dailyInput = document.createElement('input');
+    dailyInput.type = 'text'; dailyInput.value = it.dailyMin || ''; dailyInput.placeholder = '每日量';
+    dailyInput.setAttribute('data-gp-key', 'dailyMin');
+    dailyInput.addEventListener('input', () => { it.dailyMin = dailyInput.value; it.origin = 'manual'; textEl._goalPlan = P; fire('gpchange'); });
+    daily.appendChild(dailyInput);
+    extra.appendChild(daily);
+
+    // 子项日期：默认跟随目标级日期范围（用户手动设过子项日期则用自己的）
+    const itemRange = () => ({ startDate: it.startDate || P.startDate || '', endDate: it.endDate || P.endDate || '' });
+    extra.appendChild(makeDateInputs(it, 'gp-chip date', '日期范围', itemRange()));
+    item.appendChild(extra);
+    wrap.appendChild(item);
+  });
+
+  const actions = el('div', 'gp-actions');
+  const syncBtn = el('button', 'gp-btn', P.synced ? '重新发送' : '发送到目标板块');
+  syncBtn.type = 'button';
+  syncBtn.addEventListener('click', () => fire('gpsync'));
+  actions.appendChild(syncBtn);
+  // 同步后由用户决定是否把规划卡「转为便签」（不可逆，不自动执行）
+  if (P.synced) {
+    const gradBtn = el('button', 'gp-btn ghost', '转为便签');
+    gradBtn.type = 'button';
+    gradBtn.title = '把这张规划卡转成一张带目标格式的只读便签（不可逆，去掉规划表单；之后改目标请到目标板块）';
+    gradBtn.addEventListener('click', () => fire('gpgraduate'));
+    actions.appendChild(gradBtn);
+  }
+  wrap.appendChild(actions);
+  wrap.appendChild(el('div', 'gp-msg', ''));
+  textEl.appendChild(wrap);
+  textEl.querySelectorAll('textarea.gp-hint').forEach(scheduleGrowTextarea);
+  textEl.dataset.twRich = '1';
+  textEl.dataset.twGoalplan = '1';
+}
+
+// 子项日期文案：产品 renderSubDateTag 语义（从/至/截止），中文「至」连接
+function formatPlanDate(it) {
+  const s = it && it.startDate ? String(it.startDate) : '';
+  const e = it && it.endDate ? String(it.endDate) : '';
+  // 目标卡是跨年规划：必须显示完整年月日，不能截掉年份造成「01-01 至 12-31」歧义。
+  const full = (v) => v.length >= 10 ? v.slice(0, 10) : v;
+  if (s && e) return full(s) + ' 至 ' + full(e);
+  if (s) return '从 ' + full(s);
+  if (e) return '截止 ' + full(e);
+  return '设置日期';
+}
+
+/** 目标专属便签降级为普通便签时的纯文本摘要（去掉结构化标记，之后就是普通便签）。 */
+export function goalPlanToPlainText(plan) {
+  const p = plan || {};
+  const title = String(p.title || '').trim();
+  const lines = [title || '目标'];
+  const meta = [];
+  const cat = String(p.category || '').trim();
+  if (cat) meta.push('分类：' + cat);
+  const pr = ({ low: '低', medium: '中', high: '高' })[String(p.priority || '')];
+  if (pr) meta.push('优先级：' + pr);
+  if (meta.length) lines.push(meta.join(' · '));
+  const range = formatPlanDate(p);
+  if (range && range !== '设置日期') lines.push('日期范围：' + range);
+  const items = Array.isArray(p.items)
+    ? p.items.filter((it) => it && String(it.name || '').trim())
+    : [];
+  if (items.length) {
+    lines.push('');
+    lines.push('子项（' + items.length + '）');
+    items.forEach((it) => {
+      const bits = [String(it.name).trim()];
+      const daily = String(it.dailyMin || '').trim();
+      const target = String(it.targetValue || '').trim();
+      if (daily) bits.push('每日 ' + daily);
+      if (target) bits.push('总目标 ' + target);
+      lines.push('· ' + bits.join(' · '));
+    });
+  }
+  return lines.join('\n');
+}
+
+/** 目标专属便签：规划卡「转为便签」后的只读格式呈现。
+ *  与规划卡同版式（目标面板 + 子项列表），但没有任何输入控件/按钮（无 AI/同步/增删/日期弹窗）。
+ *  数据仍是 ⟦BAMBOO_GOAL_PLAN⟧ + JSON（graduated:true），重载后仍按此格式渲染。 */
+function renderGoalPlanNote(textEl, plan, note) {
+  const card = textEl.closest ? textEl.closest('.tw-card') : null;
+  if (card) {
+    card.removeAttribute('data-tw-goalplan');
+    card.setAttribute('data-tw-goalnote', '1');
+  }
+  textEl.innerHTML = '';
+  const P = plan || {};
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  };
+  const PR_LABEL = { low: '低', medium: '中', high: '高' };
+  const dateText = (it) => {
+    const r = formatPlanDate(it);
+    return r === '设置日期' ? '未设置' : r;
+  };
+  const wrap = el('div', 'gp gp-readonly');
+  const head = el('div', 'gp-head');
+  head.appendChild(el('span', 'dot'));
+  head.appendChild(el('span', 'title', String(P.title || '').trim() || '目标'));
+  wrap.appendChild(head);
+
+  const fields = el('div', 'gp-fields');
+  const mkField = (label, value) => {
+    const row = el('div', 'gp-field');
+    row.appendChild(el('span', 'lab', label));
+    row.appendChild(el('span', 'val', value));
+    return row;
+  };
+  const row1 = el('div', 'gp-field-row');
+  row1.appendChild(mkField('分类', String(P.category || '').trim() || '—'));
+  row1.appendChild(mkField('优先级', PR_LABEL[String(P.priority || '')] || '—'));
+  fields.appendChild(row1);
+  fields.appendChild(mkField('日期范围', dateText(P)));
+  wrap.appendChild(fields);
+
+  const items = Array.isArray(P.items) ? P.items.filter((it) => it && String(it.name || '').trim()) : [];
+  const itemsHd = el('div', 'gp-items-hd');
+  itemsHd.appendChild(el('span', '', `子项目 · ${items.length} 项`));
+  wrap.appendChild(itemsHd);
+
+  items.forEach((it) => {
+    const item = el('div', 'gp-item');
+    const core = el('div', 'gp-item-core');
+    core.appendChild(el('span', 'name', String(it.name).trim()));
+    const goal = el('span', 'goal');
+    goal.appendChild(el('span', 'k', '总目标'));
+    goal.appendChild(el('span', 'gv', String(it.targetValue == null ? '' : it.targetValue).trim() || '—'));
+    core.appendChild(goal);
+    item.appendChild(core);
+
+    const extra = el('div', 'gp-item-extra');
+    const daily = el('span', 'gp-chip');
+    daily.appendChild(el('span', 'k', '每日'));
+    daily.appendChild(el('span', 'gv', String(it.dailyMin || '').trim() || '—'));
+    extra.appendChild(daily);
+    const range = el('span', 'gp-chip');
+    range.appendChild(el('span', 'k', '日期范围'));
+    range.appendChild(el('span', 'gv', dateText({ startDate: it.startDate || P.startDate || '', endDate: it.endDate || P.endDate || '' })));
+    extra.appendChild(range);
+    item.appendChild(extra);
+    wrap.appendChild(item);
+  });
+
+  textEl.appendChild(wrap);
+  textEl.dataset.twRich = '1';
+  textEl.dataset.twGoalnote = '1';
+  delete textEl.dataset.twGoalplan;
+}
+
+
+
 // 「竹林修仙凭据」专属小票：按结构化数据渲染 DOM（名称/点线/数值分栏精确可控）。
 function renderReceiptCard(textEl, receipt) {
-  ensureReceiptStyle();
   const card = textEl.closest ? textEl.closest('.tw-card') : null;
   if (card) card.setAttribute('data-tw-receipt', '1');
   textEl.innerHTML = '';
@@ -793,6 +1076,13 @@ export function renderCardText(textEl, note) {
       delete textEl.dataset.twReceipt;
       textEl.textContent = receiptToPlainText(receipt);
     }
+    return;
+  }
+  const goalPlan = parseGoalPlan(raw);
+  if (goalPlan) {
+    // graduated：规划卡已「转为便签」——同一份结构化数据，改为只读格式便签渲染（不再有输入控件）
+    if (goalPlan.graduated) renderGoalPlanNote(textEl, goalPlan, note);
+    else renderGoalPlanCard(textEl, goalPlan, note);
     return;
   }
   if (note && note.level === 'task') {
@@ -948,6 +1238,10 @@ export function serializeRichText(textEl, note) {
   if (textEl && textEl.dataset && textEl.dataset.twReceipt === '1') {
     return (note && typeof note.text === 'string') ? note.text : '';
   }
+  // 目标规划卡 / 目标专属便签：结构化呈现，不受通用 contenteditable 影响；退出编辑原样回写标记串
+  if (textEl && textEl.dataset && (textEl.dataset.twGoalplan === '1' || textEl.dataset.twGoalnote === '1')) {
+    return (note && typeof note.text === 'string') ? note.text : '';
+  }
   const level = note && note.level;
   if (level === 'task') {
     return Array.from(textEl.childNodes).map((row) => {
@@ -1091,6 +1385,7 @@ export const ViewportCuller = {
    *  写成方法而非对象字面量直接引用：测试 harness 会剥离 import，未注入该名时模块求值不该报错。 */
   applyCardText(textEl, note) { return renderCardText(textEl, note); },
   serializeRichText(textEl, note) { return serializeRichText(textEl, note); },
+  goalPlanToPlainText(plan) { return goalPlanToPlainText(plan); },
 
   /** 把一张模型卡建回 DOM 并挂进挂载表 + 量几何。culling 进屏时调用。
    *  @param {{defer?: boolean}} opts defer=true 时不在本函数内测量，交由 flushMountMeasure

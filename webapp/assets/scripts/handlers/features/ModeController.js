@@ -834,6 +834,9 @@ export const ModeController = {
     // 数字徽章开关只在写作档有语义（.tw-card-order 是写作档专属），其它档隐藏避免误点无反馈。
     const orderBadgeBtn = root.querySelector('.tw-zoom-order');
     if (orderBadgeBtn) orderBadgeBtn.hidden = P.id !== 'write';
+    // 目标规划卡只在便签档可生成（写作档的 _commitInput 走长文/单卡分支），其它档隐藏避免误点无反馈。
+    const goalPlanBtn = root.querySelector('.tw-zoom-goalplan');
+    if (goalPlanBtn) goalPlanBtn.hidden = P.id !== 'notes';
     // 档位专属装饰层（贴纸属于便签档）：非便签档整层隐藏 ——
     // 从渲染树上保证不串档，而不是只靠「逐个摘除」（P1）。
     if (typeof ctrl._syncDecoLayer === 'function') ctrl._syncDecoLayer();

@@ -35,6 +35,7 @@
   ],
   "scroll-src.html": [
     "base.css",
+    "cardStructured.css",
     "components-interaction.css",
     "display.css",
     "forms.css",

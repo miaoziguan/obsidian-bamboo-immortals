@@ -21,6 +21,13 @@ describe('buildPrompt', () => {
     expect(system).toContain('纯数字');
   });
 
+  it('核心维度是该目标的最佳实践（旧维度已移除）', () => {
+    const { system } = buildPrompt('x', '中');
+    expect(system).toContain('该目标的最佳实践');
+    expect(system).not.toContain('核心哲学');
+    expect(system).not.toContain('量化铁律');
+  });
+
   it('scope 默认 note：user 仍为整篇「笔记正文」（回归）', () => {
     const { user } = buildPrompt('x', '中');
     expect(user).toContain('笔记正文：');
@@ -102,7 +109,7 @@ describe('parseGoals', () => {
 
   it('子项相关性护栏：禁止离题/跑题子项', () => {
     const { system } = buildPrompt('3个月学会React', '中');
-    expect(system).toContain('子项相关性 & 可量化护栏');
+    expect(system).toContain('子项质量');
     expect(system).toContain('必须围绕目标');
     expect(system).toContain('拒绝跑题');
   });

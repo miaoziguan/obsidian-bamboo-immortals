@@ -1294,6 +1294,7 @@
   touch-action: none;
 }
 .tw-canvas.tw-mode-notes .tw-card[data-tw-receipt="1"].selected:not(.is-multi-active):not(.editing) .tw-card-width,
+.tw-canvas.tw-mode-notes .tw-card[data-tw-goalplan="1"].selected:not(.is-multi-active):not(.editing) .tw-card-width,
 .tw-card-width:hover { opacity: 1; pointer-events: auto; }
 .tw-card-width::before {
   content: "";
@@ -1382,13 +1383,6 @@
   transform-origin: left center;
   transition: opacity var(--duration-instant), transform var(--duration-instant);
 }
-/* 复位图标只做轻提示，不抢百分比读数；hover 时提亮。 */
-.tw-card-resize-pct::before {
-  content: "↺";
-  margin-right: 4px;
-  font-weight: 400;
-  opacity: 0.55;
-}
 .tw-card-resize-pct:hover {
   background: rgba(var(--deep-rgb), 0.96);
   transform: translateY(-50%) rotate(calc(0deg - var(--tw-card-rot))) scale(1.04);
@@ -1398,9 +1392,6 @@
 .tw-card-resize-pct:active {
   opacity: 1;
   transform: translateY(-50%) rotate(calc(0deg - var(--tw-card-rot))) scale(0.98);
-}
-.tw-card-resize-pct:hover::before {
-  opacity: 1;
 }
 .tw-canvas.tw-mode-notes .tw-card.selected:not(.is-multi-active):not(.editing).tw-card-resized .tw-card-resize-pct,
 .tw-card.is-resizing .tw-card-resize-pct {

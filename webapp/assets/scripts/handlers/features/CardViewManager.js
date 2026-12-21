@@ -42,6 +42,19 @@ export const CardViewManager = {
     card.dataset.paper = paper;
     card.dataset.date = date;
     card.dataset.level = level;
+    // 目标规划卡：note.text 以规划标记开头。必须在 createCardEl 阶段就设好 data-tw-goalplan ——
+    // 挂载顺序是 createCardEl（内部调 _makeWidthResizable）先于 renderCardText（renderGoalPlanCard
+    // 才设该属性）；若等渲染时才设，_makeWidthResizable 的 isGoalPlan 判定为 false，宽度手柄永不挂上。
+    // graduated:true 的是「专属便签」（只读格式便签），不设 goalplan 身份（否则宽度手柄/编辑守卫会被误挂）。
+    if (typeof note.text === 'string' && note.text.indexOf('⟦BAMBOO_GOAL_PLAN⟧') === 0) {
+      let graduated = false;
+      try {
+        const plan = JSON.parse(note.text.slice('⟦BAMBOO_GOAL_PLAN⟧'.length));
+        graduated = !!(plan && plan.graduated);
+      } catch (_) { /* 坏 JSON 按规划卡处理，渲染层会兜底 */ }
+      if (graduated) card.setAttribute('data-tw-goalnote', '1');
+      else card.setAttribute('data-tw-goalplan', '1');
+    }
     // 【P4】写入档（MD可视化写作）是「文章视图」：画布自此降级为纯呈现层，
     // 旋转 / 纸样切换这些源于便签、与文章语义无关的维度一律禁用。
     // 只关呈现、不动模型（rot / paper 仍存原值），故切回便签档会各自恢复，绝不丢数据。

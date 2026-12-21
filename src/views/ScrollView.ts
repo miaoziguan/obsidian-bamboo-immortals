@@ -391,6 +391,13 @@ export class ScrollView extends ItemView {
     );
     // 画中卷·打字机「一键全屏」：折叠/恢复左右侧栏（ScrollView 自持全屏前后状态，见 _toggleZen）
     api.toggleZen = () => this._toggleZen();
+    // 目标规划卡写入 goals.json 后通知 app 主视图刷新（webapp 侧写入经此回调广播）
+    api.onGoalsChanged = () => {
+      const plugin = this.plugin as BambooReviewPlugin;
+      if (typeof (plugin as BambooReviewPlugin & { notifyGoalsChanged?(): void }).notifyGoalsChanged === 'function') {
+        (plugin as BambooReviewPlugin & { notifyGoalsChanged(): void }).notifyGoalsChanged();
+      }
+    };
     return api;
   }
 

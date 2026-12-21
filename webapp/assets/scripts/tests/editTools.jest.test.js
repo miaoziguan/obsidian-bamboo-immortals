@@ -881,3 +881,62 @@ describe('单卡源码视图（md 兜底出口）', () => {
     expect(text.textContent).toBe('粗体');
   });
 });
+
+describe('结构化只读卡（凭据 / 目标专属便签）：双击可进编辑选字复制，但禁止改动', () => {
+  function structFixture(attr) {
+    const canvas = document.createElement('div');
+    canvas.className = 'tw-canvas';
+    document.body.appendChild(canvas);
+    const card = document.createElement('div');
+    card.className = 'tw-card';
+    card.dataset.id = 's';
+    card.setAttribute(attr, '1');
+    const text = document.createElement('div');
+    text.className = 'tw-card-text';
+    text.dataset.twRich = '1';
+    const head = document.createElement('div');
+    head.textContent = '练气期修行';
+    text.appendChild(head);
+    card.appendChild(text);
+    canvas.appendChild(card);
+    const ctrl = {
+      _notes: [{ id: 's', seq: 0, level: 'p', text: '' }],
+      _mode: 'notes', _canvas: canvas, _zTop: 0,
+      _exitAllEdits: () => {}, _scheduleSave: () => {},
+      _serializeCardText: (el, note) => serializeRichText(el, note),
+      _applyCardText: (el, note) => renderCardText(el, note),
+      _invalidateGeo: () => {}, _showScreenMsg: () => {},
+    };
+    return { card, text, ctx: { state: {}, ctrl } };
+  }
+  const fireBeforeInput = (text) => {
+    const e = new window.InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: 'x' });
+    text.dispatchEvent(e);
+    return e;
+  };
+
+  ['data-tw-receipt', 'data-tw-goalnote'].forEach((attr) => {
+    test(`${attr}：双击进入编辑（contenteditable=true），输入/粘贴被拦下`, () => {
+      const { card, text, ctx } = structFixture(attr);
+      CardInteractions.enterEdit(ctx, card);
+      expect(card.classList.contains('editing')).toBe(true);
+      expect(text.getAttribute('contenteditable')).toBe('true');   // 取原生选区=复制的前提
+      const e = fireBeforeInput(text);
+      expect(e.defaultPrevented).toBe(true);                      // 只读：不接收输入
+      const paste = new window.Event('paste', { bubbles: true, cancelable: true });
+      paste.clipboardData = { getData: () => 'abc', types: ['text/plain'], files: [] };
+      text.dispatchEvent(paste);
+      expect(paste.defaultPrevented).toBe(true);
+      CardInteractions.exitEdit(ctx, card);
+    });
+  });
+
+  test('普通便签对照：编辑态 can 输入（beforeinput 不被拦）', () => {
+    const { card, text, ctx } = structFixture('data-tw-plain-fixture');
+    card.removeAttribute('data-tw-plain-fixture');
+    CardInteractions.enterEdit(ctx, card);
+    const e = fireBeforeInput(text);
+    expect(e.defaultPrevented).toBe(false);
+    CardInteractions.exitEdit(ctx, card);
+  });
+});

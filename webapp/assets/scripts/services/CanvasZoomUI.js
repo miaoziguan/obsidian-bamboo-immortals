@@ -117,8 +117,13 @@ export const CanvasZoomUI = {
     const sharePngBtn = (typeof adapter.onSharePng === 'function')
       ? '<button type="button" class="tw-zoom-btn tw-zoom-share-png" data-act="share-png" title="分享卡 PNG：框选后导出选区，未框选时导出整图" aria-label="导出分享卡 PNG"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 18 5-5 4 4 3-3 4 4"/></svg></button>'
       : '';
+    // 目标规划卡（便签档专属）：直接生成一张可编辑的目标规划卡（免打 /目标规划 口令）。
+    // 只有 adapter 传 onGoalPlan 才生成；applyModeChrome 按档位 hidden（便签档才露出）。
+    const goalPlanBtn = (typeof adapter.onGoalPlan === 'function')
+      ? '<button type="button" class="tw-zoom-btn tw-zoom-goalplan" data-act="goalplan" title="新建目标规划卡：填标题/子项/每日量，一键发送到目标板块" aria-label="新建目标规划卡"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.6"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/></svg></button>'
+      : '';
     // 顺序：结构类开关（配色 / 连线 / 数字徽章）聚在一起，搜索键保持最右（既有惯例）。
-    bar.innerHTML = importBtn + sharePngBtn + notesBtn + tintBtn + handBtn + `
+    bar.innerHTML = goalPlanBtn + importBtn + sharePngBtn + notesBtn + tintBtn + handBtn + `
       <button type="button" class="tw-zoom-btn" data-act="out"  title="缩小" aria-label="缩小">−</button>
       <button type="button" class="tw-zoom-val" data-act="reset" title="点击重置为 100%" aria-label="重置缩放为 100%">100%</button>
       <button type="button" class="tw-zoom-btn" data-act="in"   title="放大" aria-label="放大">+</button>
@@ -217,6 +222,7 @@ export const CanvasZoomUI = {
         else if (act === 'search' && typeof adapter.onSearch === 'function') adapter.onSearch();
         else if (act === 'import' && typeof adapter.onImport === 'function') adapter.onImport();
         else if (act === 'share-png' && typeof adapter.onSharePng === 'function') adapter.onSharePng();
+        else if (act === 'goalplan' && typeof adapter.onGoalPlan === 'function') adapter.onGoalPlan();
       } catch (err) { /* 缩放控件失败不应影响画布 */ }
       sync();
     });

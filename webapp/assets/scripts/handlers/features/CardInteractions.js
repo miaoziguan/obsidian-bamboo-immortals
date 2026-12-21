@@ -14,7 +14,7 @@ import { MindmapFeature } from './mindmapFeature.js';
 import { LinkLayer } from '../../services/LinkLayer.js';
 import { WritingDoc } from './writingDoc.js';
 import { UndoStack } from '../../services/undoStack.js';
-import { isFromTextEntry } from '../../utils/domRef.js';
+import { isFromTextEntry, deepActiveElement } from '../../utils/domRef.js';
 import { fitCardText } from '../../utils/cardTextFit.js';
 import { CanvasViewport } from '../../services/CanvasViewport.js';
 import { CanvasGestures } from '../../services/CanvasGestures.js';
@@ -1029,6 +1029,11 @@ export const CardInteractions = {
   makeDraggable(ctx, card) {
     const { state, ctrl } = ctx;
     const onDown = (e) => {
+      // 表单控件豁免：仅可编辑的目标规划卡（添加子项 / 日期面板 / 子项 chip 是它的输入控件）。
+      // 目标专属便签里同名 span（.gp-chip 等）是只读文字，不能拦住拖动与双击（与凭据卡一致）。
+      const isPlanForm = card.getAttribute('data-tw-goalplan') === '1';
+      const guardSel = 'button, .tw-card-resize, .tw-card-rotate, .tw-card-link, input, select, textarea, .date-val, .gp-chip.date'
+        + (isPlanForm ? ', .add, .gp-chip, .gp-date-pop' : '');
       // 抓手/空格态：不在卡片上起拖拽，让位给画布平移（对齐 Excalidraw 手工具）。
       // 卡片触点本就不进 CanvasGestures 的 ptrs；若这里不拦，会「卡片拖拽 + 画布平移」同时发生
       // （卡片 pointerdown 在卡片上先于根节点的 CanvasGestures 触发）。
@@ -1044,16 +1049,17 @@ export const CardInteractions = {
       // 此分支在上面的「抓手早退」之后，故抓手态仍走原生 dblclick（无 preventDefault）。
       if (CardInteractions.cardDoubleTapHit(ctrl, card.dataset.id) &&
           !card.classList.contains('editing') &&
-          !e.target.closest('button, .tw-card-resize, .tw-card-rotate, .tw-card-link')) {
+          !e.target.closest(guardSel)) {
         ctrl._enterEdit(card);
         return;
       }
-      if (e.target.closest('button, .tw-card-resize, .tw-card-rotate, .tw-card-link')) return; // 删除/字级/缩放/连线锚点不触发拖拽
+      if (e.target.closest(guardSel)) return; // 删除/字级/缩放/连线锚点/表单控件与日期入口不触发拖拽（含添加子项 .add、日期面板 .gp-date-pop）
       // 编辑态下点在文本区不拖拽（让浏览器处理选字/光标）；点标题或纸边仍可移动便签
       if (card.classList.contains('editing') && e.target.closest('.tw-card-text')) return;
       // Shift 点击 = 切换选中（不进入拖拽）；其余点击决定选择集
       if (e.shiftKey) { ctrl._toggleSelect(card); return; }
       if (!ctrl._selected || !ctrl._selected.has(card)) ctrl._selectOnly(card);
+      else if (typeof ctrl._blurInput === 'function') ctrl._blurInput();
       // 拖动集合 = 当前选中集（卡片 + 贴纸，统一选区）；startGroupDrag 内部处理整体平移与分类型落盘
       CardInteractions.startGroupDrag(ctx, e, card);
     };
@@ -1291,9 +1297,33 @@ export const CardInteractions = {
       cb.dispatchEvent(new window.Event('change', { bubbles: true }));
     };
     root.addEventListener('click', onTaskRowClick);
+    // 目标规划卡：表单控件改动 / 同步 / AI细化 走委托，避免逐卡挂载遗漏与重复
+    const onGoalPlan = (e) => {
+      const textEl = e.target && e.target.closest && e.target.closest('.tw-card-text[data-tw-goalplan="1"]');
+      if (!textEl) return;
+      const card = textEl.closest('.tw-card');
+      if (!card) return;
+      if (e.type === 'gpchange') {
+        if (typeof ctrl._commitGoalPlan === 'function') ctrl._commitGoalPlan(card, textEl._goalPlan);
+      } else if (e.type === 'gpsync') {
+        if (typeof ctrl._syncGoalPlan === 'function') ctrl._syncGoalPlan(card, textEl._goalPlan);
+      } else if (e.type === 'gpai') {
+        if (typeof ctrl._aiRefineGoalPlan === 'function') ctrl._aiRefineGoalPlan(card, textEl._goalPlan);
+      } else if (e.type === 'gpgraduate') {
+        if (typeof ctrl._graduateGoalPlanCard === 'function') ctrl._graduateGoalPlanCard(card, textEl._goalPlan);
+      }
+    };
+    root.addEventListener('gpchange', onGoalPlan);
+    root.addEventListener('gpsync', onGoalPlan);
+    root.addEventListener('gpai', onGoalPlan);
+    root.addEventListener('gpgraduate', onGoalPlan);
     ctrl._taskChangeDetach = () => {
       root.removeEventListener('change', onTaskChange);
       root.removeEventListener('click', onTaskRowClick);
+      root.removeEventListener('gpchange', onGoalPlan);
+      root.removeEventListener('gpsync', onGoalPlan);
+      root.removeEventListener('gpai', onGoalPlan);
+      root.removeEventListener('gpgraduate', onGoalPlan);
     };
 
     // 空格=临时抓手 / Hand 工具：统一接线（含状态对象 state，供 attach 读取）
@@ -1359,6 +1389,7 @@ export const CardInteractions = {
         // Excalidraw 语义：拖空白 = 框选（Shift = 追加）；平移改由 空格/中键/抓手/滚轮/双指 承担
         // 阻止默认：避免拖拽触发原生「文本选择 / 自动滚动」与画布 transform 打架（表现为画面跳动）
         if (e.cancelable !== false && typeof e.preventDefault === 'function') e.preventDefault();
+        if (typeof ctrl._blurInput === 'function') ctrl._blurInput();
         if (!e.shiftKey && ctrl._clearSelection) ctrl._clearSelection();
         ctrl._startMarquee(e, e.shiftKey);
       },
@@ -1370,7 +1401,11 @@ export const CardInteractions = {
     root.addEventListener('pointerdown', (e) => {
       const editing = ctrl._canvas && ctrl._canvas.querySelector('.tw-card.editing');
       if (!editing) return;
-      if (e.target.closest('.tw-card-text')) return;            // 仍在文本内：继续编辑
+      const targetCard = e.target && e.target.closest ? e.target.closest('.tw-card') : null;
+      // 点到另一张卡（哪怕正文）或空白，都要收掉旧编辑态；否则 A 还挂着 .editing，
+      // 选中 B 后 Delete 会被快捷键守卫误吞（偶发删不掉卡）。
+      if (targetCard !== editing) { ctrl._exitAllEdits(); return; }
+      if (e.target.closest('.tw-card-text')) return;            // 同一张卡文本内：继续编辑
       if (e.target.closest('button, .tw-card-resize, .tw-card-rotate, .tw-card-link, input, textarea')) return;
       ctrl._exitAllEdits();
     }, true);
@@ -1437,8 +1472,16 @@ export const CardInteractions = {
   // (was _blurInput)
   blurInput(ctx) {
     const { state, ctrl } = ctx;
-    if (ctrl._input && document.activeElement === ctrl._input) ctrl._input.blur();
-  
+    const active = typeof deepActiveElement === 'function' ? deepActiveElement() : document.activeElement;
+    if (ctrl._input && active === ctrl._input) { ctrl._input.blur(); return; }
+    if (!active || typeof active.blur !== 'function') return;
+    const activeCard = active.closest ? active.closest('.tw-card') : null;
+    if (!activeCard) return;
+    // 选中卡自己的表单控件要保留焦点（正在填背景/日期）；只是选中别的卡时必须收掉，
+    // 否则 isFromTextEntry 会吞掉 Delete/Backspace，表现为选中了也删不掉。
+    const selected = ctrl._selected || null;
+    if (selected && selected.size && selected.has(activeCard)) return;
+    active.blur();
   },
   // (was _clearSelection)
   clearSelection(ctx) {
@@ -1724,7 +1767,11 @@ export const CardInteractions = {
 
       const cv = ctrl._canvas;
       if (!cv || !cv.isConnected || cv.getBoundingClientRect().width < 2) return;
-      if (cv.querySelector('.tw-card.editing')) return;   // 编辑中不打断
+      // 只让「当前选中卡」的编辑态让位给文本输入；别的卡在编辑不该全局禁用删卡快捷键。
+      // 旧写法 cv.querySelector('.tw-card.editing') 会在 A 编辑中选中 B 后把 Delete 也吞掉。
+      const editingSelected = Array.from(ctrl._selected || [])
+        .some((c) => c && c.classList && c.classList.contains('editing'));
+      if (editingSelected) return;
       // Cmd/Ctrl+A：全选当前卡片档已挂载的卡；输入框/编辑态已在上面让位给文本全选。
       if ((e.metaKey || e.ctrlKey) && (e.key === 'a' || e.key === 'A')) {
         if (!ModePolicy.usesCardInteractions || !ModePolicy.usesCardInteractions(ctrl._mode)) return;
@@ -1997,16 +2044,18 @@ export const CardInteractions = {
   
   },
 
-  /** 凭据卡右边缘宽度拖拽（只改宽度、字号不变；与右下角等比缩放手柄独立）。
-   *  仅便签档 + paper=receipt 挂手柄，其它卡片直接返回。hover 提示由 CSS .tw-card-width 负责。 */
+  /** 结构化卡（凭据 / 目标规划）右边缘宽度拖拽（只改外框宽度、字号不变；与右下角等比缩放手柄独立）。
+   *  仅便签档 + 凭据卡或规划卡挂手柄，其它卡片直接返回。hover 提示由 CSS .tw-card-width 负责。 */
   makeWidthResizable(ctx, card) {
     const { ctrl } = ctx;
     if (!ModePolicy.manualCardSize(ctrl._mode)) return;
-    if (card.dataset.paper !== 'receipt' && card.getAttribute('data-tw-receipt') !== '1') return;
+    const isReceipt = card.dataset.paper === 'receipt' || card.getAttribute('data-tw-receipt') === '1';
+    const isGoalPlan = card.getAttribute('data-tw-goalplan') === '1';
+    if (!isReceipt && !isGoalPlan) return;
     const handle = document.createElement('div');
     handle.className = 'tw-card-width';
     handle.setAttribute('role', 'slider');
-    handle.setAttribute('aria-label', '调整凭据宽度');
+    handle.setAttribute('aria-label', isGoalPlan ? '调整规划卡宽度' : '调整凭据宽度');
     handle.setAttribute('aria-valuemin', '60');
     handle.setAttribute('aria-valuemax', '240');
     handle.title = '左右拖动调整宽度 · 双击复位';
@@ -2066,8 +2115,8 @@ export const CardInteractions = {
       pendingW = startW;
       const rotRad = (Number(card.dataset.rot) || 0) * Math.PI / 180;
       cosRot = Math.cos(rotRad); sinRot = Math.sin(rotRad);
-      // offsetWidth = 300 × zoom × paperW（布局 px）；除以 paperW 再乘画布 scale
-      // = paperW=1 时的屏幕宽度 = paperW 每 +1 对应的屏幕位移基准（zoom 已含在 offsetWidth 里）
+      // offsetWidth = 基数(凭据300/规划340) × zoom × paperW（布局 px）；除以 paperW 再乘画布 scale
+      // = paperW=1 时的屏幕宽度 = paperW 每 +1 对应的屏幕位移基准（基数与 zoom 已含在 offsetWidth 里）
       baseW = (card.offsetWidth || 300) / (Number(card.dataset.paperW) || 1) * CanvasViewport.getScale(ctrl);
       syncW(startW);
       card.classList.add('is-width-resizing');
@@ -2425,9 +2474,15 @@ export const CardInteractions = {
   enterEdit(ctx, card) {
     const { state, ctrl } = ctx;
     if (card.classList.contains('editing')) return;
+    // 目标规划卡是结构化表单卡：屏蔽通用 contenteditable 编辑，改由卡内控件回写 JSON
+    if (card.getAttribute('data-tw-goalplan') === '1') return;
     ctrl._exitAllEdits();
     const text = card.querySelector('.tw-card-text');
     if (!text) return;
+    // 结构化只读卡（凭据小票 / 目标专属便签）：双击进入编辑态只为选中+复制文字
+    // （卡片整体 user-select:none，contenteditable 是拿到原生选区的途径，与凭据卡同一交互）；
+    // 写回由 serializeRichText 的标记守卫兜底，这里再拦输入，避免「能敲字、退出又消失」。
+    const readonlyCopy = card.getAttribute('data-tw-receipt') === '1' || card.getAttribute('data-tw-goalnote') === '1';
     // 多选里双击进入编辑：收敛为单选。否则 .editing 摘掉本卡轮廓，但浮动条
     // 仍把这张卡算进「合并 N 张」，且批量条(z 9000)会压住同位置的格式条。
     if (ctrl._selected && (ctrl._selected.size > 1 || !ctrl._selected.has(card)) &&
@@ -2598,10 +2653,14 @@ export const CardInteractions = {
         if (listEditOp(card, text, 'item-') === true) commitEditModel(ctrl, card, text);
       }
     };
-    const onPaste = (e) => this._handleEditPaste(ctrl, card, e);
+    const onPaste = (e) => {
+      if (readonlyCopy) { e.preventDefault(); return; }   // 只读卡：可选中复制，不可改动
+      return this._handleEditPaste(ctrl, card, e);
+    };
     /* 字数上限在「输入前」拦：事后 slice 会把富文本切在 ** 或反引号中间，留下半截标记，
        而 md 是唯一真源，坏标记会被原样写进文件。组字期间不拦（preventDefault 会打断输入法）。 */
     const onBeforeInput = (e) => {
+      if (readonlyCopy) { e.preventDefault(); return; }   // 只读卡：只允许选中/复制，不允许输入改动
       if (card._composing || e.isComposing) return;
       if (typeof e.inputType !== 'string' || e.inputType.indexOf('insert') !== 0) return;
       const data = typeof e.data === 'string' ? e.data : '';

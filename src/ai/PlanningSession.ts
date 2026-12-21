@@ -43,14 +43,14 @@ export interface SendResult {
   goals: GoalItem[];
 }
 
-/** 对话式规划追加到 system 的指令（复用 buildPrompt 的量化铁律） */
+/** 对话式规划追加到 system 的指令（复用 buildPrompt 的最佳实践维度） */
 const AGENT_SUFFIX = `
 
 # 对话式规划模式（你正与用户多轮打磨规划）
 这是对话式规划：用户会在此基础上提出「增 / 删 / 改」等自然语言指令。
 - 每次回复都必须返回【当前完整的最新 goals JSON 全量】，**不要只回增量、不要回 diff**。
 - 顶层增加可选字段 "reply"（字符串，≤30 字中文）：用一句话说明你这次做了什么改动；若用户只是提问也请简要回答。
-- 保持上文所有量化铁律：纯数字 dailyMin、日颗粒度、严格围绕目标、可数代理指标、禁止"努力/坚持"等伪量化词。
+- 保持上文「该目标的最佳实践」核心维度与量化落地要求：纯数字 dailyMin、日颗粒度、严格围绕目标、可数代理指标、禁止"努力/坚持"等伪量化词。
 - 只输出 JSON，不要任何额外解释文字、不要 markdown 围栏。
 输出格式示例：
 { "reply": "已删除跑步，新增每周游泳3次", "goals": [ ... 同上文结构 ... ] }`;
@@ -173,7 +173,7 @@ export class PlanningSession {
     this.editSystemContent =
       '你是目标卡片编辑器。用户已有一个目标树（如下 JSON）：\n' +
       JSON.stringify(goals, null, 2) +
-      '\n用户会用自然语言提出「增/删/改」指令，你每次回复都必须返回【当前完整的最新 goals JSON 全量】，保持量化铁律（纯数字 dailyMin、日颗粒度、可数代理指标）。只输出 JSON，不要 markdown 围栏。';
+      '\n用户会用自然语言提出「增/删/改」指令，你每次回复都必须返回【当前完整的最新 goals JSON 全量】，保持该目标的最佳实践与量化落地要求（纯数字 dailyMin、日颗粒度、可数代理指标）。只输出 JSON，不要 markdown 围栏。';
     this.messages = [{ role: 'system', content: this.editSystemContent + AGENT_SUFFIX }];
   }
 

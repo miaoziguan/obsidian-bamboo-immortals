@@ -1,0 +1,235 @@
+/* 结构化卡片（凭据小票 / 目标规划卡）专用样式。
+   从 ViewportCuller.js 抽出为独立文件，走 scroll-src.html 的 <link> + load-matrix 加载。
+   顺序：RECEIPT 在前、GOAL_PLAN 在后。 */
+
+/* 小票卡只在 paper=receipt 时存在（换皮肤即降级为普通便签、清掉 data-tw-receipt），
+   故外观规则直接用 [data-tw-receipt] 命中即可，无需再按 paper 限定。 */
+/* 宽度 = 基数 × 等比缩放 × 独立宽度倍率；--tw-paper-w 只走外框，不进 --rz（字号不变） */
+.tw-card[data-tw-receipt="1"]{ width:calc(300px * var(--tw-card-zoom, 1) * var(--tw-paper-w, 1)); }
+/* 凭据卡继承便签基础能力：字号±、缩放手柄、删除、PNG 导出、换纸样、吸管都保留
+   （换纸样/吸管到普通纸样即降级为普通便签，走已有降级链路）；
+   只隐藏与凭据语义冲突的按钮（层级/排序/拆分/MD导出）。 */
+:host .tw-card[data-tw-receipt="1"] .tw-card-level,
+:host .tw-card[data-tw-receipt="1"] .tw-card-move,
+:host .tw-card[data-tw-receipt="1"] .tw-card-lv,
+:host .tw-card[data-tw-receipt="1"] .tw-card-split,
+:host .tw-card[data-tw-receipt="1"] .tw-card-export,
+:host .tw-card[data-tw-receipt="1"] .tw-card-edge,
+:host .tw-card[data-tw-receipt="1"] .tw-card-noise,
+:host .tw-card[data-tw-receipt="1"] .tw-card-head,
+:host .tw-card[data-tw-receipt="1"] .tw-card-meta{ display:none; }
+:host .tw-card[data-tw-receipt="1"] .tw-card-main{ padding:0; background:transparent; }
+:host .tw-card[data-tw-receipt="1"]::after,
+:host .tw-card[data-tw-receipt="1"]::before,
+:host .tw-card[data-tw-receipt="1"] .tw-card-main::after,
+:host .tw-card[data-tw-receipt="1"] .tw-card-main::before{ display:none; background:none; }
+.tw-card[data-tw-receipt="1"] .tw-card-text{
+  /* --rz = 卡片缩放 × 字号档：下面所有固定 px 都乘它，缩放手柄拖大时内容跟着等比放大
+     （外框 width:calc(300px * --tw-card-zoom) 仍保留，offsetWidth 随缩放变大，
+     贴纸挂载 / 连线端点 / 剔除 / 缩放灵敏度都依赖它，不能改成只缩放内容的 zoom 属性）。 */
+  --rz: calc(var(--tw-card-zoom, 1) * var(--tw-text-zoom, 1)); /* lint-disable: R10 */
+  background:
+    repeating-linear-gradient(0deg, rgba(60,90,55,.022) 0 1px, transparent 1px 4px),
+    repeating-linear-gradient(90deg, rgba(60,90,55,.014) 0 1px, transparent 1px 7px),
+    radial-gradient(120% 26% at 50% 106%, rgba(126,166,108,.14), transparent 72%),
+    linear-gradient(180deg,#ffffff 0%,#fbfdfa 46%,#eff6e9 100%); /* lint-disable: R3 */
+  color:#211f1a; padding:calc(26px * var(--rz)) calc(24px * var(--rz)) calc(24px * var(--rz)); border-radius:3px 5px 4px 3px; /* lint-disable: R1 */
+  font-family:"SFMono-Regular",Consolas,"Liberation Mono",Menlo,monospace;
+  font-size:calc(12px * var(--rz)); line-height:1.5; position:relative; overflow:hidden; /* lint-disable: R2 */
+}
+.rcpt-head{text-align:center;letter-spacing:1px}
+.rcpt-brand{font-size:calc(15px * var(--rz));font-weight:800;letter-spacing:3px} /* lint-disable: R2 */
+.rcpt-sub{font-size:calc(9px * var(--rz));letter-spacing:2px;opacity:.7;margin-top:calc(3px * var(--rz))} /* lint-disable: R2 */
+.rcpt-dash{border-top:calc(1.5px * var(--rz)) dashed #4a4639;margin:calc(14px * var(--rz)) 0;opacity:.6}
+.rcpt-dash.solid{border-top-style:solid;border-width:calc(2px * var(--rz));opacity:.9}
+.rcpt-meta{display:flex;justify-content:space-between;gap:calc(10px * var(--rz));font-size:calc(10px * var(--rz));opacity:.72} /* lint-disable: R2 */
+.rcpt-title{text-align:center;font-weight:700;font-size:calc(12px * var(--rz));letter-spacing:1px;margin:calc(4px * var(--rz)) 0 calc(10px * var(--rz))} /* lint-disable: R2 */
+.rcpt-row{display:flex;align-items:flex-end;gap:calc(6px * var(--rz));margin:calc(12px * var(--rz)) 0 0}
+.rcpt-row .k{flex:0 1 auto;min-width:0;overflow-wrap:anywhere;word-break:break-word}
+.rcpt-row .dots{flex:1 1 12px;min-width:calc(30px * var(--rz));overflow:hidden;white-space:nowrap;letter-spacing:1px;opacity:.4;margin-bottom:.18em;line-height:1}
+.rcpt-row .dots::before{content:"················································"}
+.rcpt-row .v{flex:0 0 auto;white-space:nowrap;font-weight:600;text-align:right}
+.rcpt-row.no-v .k{flex:1 1 auto}
+.rcpt-row.no-v .v{margin-left:auto}
+.rcpt-prog{font-size:calc(10px * var(--rz));opacity:.62;margin:calc(3px * var(--rz)) 0 calc(2px * var(--rz));padding-left:calc(8px * var(--rz))} /* lint-disable: R2 */
+.rcpt-total{display:flex;justify-content:space-between;gap:calc(12px * var(--rz));font-weight:800;font-size:calc(12.5px * var(--rz));margin-top:calc(4px * var(--rz))} /* lint-disable: R2 */
+.rcpt-barcode{margin:calc(16px * var(--rz)) 0 calc(2px * var(--rz));line-height:0;color:#211f1a}
+.rcpt-barcode svg{display:block;width:100%;height:calc(42px * var(--rz))}
+.rcpt-code{text-align:center;font-size:calc(9.5px * var(--rz));letter-spacing:2px;opacity:.78;margin-top:calc(4px * var(--rz))} /* lint-disable: R2 */
+.rcpt-thanks{text-align:center;font-size:calc(11px * var(--rz));letter-spacing:3px;margin-top:calc(14px * var(--rz));font-weight:700} /* lint-disable: R2 */
+.rcpt-foot{text-align:center;font-size:calc(9px * var(--rz));opacity:.55;letter-spacing:1px;margin-top:calc(5px * var(--rz))} /* lint-disable: R2 */
+
+/* 目标规划卡：目标板块气质 + 纸面。字段严格对齐产品 UI，无产品里没有的字段。
+   两层分级：主行=身份/总目标，次行=执行参数（每日/日期）。 */
+/* 外框随缩放等比放大（与内容 --rz 同步），并支持独立宽度倍率（宽度手柄，字号不变） */
+.tw-card[data-tw-goalplan="1"]{ width:calc(340px * var(--tw-card-zoom, 1) * var(--tw-paper-w, 1)); }
+/* 保留 .tw-card-tools（含删除按钮可见），只隐藏与规划卡冲突的按钮 */
+:host .tw-card[data-tw-goalplan="1"] .tw-card-level,
+:host .tw-card[data-tw-goalplan="1"] .tw-card-move,
+:host .tw-card[data-tw-goalplan="1"] .tw-card-lv,
+:host .tw-card[data-tw-goalplan="1"] .tw-card-split,
+:host .tw-card[data-tw-goalplan="1"] .tw-card-export,
+:host .tw-card[data-tw-goalplan="1"] .tw-card-edge,
+:host .tw-card[data-tw-goalplan="1"] .tw-card-noise,
+:host .tw-card[data-tw-goalplan="1"] .tw-card-head,
+:host .tw-card[data-tw-goalplan="1"] .tw-card-meta{ display:none; }
+:host .tw-card[data-tw-goalplan="1"] .tw-card-tools button:not(.tw-card-del){ display:none; }
+:host .tw-card[data-tw-goalplan="1"] .tw-card-main{ padding:0; background:transparent; }
+:host .tw-card[data-tw-goalplan="1"]::after,
+:host .tw-card[data-tw-goalplan="1"]::before,
+:host .tw-card[data-tw-goalplan="1"] .tw-card-main::after,
+:host .tw-card[data-tw-goalplan="1"] .tw-card-main::before{ display:none; background:none; }
+.tw-card[data-tw-goalplan="1"] .tw-card-text{
+  --rz: calc(var(--tw-card-zoom, 1) * var(--tw-text-zoom, 1)); /* lint-disable: R10 */
+  background:
+    repeating-linear-gradient(0deg,rgba(60,90,55,.02) 0 1px,transparent 1px 4px),
+    repeating-linear-gradient(90deg,rgba(60,90,55,.014) 0 1px,transparent 1px 7px),
+    linear-gradient(180deg,#ffffff 0%,#fbfdfa 50%,#f2f7ee 100%); /* lint-disable: R3 */
+  border-radius:10px; padding:calc(14px * var(--rz)) calc(16px * var(--rz)) calc(12px * var(--rz)); /* lint-disable: R1 */
+  font-size:calc(12px * var(--rz)); line-height:1.45; color:#1a1a1a; position:relative; overflow:visible; /* lint-disable: R2 */
+}
+.gp-head{display:flex;align-items:center;gap:calc(7px * var(--rz));margin-bottom:calc(10px * var(--rz))}
+.gp-head .dot{width:calc(7px * var(--rz));height:calc(7px * var(--rz));border-radius:50%;background:rgb(90,154,90);flex:0 0 auto}
+.gp-head .title{font-size:calc(16px * var(--rz));font-weight:700;letter-spacing:1px} /* lint-disable: R2 */
+.gp-fields{display:flex;flex-direction:column;gap:calc(6px * var(--rz));background:rgba(90,154,90,.13);border-radius:8px;padding:calc(10px * var(--rz)) calc(12px * var(--rz));margin-bottom:calc(12px * var(--rz))} /* lint-disable: R1,R5 */
+.gp-field{display:flex;align-items:center;gap:calc(7px * var(--rz))}
+.gp-field .lab{flex:0 0 calc(44px * var(--rz));font-size:calc(10px * var(--rz));color:#4a4a4a} /* lint-disable: R2 */
+.gp-field .val{
+  flex:1 1 auto;min-width:0;border:none;
+  background:transparent;font:inherit;font-size:calc(12px * var(--rz));color:#1a1a1a; /* lint-disable: R2 */
+  padding:calc(2px * var(--rz)) calc(1px * var(--rz));outline:none;border-radius:0;
+}
+.gp-field .val:focus{background:#fff} /* lint-disable: R3 */
+.gp-field .val::placeholder{color:#7a7a7a;opacity:.55}
+.gp-field select.val{appearance:none;cursor:pointer}
+/* 背景是多行长文本：textarea 自动增高、换行显示，避免单行 input 横向截断 */
+.gp-field.hint{align-items:flex-start}
+.gp-field.hint .lab{padding-top:calc(2px * var(--rz))}
+.gp-field .gp-hint{
+  width:100%;box-sizing:border-box;resize:none;overflow:hidden;
+  white-space:pre-wrap;word-break:break-word;line-height:1.45;
+}
+/* 日期范围：从/至两个原生 date 输入直接摊开，无弹窗、无快捷筛选 */
+.gp-field .date-val{
+  flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:calc(4px * var(--rz));
+}
+.gp-field .date-val input[type="date"],
+.gp-chip.date input[type="date"]{
+  flex:1 1 0;min-width:0;width:auto;border:none;background:transparent;
+  font:inherit;font-size:calc(12px * var(--rz));color:#1a1a1a; /* lint-disable: R2 */
+  padding:calc(2px * var(--rz)) calc(1px * var(--rz));outline:none;
+}
+.gp-chip.date input[type="date"]{font-size:calc(10px * var(--rz))} /* lint-disable: R2 */
+.gp-date-sep{flex:0 0 auto;color:#7a7a7a;font-size:calc(10px * var(--rz))} /* lint-disable: R2 */
+.gp-field-row{display:flex;gap:calc(10px * var(--rz))}
+.gp-field-row .gp-field{flex:1 1 0;min-width:0}
+.gp-field-row .gp-field .lab{flex:0 0 calc(44px * var(--rz))}
+.gp-divider{display:none}   /* 目标区已用底色面板分隔，分隔线冗余 */
+.gp-items-hd{font-size:calc(12px * var(--rz));font-weight:700;color:#1a1a1a;margin-bottom:calc(2px * var(--rz));display:flex;justify-content:space-between;align-items:center} /* lint-disable: R2 */
+.gp-items-hd .add{cursor:pointer;color:rgb(90,154,90);font-weight:500;font-size:calc(10px * var(--rz));border:none;background:transparent;padding:0;font-family:inherit;min-width:0;min-height:0;line-height:1.4} /* lint-disable: R2 */
+.gp-item{padding:calc(7px * var(--rz)) 0;border-top:1px dotted rgba(0,0,0,.12)} /* lint-disable: R5 */
+.gp-item:first-of-type{border-top:none}
+.gp-item-core{display:flex;align-items:center;gap:calc(8px * var(--rz))}
+.gp-item .name{
+  flex:1 1 auto;min-width:0;border:none;background:transparent;
+  font:inherit;font-size:calc(13px * var(--rz));font-weight:600;color:#1a1a1a;padding:calc(2px * var(--rz)) 0;outline:none; /* lint-disable: R2 */
+}
+.gp-item .name:focus{background:rgba(90,154,90,.08)}
+.gp-item .name::placeholder{color:#7a7a7a;font-weight:400}
+.gp-item .goal{flex:0 0 auto;display:flex;align-items:center;gap:calc(5px * var(--rz));font-size:calc(10px * var(--rz));color:#4a4a4a} /* lint-disable: R2 */
+.gp-item .goal .k{color:#7a7a7a}
+.gp-item .goal input{
+  border:none;background:transparent;
+  font:inherit;font-size:calc(12px * var(--rz));color:#1a1a1a;text-align:right; /* lint-disable: R2 */
+  width:calc(34px * var(--rz));padding:0 calc(1px * var(--rz));outline:none;
+}
+.gp-item .goal input:focus{background:rgba(90,154,90,.08)}
+.gp-item .del{border:none;background:transparent;color:#7a7a7a;cursor:pointer;font-size:calc(14px * var(--rz));opacity:.5;padding:0 calc(1px * var(--rz));flex:0 0 auto;min-width:0;min-height:0} /* lint-disable: R2 */
+.gp-item .del:hover{color:#c0392b;opacity:1}
+.gp-item-extra{display:flex;padding:calc(6px * var(--rz)) 0 calc(1px * var(--rz));gap:calc(5px * var(--rz));flex-wrap:wrap;align-items:center}
+/* 子项次行：与上方字段统一为「标签 + 下划线」形态，不用实心 chip 背景（避免风格割裂） */
+.gp-chip{
+  font-size:calc(10px * var(--rz));color:#4a4a4a; /* lint-disable: R2 */
+  display:inline-flex;align-items:center;gap:calc(5px * var(--rz));
+}
+.gp-chip .k{color:#7a7a7a;flex:0 0 auto}
+.gp-chip input{
+  border:none;background:transparent;
+  font:inherit;font-size:calc(10px * var(--rz));color:#1a1a1a; /* lint-disable: R2 */
+  width:calc(34px * var(--rz));padding:calc(1px * var(--rz)) 0;outline:none;
+} /* lint-disable: R2 */
+.gp-chip input:focus{background:rgba(90,154,90,.08)}
+.gp-chip input::placeholder{color:#7a7a7a;opacity:.6}
+.gp-chip.date{cursor:default;position:relative}
+.gp-actions{display:flex;justify-content:flex-end;gap:calc(7px * var(--rz));margin-top:calc(10px * var(--rz));padding-top:calc(8px * var(--rz));border-top:1px solid rgba(0,0,0,.12)} /* lint-disable: R5 */
+.gp-btn{
+  border:none;border-radius:999px;font:inherit;font-size:calc(12px * var(--rz)); /* lint-disable: R1,R2 */
+  padding:calc(6px * var(--rz)) calc(14px * var(--rz));cursor:pointer;background:rgb(90,154,90);color:#fff;font-weight:600; /* lint-disable: R3 */
+  min-width:0;min-height:0;   /* 同上：清零全局触控最小尺寸 */
+}
+.gp-btn:hover{filter:brightness(1.06)}
+.gp-btn.ghost{background:rgba(90,154,90,.10);color:rgb(90,154,90);font-weight:500}
+/* 「目标」行右侧的 AI 细化按钮：行内紧凑款（比底部按钮小一号，不抢同步按钮的风头） */
+.gp-field .gp-ai-inline{flex:0 0 auto;font-size:calc(10px * var(--rz));padding:calc(2px * var(--rz)) calc(8px * var(--rz));} /* lint-disable: R2 */
+.gp-btn.ghost:hover{background:rgba(90,154,90,.30)}
+.gp-msg{font-size:calc(10px * var(--rz));color:#7a7a7a;margin-top:calc(6px * var(--rz));min-height:1em} /* lint-disable: R2 */
+/* 清零全局触控最小尺寸：base.css 的 :where(button,a,input,select,textarea) 设了
+   min-height/min-width: var(--touch-target)=44px，会把规划卡输入框撑成 44px 高块，
+   导致目标/子项字段层次全乱。这里统一清零（与 .gp-btn 等按钮的同款处理）。 */
+:host .tw-card[data-tw-goalplan="1"] input,
+:host .tw-card[data-tw-goalplan="1"] select,
+:host .tw-card[data-tw-goalplan="1"] textarea{min-width:0;min-height:0}
+/* 继承自 .tw-card-text 的 text-align:justify 会把字段文本拉散，表单卡改为左对齐 */
+:host .tw-card[data-tw-goalplan="1"] .tw-card-text{text-align:left}
+/* 深色模式覆盖：forms.css 的 :host(.dark) input:not([type=range]) 特异性 (0,2,1) 会把
+   规划卡的下划线填写栏刷成深灰实心块。这里用更高特异度 (0,3,1) 还原透明纸面 + 下划线。 */
+:host(.dark) .tw-card[data-tw-goalplan="1"] .gp-field .val,
+:host(.dark) .tw-card[data-tw-goalplan="1"] .gp-item .name,
+:host(.dark) .tw-card[data-tw-goalplan="1"] .gp-item .goal input,
+:host(.dark) .tw-card[data-tw-goalplan="1"] .gp-chip input{
+  background:transparent;border-color:rgba(0,0,0,.12); /* lint-disable: R5 */
+  box-shadow:none;color:#1a1a1a;
+}
+:host(.dark) .tw-card[data-tw-goalplan="1"] .gp-field .val:focus,
+:host(.dark) .tw-card[data-tw-goalplan="1"] .gp-item .name:focus,
+:host(.dark) .tw-card[data-tw-goalplan="1"] .gp-item .goal input:focus{
+  background:rgba(90,154,90,.10);
+  box-shadow:none;
+}
+
+/* ── 目标专属便签（规划卡「转为便签」后的只读格式便签）──────────────
+   与规划卡同版式（目标面板 + 子项列表），只读无控件；普通便签能力全保留。
+   与凭据卡同口径：只隐藏语义冲突的按钮（层级/排序/拆分/MD导出），
+   保留换纸样、字号、删除、PNG 导出、吸管等。 */
+:host .tw-card[data-tw-goalnote="1"] .tw-card-level,
+:host .tw-card[data-tw-goalnote="1"] .tw-card-move,
+:host .tw-card[data-tw-goalnote="1"] .tw-card-lv,
+:host .tw-card[data-tw-goalnote="1"] .tw-card-split,
+:host .tw-card[data-tw-goalnote="1"] .tw-card-export,
+:host .tw-card[data-tw-goalnote="1"] .tw-card-edge,
+:host .tw-card[data-tw-goalnote="1"] .tw-card-noise,
+:host .tw-card[data-tw-goalnote="1"] .tw-card-head,
+:host .tw-card[data-tw-goalnote="1"] .tw-card-meta{ display:none; }
+:host .tw-card[data-tw-goalnote="1"]::after,
+:host .tw-card[data-tw-goalnote="1"]::before,
+:host .tw-card[data-tw-goalnote="1"] .tw-card-main::after,
+:host .tw-card[data-tw-goalnote="1"] .tw-card-main::before{ display:none; background:none; }
+/* 专属便签与凭据卡同一交互：默认整张可拖（user-select:none 继承自 .tw-card）；
+   双击进入编辑态后才可选中/复制文字（与凭据卡相同的 contenteditable 取选区路径）。 */
+:host .tw-card[data-tw-goalnote="1"] .tw-card-main{
+  --rz: calc(var(--tw-card-zoom, 1) * var(--tw-text-zoom, 1)); /* lint-disable: R10 */
+  background:
+    repeating-linear-gradient(0deg,rgba(60,90,55,.02) 0 1px,transparent 1px 4px),
+    repeating-linear-gradient(90deg,rgba(60,90,55,.014) 0 1px,transparent 1px 7px),
+    linear-gradient(180deg,#ffffff 0%,#fbfdfa 50%,#f2f7ee 100%); /* lint-disable: R3 */
+  border-radius:10px; padding:calc(14px * var(--rz)) calc(16px * var(--rz)) calc(12px * var(--rz)); /* lint-disable: R1 */
+}
+:host .tw-card[data-tw-goalnote="1"] .tw-card-text{
+  --rz: calc(var(--tw-card-zoom, 1) * var(--tw-text-zoom, 1)); /* lint-disable: R10 */
+  background:transparent; padding:0;
+  font-size:calc(12px * var(--rz)); line-height:1.45; color:#1a1a1a; position:relative; overflow:visible; /* lint-disable: R2 */
+  text-align:left;
+}
+/* 只读值：沿用规划卡字段壳，仅补「值」字色字号（无输入框） */
+.gp-readonly .gp-item .goal .gv{font-size:calc(12px * var(--rz));color:#1a1a1a} /* lint-disable: R2 */
+.gp-readonly .gp-chip .gv{font-size:calc(10px * var(--rz));color:#1a1a1a} /* lint-disable: R2 */

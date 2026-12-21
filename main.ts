@@ -1278,6 +1278,11 @@ export default class BambooReviewPlugin extends Plugin {
    * VIEW_TYPE_SCROLL，不指定 feature 会默认开香道）；已存在则复用并带到前台。
    * 送达走 ScrollView.importDailyCompleted（带未 ready 排队，避免视图刚开时丢消息）。
    */
+  /** 画中卷目标规划卡写入 goals.json 后，通知 app 主视图刷新（宿主视图经此转发） */
+  notifyGoalsChanged(): void {
+    this.webapp.notifyGoalsChanged();
+  }
+
   async printDailyCompletedToScroll(text: string, receipt?: unknown): Promise<void> {
     const typewriterLeaf = (): WorkspaceLeaf | null =>
       this.app.workspace.getLeavesOfType(VIEW_TYPE_SCROLL)

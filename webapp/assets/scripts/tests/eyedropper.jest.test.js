@@ -219,6 +219,51 @@ describe('禁止吸取凭据专用样式', () => {
   });
 });
 
+describe('禁止吸取目标专属便签样式', () => {
+  test('_applyEyedropStyle：来源带 data-tw-goalnote 直接拒绝，目标样式不变', () => {
+    const target = card('a', 'plain', 'modern');
+    const source = card('b', 'bamboo', 'kai');
+    source.setAttribute('data-tw-goalnote', '1');
+    const ctx = ctrl(target, [
+      { id: 'a', paper: 'plain', font: 'modern' },
+      { id: 'b', paper: 'bamboo', font: 'kai' },
+    ]);
+    const ok = TypewriterFeature._applyEyedropStyle.call(ctx, target, source);
+    expect(ok).toBe(false);
+    expect(target.dataset.paper).toBe('plain');
+    expect(ctx._notes[0].paper).toBe('plain');
+  });
+
+  test('_applyEyedropStyle：模型回退路径也拦（来源 text 为 graduated 规划卡）', () => {
+    const target = card('a', 'plain', 'modern');
+    const source = card('b', 'bamboo', 'kai');   // 离屏卡可能没有 data 属性，仅靠模型判定
+    const ctx = ctrl(target, [
+      { id: 'a', paper: 'plain', font: 'modern' },
+      { id: 'b', paper: 'bamboo', font: 'kai', text: '⟦BAMBOO_GOAL_PLAN⟧{"v":1,"title":"x","graduated":true,"items":[]}' },
+    ]);
+    const ok = TypewriterFeature._applyEyedropStyle.call(ctx, target, source);
+    expect(ok).toBe(false);
+    expect(target.dataset.paper).toBe('plain');
+  });
+
+  test('点到专属便签来源卡：提示不可吸取并退出吸管模式，目标样式不变', () => {
+    const target = card('a', 'plain', 'modern');
+    const goalnote = card('b', 'bamboo', 'kai');
+    goalnote.setAttribute('data-tw-goalnote', '1');
+    const ctx = ctrl(target, [
+      { id: 'a', paper: 'plain', font: 'modern' },
+      { id: 'b', paper: 'bamboo', font: 'kai' },
+    ]);
+    ctx._mountedCards.set('a', target);
+    ctx._mountedCards.set('b', goalnote);
+    TypewriterFeature._toggleEyedropper.call(ctx, target);
+    goalnote.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
+    expect(ctx._eyedrop).toBe(null);
+    expect(ctx._showScreenMsg).toHaveBeenCalledWith('专属便签样式不可吸取', 1600);
+    expect(target.dataset.paper).toBe('plain');
+  });
+});
+
 describe('凭据卡可作为吸管发起方', () => {
   test('凭据卡吸普通便签样式：成功、paper 改掉（降级由 rerender 钩子处理）', () => {
     const target = card('r', 'receipt', 'modern');   // 凭据卡作为目标（发起方）
@@ -235,5 +280,52 @@ describe('凭据卡可作为吸管发起方', () => {
     expect(target.dataset.font).toBe('kai');
     expect(ctx._notes[0].paper).toBe('bamboo');
     expect(ctx._rerenderCardText).toHaveBeenCalledWith(target);  // 触发降级重渲染
+  });
+});
+
+describe('目标专属便签吸取普通便签样式 → 降级为普通便签', () => {
+  const { goalPlanToPlainText } = loadModule('services/ViewportCuller.js', ['goalPlanToPlainText']);
+
+  test('_applyEyedropStyle 后 rerender：清 data-tw-goalnote、模型 text 变纯文本摘要、按普通便签重渲染', () => {
+    global.ViewportCuller.goalPlanToPlainText = goalPlanToPlainText;
+    const target = card('g', 'plain', 'modern');
+    target.setAttribute('data-tw-goalnote', '1');
+    const textEl = document.createElement('div');
+    textEl.className = 'tw-card-text';
+    textEl.dataset.twGoalnote = '1';
+    textEl.dataset.twRich = '1';
+    target.appendChild(textEl);
+    const source = card('a', 'bamboo', 'kai');
+    const plan = {
+      v: 1, title: '练气期修行', category: '修行', priority: 'medium',
+      startDate: '2026-01-01', endDate: '2026-03-01', synced: true, graduated: true,
+      items: [{ name: '打坐', targetValue: '90', dailyMin: '30' }],
+    };
+    const text = '⟦BAMBOO_GOAL_PLAN⟧' + JSON.stringify(plan);
+    const ctx = ctrl(target, [
+      { id: 'g', paper: 'plain', font: 'modern', text },
+      { id: 'a', paper: 'bamboo', font: 'kai' },
+    ]);
+    // 真 _rerenderCardText + 捕获最终渲染参数
+    ctx._rerenderCardText = TypewriterFeature._rerenderCardText;
+    ctx._applyCardText = jest.fn();
+
+    const ok = TypewriterFeature._applyEyedropStyle.call(ctx, target, source);
+    expect(ok).toBe(true);
+    // 样式真的吸过去了
+    expect(target.dataset.paper).toBe('bamboo');
+    expect(target.dataset.font).toBe('kai');
+    // 降级：专属便签身份清掉、模型变纯文本（无标记）
+    expect(target.getAttribute('data-tw-goalnote')).toBeNull();
+    expect(textEl.dataset.twGoalnote).toBeUndefined();
+    expect(textEl.dataset.twRich).toBeUndefined();
+    expect(ctx._notes[0].text).not.toContain('BAMBOO_GOAL_PLAN');
+    expect(ctx._notes[0].text).toContain('练气期修行');
+    expect(ctx._notes[0].text).toContain('每日 30');
+    expect(ctx._notes[0].text.indexOf('练气期修行')).toBe(0);   // 开头是目标名（不再是「目标规划」）
+    // 最终按普通便签（纯文本）重渲染
+    expect(ctx._applyCardText).toHaveBeenCalledTimes(1);
+    expect(ctx._applyCardText.mock.calls[0][1].text).toContain('练气期修行');
+    expect(ctx._applyCardText.mock.calls[0][1].text).not.toContain('BAMBOO_GOAL_PLAN');
   });
 });

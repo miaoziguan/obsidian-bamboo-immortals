@@ -102,11 +102,12 @@ describe('编辑回读保护', () => {
 describe('凭据卡继承便签基础能力', () => {
   const fs = require('fs');
   const path = require('path');
-  const vc = fs.readFileSync(path.join(__dirname, '../services/ViewportCuller.js'), 'utf8');
+  const vc = fs.readFileSync(path.join(__dirname, '../../styles/cardStructured.css'), 'utf8');
 
   test('字号/缩放/换纸样/吸管都保留；仅隐藏层级/排序/拆分等冲突按钮', () => {
     // tools 整块不再 display:none
-    expect(vc).not.toMatch(/\.tw-card-tools[\s\S]{0,40}display:none/);
+    // 只拦「整块 tools 隐藏」；规划卡隐藏部分按钮的 .tw-card-tools button:not(...) 不算
+    expect(vc).not.toMatch(/\.tw-card-tools\s*[,{][\s\S]{0,80}display\s*:\s*none/);
     // 凭据卡可主动换纸样、用吸管（吸到普通纸样即降级）
     expect(vc).not.toMatch(/\.tw-card-paper[\s\S]{0,200}display:none/);
     expect(vc).not.toMatch(/\.tw-card-eyedropper[\s\S]{0,200}display:none/);

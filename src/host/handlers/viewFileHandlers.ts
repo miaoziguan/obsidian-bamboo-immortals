@@ -16,6 +16,7 @@ export type ViewFileHost = Pick<HostContext,
     | 'moveScroll'
     | 'openModule'
     | 'printDailyCompleted'
+    | 'syncGoalPlan'
     | 'openVaultFileByPath'
     | 'writeVaultText'
     | 'writeVaultBinary'
@@ -138,8 +139,15 @@ const handlePrintDailyCompleted: RouteHandler<ViewFileHost> = async (ctx, id, pa
     ctx.respond(id, { ok: true });
 };
 
+/** 画中卷目标规划卡 → 目标板块：宿主读回合并/去重/写回并通知刷新 */
+const handleCreateGoalFromPlan: RouteHandler<ViewFileHost> = async (ctx, id, payload) => {
+    const res = await ctx.syncGoalPlan(payload.plan);
+    ctx.respond(id, res);
+};
+
 export const viewFileRoutes: Record<string, RouteHandler<ViewFileHost>> = {
     'app:printDailyCompleted': handlePrintDailyCompleted,
+    'app:createGoalFromPlan': handleCreateGoalFromPlan,
     'app:openArchive': handleOpenArchive,
     'app:openScroll': handleOpenScroll,
     'app:openScrollLeftSidebar': handleOpenScrollLeftSidebar,

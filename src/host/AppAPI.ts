@@ -6,6 +6,8 @@ import { ThemeBridge } from '../bridge/ThemeBridge';
 import type { BambooReviewSettings } from '../settings/PluginSettings';
 import { ALLOWED_AUDIO_EXTENSIONS, MIME_TYPES } from '../constants/audio';
 import type { DayData, CustomTemplate } from '../types/data';
+import { mergeGoalPlan } from './handlers/goalPlanMerge';
+import { evaluateGoalPlan, refineGoalPlan } from '../ai/GoalPlanRefiner';
 import type { StrategyOverview } from '../ai/strategyOverview';
 import type { CultivationRealm } from '../cultivation';
 import { INBOUND_PREFIXES, PROTOCOL_VERSION } from './protocol';
@@ -217,6 +219,9 @@ export class AppAPI {
    */
   onPrintDailyCompleted?: (text: string, receipt?: unknown) => void;
 
+  /** 目标规划卡写入 goals.json 成功后通知 app 主视图刷新（由宿主视图注入） */
+  onGoalsChanged?: () => void;
+
   /**
    * 「竹林模块」入口回调（由 DailyReviewView 注入，转发到插件 openModuleLeftSidebar）。
    * webapp 悬浮菜单点模块按钮时触发，把该模块视图以左侧边栏形态打开。
@@ -401,6 +406,8 @@ export class AppAPI {
       moveScroll: (location) => { if (self.onMoveScroll) self.onMoveScroll(location); },
       openModule: (moduleId, location) => { if (self.onOpenModule) self.onOpenModule(moduleId, location); },
       printDailyCompleted: (text, receipt) => { if (self.onPrintDailyCompleted) self.onPrintDailyCompleted(text, receipt); },
+      syncGoalPlan: (plan) => self._syncGoalPlanFromCard(plan),
+      refineGoalPlan: (input) => self._refineGoalPlanFromCard(input),
       improveGoal: (req) => { if (self.onAiImproveGoal) self.onAiImproveGoal(req); },
       readVaultFile: (id, p) => self.handleReadVaultFile(id, p),
       readLocalFile: (id, p) => self.handleReadLocalFile(id, p),
@@ -1453,6 +1460,64 @@ export class AppAPI {
   }
 
   /** 存储消息处理 */
+  /** 目标规划卡写入目标板块：读回 → 纯函数合并 → 写回 → 通知刷新。 */
+  private async _syncGoalPlanFromCard(raw: unknown): Promise<{ ok: boolean; error?: string; mode?: string; id?: string }> {
+    try {
+      const existing = (await this.storage.getGoals()) || [];
+      const result = mergeGoalPlan(existing, raw);
+      if (!result.ok || !result.goals) return { ok: false, error: result.error || '规划数据无效' };
+      await this.storage.putGoals(result.goals);
+      if (this.onGoalsChanged) this.onGoalsChanged();
+      return { ok: true, id: result.id };
+    } catch (e) {
+      return { ok: false, error: (e as Error) && (e as Error).message ? (e as Error).message : '写入失败' };
+    }
+  }
+
+  /** 目标规划卡「AI 细化」：目标名 → 可量化子项（结果回给 webapp 卡片，不落库）。 */
+  private async _refineGoalPlanFromCard(raw: unknown): Promise<{ ok: boolean; items?: { name: string; targetValue: string; dailyMin: string }[]; startDate?: string; endDate?: string; error?: string }> {
+    const input = (raw && typeof raw === 'object') ? (raw as Record<string, unknown>) : {};
+    const title = typeof input.title === 'string' ? input.title.trim() : '';
+    if (!title) return { ok: false, error: '请先填写目标名' };
+    const aiApiKey = typeof this.settings.aiApiKey === 'string' ? this.settings.aiApiKey.trim() : '';
+    if (!aiApiKey) return { ok: false, error: '未配置 AI API Key，请到插件设置中填写' };
+    try {
+      // 重新细化：把已有子项透传给 prompt 做复盘（空卡时为空数组，走首轮生成）
+      const rawExisting = Array.isArray(input.existingItems) ? input.existingItems : [];
+      const existingItems = rawExisting
+        .filter((it): it is Record<string, unknown> => !!it && typeof it === 'object')
+        .map((it) => ({
+          name: String(it.name || '').trim(),
+          dailyMin: typeof it.dailyMin === 'string' ? it.dailyMin : '',
+          targetValue: typeof it.targetValue === 'string' ? it.targetValue : '',
+        }))
+        .filter((it) => it.name);
+      const aiInput = {
+        title,
+        category: typeof input.category === 'string' ? input.category : '',
+        startDate: typeof input.startDate === 'string' ? input.startDate : '',
+        endDate: typeof input.endDate === 'string' ? input.endDate : '',
+        hint: typeof input.hint === 'string' ? input.hint.trim() : '',
+        existingItems,
+      };
+      const aiSettings = {
+        aiApiKey,
+        aiBaseUrl: (typeof this.settings.aiBaseUrl === 'string' && this.settings.aiBaseUrl.trim()) || 'https://api.deepseek.com/v1',
+        aiModel: (typeof this.settings.aiModel === 'string' && this.settings.aiModel.trim()) || 'deepseek-chat',
+      };
+      // 第一段：轻量评估。没过闸门绝不进入拆解，避免玩梗目标消耗完整 token。
+      const verdict = await evaluateGoalPlan(aiInput, aiSettings);
+      if (!verdict.ok) return { ok: false, error: '该目标过于离谱，未通过审核，不建议继续浪费token ' };
+      // 第二段：评估通过才做真正细化。
+      const refined = await refineGoalPlan(aiInput, aiSettings);
+      if (!refined.items.length) return { ok: false, error: 'AI 没有返回可用子项，请重试' };
+      return { ok: true, items: refined.items, startDate: refined.startDate, endDate: refined.endDate };
+    } catch (e) {
+      const msg = (e as Error) && (e as Error).message ? (e as Error).message : 'AI 细化失败';
+      return { ok: false, error: msg };
+    }
+  }
+
   private async handleStorageMessage(type: string, payload: unknown): Promise<unknown> {
     const p = payload as Record<string, unknown>;
     switch (type) {

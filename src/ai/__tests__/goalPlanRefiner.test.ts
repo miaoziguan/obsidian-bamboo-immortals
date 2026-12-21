@@ -1,7 +1,19 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { evaluateGoalPlan, refineGoalPlan } from '../GoalPlanRefiner';
+
+// Vitest 跑在 node 环境，没有浏览器 window；withTimeout 只用 window.setTimeout/clearTimeout
+// （Obsidian 审核要求避免 globalThis），这里在测试期挂一份委托到 Node 定时器的最小 window。
+beforeEach(() => {
+  vi.stubGlobal('window', {
+    setTimeout: (fn: () => void, ms?: number) => setTimeout(fn, ms),
+    clearTimeout: (id?: unknown) => clearTimeout(id as never),
+  });
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 const settings = { aiApiKey: 'key', aiBaseUrl: 'https://api.example.com/v1/', aiModel: 'model-x' };
 const chatResp = (content: string) => ({

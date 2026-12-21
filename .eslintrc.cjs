@@ -101,6 +101,11 @@ module.exports = {
             message:
               "Use 'window.clearInterval()' instead of 'clearInterval()' for popout window compatibility.",
           },
+          {
+            name: 'globalThis',
+            message:
+              "Avoid 'globalThis' (Obsidian Source review Warning): use 'window' or 'activeWindow' for popout window compatibility.",
+          },
         ],
       },
     },

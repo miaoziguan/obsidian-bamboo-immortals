@@ -25,11 +25,16 @@
  *      原先只扫 src/**\/\*.ts，根目录漏网，故扫描范围一并补上 main.ts。
  *      webapp 跑在 data: iframe 里、不加载 Obsidian 全局 helper，不在扫描范围，不受此规则约束。
  *
+ *   ⑦ 宿主侧禁止 globalThis（官方 Source review 判 Warning「Avoid using 'globalThis'」）：
+ *      Obsidian 弹窗（popout window）是独立窗口，globalThis 指向主窗口环境，定时器/全局对象
+ *      在弹窗场景会错位。请用 window 或 activeWindow（与 eslint no-restricted-globals 双保险）。
+ *      扫的是源码文本（含根目录 main.ts）；行注释与块注释行不算，仅在代码部分匹配标识符。
+ *
  * 注：裸 setTimeout/setInterval 已由 eslint 的 no-restricted-globals（error）覆盖，此处不重复。
  *
  * 逃生阀：确需豁免时在该行加 `review-allow: <checkName>`（需在代码评审中说明理由）。
  *   checkName ∈ { no-console-disable, undescribed-directive, hardcoded-config-dir,
- *                 unenabled-rule-disable, prefer-create-el }
+ *                 unenabled-rule-disable, prefer-create-el, no-globalThis }
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -142,6 +147,14 @@ for (const file of files) {
           `宿主侧请改用 createEl / createDiv / createSpan / createFragment。`,
       );
     }
+
+    // ⑦ 宿主侧禁止 globalThis（官方 Source review Warning：弹窗场景应使用 window / activeWindow）
+    if (!isCommentLine && /\bglobalThis\b/.test(codePart) && !allow(line, 'no-globalThis')) {
+      problems.push(
+        `${at} 使用了 globalThis（Obsidian Source review 判 Warning「Avoid using 'globalThis'」）。` +
+          `弹窗（popout window）场景请改用 window 或 activeWindow。`,
+      );
+    }
   });
 }
 
@@ -152,5 +165,5 @@ if (problems.length) {
 }
 console.log(
   '[review] ✅ 审核规则自检通过（no-console 未被屏蔽 / disable 均带描述 / 均指向已启用规则 / ' +
-    '注释无散文式指令字面量 / 无硬编码配置目录 / 宿主侧无原生 createElement；含 main.ts）',
+    '注释无散文式指令字面量 / 无硬编码配置目录 / 宿主侧无原生 createElement / 无 globalThis；含 main.ts）',
 );

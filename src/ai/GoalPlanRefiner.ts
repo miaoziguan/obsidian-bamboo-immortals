@@ -251,18 +251,14 @@ async function callAiChat(
 
 /** Obsidian requestUrl 不支持 signal，统一用 Promise.race 做硬超时。 */
 async function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
-  const setTimer = typeof window !== 'undefined' && typeof window.setTimeout === 'function'
-    ? window.setTimeout.bind(window) as typeof globalThis.setTimeout
-    : globalThis.setTimeout;
-  const clearTimer = typeof window !== 'undefined' && typeof window.clearTimeout === 'function'
-    ? window.clearTimeout.bind(window) as typeof globalThis.clearTimeout
-    : globalThis.clearTimeout;
-  let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+  // 只用当前窗口定时器：Obsidian 弹窗（popout window）是独立窗口，globalThis / 裸定时器会解析错位，
+  // 官方 Source review 也会对 globalThis 报 Warning。定时器句柄显式用 number，避免 Node 类型干扰。
+  let timer: number | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimer(() => reject(new Error(`${label}超时（${ms / 1000}s）`)), ms);
+    timer = window.setTimeout(() => reject(new Error(`${label}超时（${ms / 1000}s）`)), ms);
   });
   try { return await Promise.race([p, timeout]); }
-  finally { if (timer !== undefined) clearTimer(timer); }
+  finally { if (timer !== undefined) window.clearTimeout(timer); }
 }
 
 function parseEvaluation(text: string): GoalPlanEvaluationResult {

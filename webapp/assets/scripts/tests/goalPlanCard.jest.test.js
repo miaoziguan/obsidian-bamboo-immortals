@@ -53,6 +53,15 @@ describe('规划卡渲染（v9：字段对齐产品 UI）', () => {
     expect(text.querySelector('.gp-head .tag')).toBeNull();
   });
 
+  test('AI 细化在途：重绘时按钮保持「正在处理」且禁用', () => {
+    const { card, text } = mkCard();
+    card._aiRefineBusy = true;
+    renderCardText(text, { text: encoded(), level: 'p', paper: 'plain' });
+    const btn = text.querySelector('.gp-ai-inline');
+    expect(btn.textContent).toBe('正在处理');
+    expect(btn.disabled).toBe(true);
+  });
+
   test('目标层字段：目标/分类/优先级/日期范围，无产品没有的字段', () => {
     const { text } = mkCard();
     renderCardText(text, { text: encoded(), level: 'p', paper: 'plain' });

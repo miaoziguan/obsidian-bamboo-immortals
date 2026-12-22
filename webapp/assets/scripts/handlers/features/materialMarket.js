@@ -72,7 +72,12 @@ export const MaterialMarket = {
       this._ensureDrawer();
     }
     this._bindCanvasDrop();
-    this._restoreAll();     // 异步：重载后恢复已安装素材 + 画布贴纸（不阻塞挂载）
+    // 样式与贴纸分两步：先恢复素材 CSS，宿主建卡前会等 _materialsReady；
+    // 贴纸必须等卡片 DOM 建好后再恢复（依附贴纸要找宿便签），故由 mount 在 _restore 之后触发。
+    this._stylesReady = this._restoreInstalled();
+    ctrl._materialsReady = this._stylesReady;
+    this._ready = this._stylesReady;
+    return this._stylesReady;
   },
 
   /** 缩放条市场按钮点击 → 开/关抽屉 */

@@ -251,6 +251,9 @@ export const PersistenceCoordinator = {
     // 先读上次退出档位：若在写作/思维子弹，跳过便签档的建卡/画线/归位——
     // 否则启动会先建一整档便签 DOM、随即又被下面的 _setMode 拆掉重建，白付一倍成本并闪一下便签。
     const savedMode = await TypewriterStore.getMode();
+    // 市场素材 CSS（市场纸样/字体）必须在建卡前注入完；否则已带样式的便签会先按基础纸样渲染，
+    // 等素材恢复完再突然变正常 —— 重启时闪一下普通便签。素材恢复与读便签并行，只在这里汇合。
+    if (ctrl._materialsReady) await ctrl._materialsReady;
     const skipNotesBuild = (savedMode === 'write' || savedMode === 'mindmap');
     if (!skipNotesBuild) {
       ctrl._buildCards(ctrl._notes, false, w, h);   // 坐标已是绝对 px

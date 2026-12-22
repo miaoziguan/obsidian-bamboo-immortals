@@ -92,4 +92,53 @@ describe('mergeGoalPlan（v9：字段对齐产品 UI，只新建）', () => {
         expect(items[1].startDate).toBe('2026-02-02');
         expect(items[1].endDate).toBe('2026-02-20');
     });
+
+    it('重新发送：同名子项更新计划字段但保留进度，目标级字段同步更新', () => {
+        const first = mergeGoalPlan([], { cardId: 'card-1', plan: plan() });
+        const prev = first.goals![0];
+        prev.category = 'work';
+        prev.priority = 'low';
+        prev.items![0] = { ...prev.items![0], currentValue: '30', percent: 30, startValue: '0' };
+        const r = mergeGoalPlan([prev], {
+            cardId: 'card-1',
+            plan: plan({
+                category: '修行', priority: 'high', startDate: '2026-02-01', endDate: '2026-03-01',
+                items: [
+                    { name: '子项A', targetValue: '200', dailyMin: '20' },
+                    { name: '子项C', targetValue: '10', dailyMin: '1' },
+                ],
+            }),
+        });
+        expect(r.ok).toBe(true);
+        expect(r.mode).toBe('update');
+        expect(r.updated).toBe(1);
+        expect(r.added).toBe(1);
+        const goal = r.goals![0];
+        expect(goal.category).toBe('修行');
+        expect(goal.priority).toBe('high');
+        expect(goal.startDate).toBe('2026-02-01');
+        expect(goal.endDate).toBe('2026-03-01');
+        const a = goal.items!.find((it) => it.name === '子项A')!;
+        expect(a.targetValue).toBe('200');
+        expect(a.dailyMin).toBe('20');
+        expect(a.currentValue).toBe('30');
+        expect(a.percent).toBe(30);
+        expect(a.startValue).toBe('0');
+        expect(goal.items!.map((it) => it.name)).toEqual(['子项A', '子项B', '子项C']);
+    });
+
+    it('已发送目标改名：宿主拒绝，不允许借重新发送新建/失联', () => {
+        const first = mergeGoalPlan([], { cardId: 'card-2', plan: plan() });
+        const r = mergeGoalPlan(first.goals!, { cardId: 'card-2', plan: plan({ title: '换方向了' }) });
+        expect(r.ok).toBe(false);
+        expect(r.error).toContain('已发送的目标不可改名');
+    });
+
+    it('首次发送记录 sourceCardId，后续按卡片身份找到目标', () => {
+        const first = mergeGoalPlan([], { cardId: 'card-3', plan: plan() });
+        expect(first.goals![0].sourceCardId).toBe('card-3');
+        const r = mergeGoalPlan(first.goals!, { cardId: 'card-3', plan: plan({ items: [{ name: '新子项' }] }) });
+        expect(r.ok).toBe(true);
+        expect(r.mode).toBe('update');
+    });
 });

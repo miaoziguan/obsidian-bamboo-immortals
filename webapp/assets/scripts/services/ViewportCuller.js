@@ -44,6 +44,11 @@ function parseGoalPlan(text) {
     try { return JSON.parse(text.slice(GOAL_PLAN_MARK.length)); } catch { return null; }
 }
 function encodeGoalPlan(plan) { return GOAL_PLAN_MARK + JSON.stringify(plan); }
+// 目标规划卡输入上限（与 typewriterFeature.js 的 AI 细化守卫保持一致）
+const GOAL_PLAN_TITLE_MAX = 120;
+const GOAL_PLAN_HINT_MAX = 2000;
+const GOAL_PLAN_CATEGORY_MAX = 40;
+
 function defaultGoalPlanItem() {
     // 只留产品目标板块 UI 里用户能编辑的字段；currentValue 由宿主补 0，其余产品没有的字段不进规划卡
     return { name: '', targetValue: '100', dailyMin: '', startDate: '', endDate: '', origin: 'manual' };
@@ -754,6 +759,7 @@ function renderGoalPlanCard(textEl, plan, note) {
       }
       input.value = (obj[key] == null ? '' : String(obj[key]));
       if (opts && opts.placeholder) input.placeholder = opts.placeholder;
+      if (opts && opts.maxlength) input.maxLength = opts.maxlength;
     }
     input.className = 'val' + (opts && opts.textarea ? ' gp-hint' : '');
     input.setAttribute('data-gp-key', key);   // 便于测试/调试定位字段
@@ -772,13 +778,23 @@ function renderGoalPlanCard(textEl, plan, note) {
   // 目标层字段：标题 / 分类+优先级 / 开始+截止
   const fields = el('div', 'gp-fields');
   // 「目标」行右侧：空卡=「AI 细化」起手引导；有已命名子项=「重新细化」（带复盘上下文重规划）
-  const titleRow = field('目标', 'title', P, { placeholder: '目标名称' });
+  const titleRow = field('目标', 'title', P, { placeholder: '目标名称', maxlength: GOAL_PLAN_TITLE_MAX });
+  // 标题是同步契约：首次发送后锁定，改名等于换方向，不能继续对应同一个目标板块目标。
+  const titleInput = titleRow.querySelector('input[data-gp-key="title"]');
+  if (titleInput && P.synced) {
+    titleInput.disabled = true;
+    titleInput.title = '已发送的目标不可改名；如需换方向请新建规划卡';
+  }
   const hasNamedItems = (P.items || []).some((it) => it && String(it.name || '').trim());
-  const aiBtn = el('button', 'gp-btn ghost gp-ai-inline', hasNamedItems ? '重新细化' : 'AI 细化');
+  const aiBusy = !!(card && card._aiRefineBusy);
+  const aiBtn = el('button', 'gp-btn ghost gp-ai-inline', aiBusy ? '正在处理' : (hasNamedItems ? '重新细化' : 'AI 细化'));
   aiBtn.type = 'button';
-  aiBtn.title = hasNamedItems
-    ? '让 AI 复盘已有子项并重新生成方案（手动添加/修改的子项会保留）'
-    : '让 AI 把目标细化成子项';
+  aiBtn.disabled = aiBusy;
+  aiBtn.title = aiBusy
+    ? '正在处理，请稍候'
+    : hasNamedItems
+      ? '让 AI 复盘已有子项并重新生成方案（手动添加/修改的子项会保留）'
+      : '让 AI 把目标细化成子项';
   aiBtn.addEventListener('click', () => fire('gpai'));
   titleRow.appendChild(aiBtn);
   fields.appendChild(titleRow);
@@ -786,9 +802,10 @@ function renderGoalPlanCard(textEl, plan, note) {
   fields.appendChild(field('背景', 'hint', P, {
     placeholder: '给AI看的具体背景信息。',
     textarea: true,
+    maxlength: GOAL_PLAN_HINT_MAX,
   }));
   const row1 = el('div', 'gp-field-row');
-  row1.appendChild(field('分类', 'category', P, { placeholder: '分类' }));
+  row1.appendChild(field('分类', 'category', P, { placeholder: '分类', maxlength: GOAL_PLAN_CATEGORY_MAX }));
   row1.appendChild(field('优先级', 'priority', P, { options: [['low', '低'], ['medium', '中'], ['high', '高']] }));
   fields.appendChild(row1);
   // 日期范围：从/至两个日期框直接摊在字段里，一眼可见、直接输入
@@ -860,7 +877,7 @@ function renderGoalPlanCard(textEl, plan, note) {
   });
 
   const actions = el('div', 'gp-actions');
-  const syncBtn = el('button', 'gp-btn', P.synced ? '重新发送' : '发送到目标板块');
+  const syncBtn = el('button', 'gp-btn', P.synced ? '同步到目标板块' : '发送到目标板块');
   syncBtn.type = 'button';
   syncBtn.addEventListener('click', () => fire('gpsync'));
   actions.appendChild(syncBtn);

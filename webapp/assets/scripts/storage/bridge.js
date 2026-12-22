@@ -17,6 +17,10 @@ import { setNativeBg } from '../utils/nativeBg.js';
 // 使寻呼机（使用 --*-rgb 静态通道）跟随主题色相与明度。
 import { applyDerivedRgb } from '../utils/palette.js';
 
+// 宿主 AI 细化最坏耗时：评估 20s×2 + 细化 80s×2 = 200s；桥接多留 10s 余量。
+// 不能比宿主短，否则前端先超时、宿主还在烧 token，回包无人接收。
+const AI_REFINE_TIMEOUT_MS = 210000;
+
 // 画中卷 iframe 缓存最近一次收到的色相/明度/饱和度，供后续单独的色相或明度变更重算派生 RGB 通道使用。
 let _pagerHue = null;
 let _pagerLightness = null;
@@ -1012,7 +1016,7 @@ export class BridgeStorage {
   async aiRefineGoalPlan(payload) {
     await this.ensureReady();
     try {
-      return await this._send('app:aiRefineGoalPlan', payload, 90000);   // AI 网络请求+重试，10s 默认超时不够
+      return await this._send('app:aiRefineGoalPlan', payload, AI_REFINE_TIMEOUT_MS);
     } catch (e) {
       console.warn('[Bridge] app:aiRefineGoalPlan 不可用:', e && e.message);
       return { ok: false, error: e && e.message ? e.message : '发送失败' };

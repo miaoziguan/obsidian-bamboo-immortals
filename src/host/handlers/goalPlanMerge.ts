@@ -1,8 +1,10 @@
 /**
  * 目标规划卡 → 目标板块的合并逻辑（纯函数，无 I/O）。
  *
- * 第一期只做新建：按 sourceRef+title 派生稳定 id；同 id 已存在则按名合并子项
- * （不去重覆盖、保留已有进度），重复同步同一内容不产生重复目标/子项。
+ * 身份：标题在首次发送后锁定（前端禁用 + 宿主校验），按 sourceRef+title 派生稳定 id；
+ *       同时记录 sourceCardId，防止卡片被绕过前端改名后失联。
+ * 重发语义：更新计划字段（分类/优先级/日期/子项目标值/每日量/日期），保留进度字段
+ *         （currentValue / percent / startValue 等）；新名字子项追加，已删除子项不自动移除。
  *
  * 字段严格对齐产品目标板块 UI（用户能编辑的才收）：
  *  目标 = 标题 / 分类 / 优先级 / 开始 / 截止
@@ -18,7 +20,9 @@ export interface GoalPlanMergeResult {
     error?: string;
     goals?: GoalItem[];
     id?: string;
+    mode?: 'create' | 'update';
     added?: number;
+    updated?: number;
 }
 
 const SOURCE_REF = 'goalplan';
@@ -44,8 +48,13 @@ function normalizePlanItems(raw: unknown): GoalSubItem[] {
 }
 
 export function mergeGoalPlan(existing: GoalItem[], raw: unknown): GoalPlanMergeResult {
-    const plan = (raw && typeof raw === 'object') ? (raw as Record<string, unknown>) : null;
+    // 兼容两种入参：旧调用直接传 plan；新调用传 { plan, cardId }（带卡片身份）。
+    const envelope = (raw && typeof raw === 'object' && 'plan' in (raw as Record<string, unknown>))
+        ? (raw as { plan: unknown; cardId?: unknown })
+        : { plan: raw, cardId: '' };
+    const plan = (envelope.plan && typeof envelope.plan === 'object') ? (envelope.plan as Record<string, unknown>) : null;
     if (!plan) return { ok: false, error: '规划数据为空' };
+    const cardId = typeof envelope.cardId === 'string' ? envelope.cardId.trim() : '';
     const cleanItems = normalizePlanItems(plan.items);
     if (!cleanItems.length) return { ok: false, error: '请至少填一个子项名称' };
 
@@ -64,22 +73,57 @@ export function mergeGoalPlan(existing: GoalItem[], raw: unknown): GoalPlanMerge
     const id = deriveStableGoalId(`${SOURCE_REF}|${title}`);
     const finalGoals: GoalItem[] = (existing || []).map((g) => ({ ...g }));
 
-    const found = finalGoals.findIndex((g) => g.id === id);
+    // 先按标题派生 id 找；找不到再按首次发送时记录的卡片 id 找（兼容标题被绕过前端强行改掉的情况）。
+    let found = finalGoals.findIndex((g) => g.id === id);
+    if (found < 0 && cardId) found = finalGoals.findIndex((g) => g.sourceCardId === cardId);
     if (found >= 0) {
-        // 同标题已存在：按名合并子项，保留已有子项的进度
         const prev = finalGoals[found];
+        // 标题是同步契约：已同步的目标不允许改名，改名等于换方向，必须新建规划卡。
+        if (String(prev.title || '').trim() !== title) {
+            return { ok: false, error: '已发送的目标不可改名，请新建规划卡' };
+        }
+        if (cardId && prev.sourceCardId && prev.sourceCardId !== cardId) {
+            return { ok: false, error: '该目标已被另一张规划卡同步，请新建规划卡' };
+        }
         const cur = Array.isArray(prev.items) ? prev.items.slice() : [];
-        const names = new Set(cur.map((it) => String(it.name || '').trim()));
+        const byName = new Map<string, number>();
+        cur.forEach((it, i) => byName.set(String(it.name || '').trim(), i));
         let added = 0;
+        let updated = 0;
         for (const it of cleanItems) {
             const key = String(it.name || '').trim();
-            if (names.has(key)) continue;
-            cur.push(it);
-            names.add(key);
-            added++;
+            const at = byName.get(key);
+            if (at === undefined) {
+                cur.push(it);
+                byName.set(key, cur.length - 1);
+                added++;
+            } else {
+                // 同名子项：更新计划字段，保留进度字段（currentValue / percent / startValue 等）。
+                const old = cur[at];
+                cur[at] = {
+                    ...old,
+                    targetValue: it.targetValue !== undefined ? it.targetValue : old.targetValue,
+                    dailyMin: it.dailyMin !== undefined ? it.dailyMin : old.dailyMin,
+                    startDate: it.startDate !== undefined ? it.startDate : old.startDate,
+                    endDate: it.endDate !== undefined ? it.endDate : old.endDate,
+                };
+                updated++;
+            }
         }
-        finalGoals[found] = { ...prev, items: cur };
-        return { ok: true, goals: finalGoals, id, added };
+        const cat = typeof plan.category === 'string' && plan.category.trim() ? plan.category.trim() : prev.category;
+        const pr = typeof plan.priority === 'string' && ['high', 'medium', 'low'].includes(plan.priority)
+            ? plan.priority : (prev.priority || 'medium');
+        finalGoals[found] = {
+            ...prev,
+            category: cat,
+            priority: pr,
+            startDate: typeof plan.startDate === 'string' ? plan.startDate : (prev.startDate || ''),
+            endDate: typeof plan.endDate === 'string' ? plan.endDate : (prev.endDate || ''),
+            sourceRef: SOURCE_REF,
+            sourceCardId: cardId || prev.sourceCardId,
+            items: cur,
+        };
+        return { ok: true, goals: finalGoals, id: prev.id, mode: 'update', added, updated };
     }
 
     const seeded = validateGoals([{
@@ -94,6 +138,7 @@ export function mergeGoalPlan(existing: GoalItem[], raw: unknown): GoalPlanMerge
     // 分类是用户可自定义的动态值：校验器会把未知分类归为 'other'，这里保留规划卡填的原值
     const cat = typeof plan.category === 'string' ? plan.category.trim() : '';
     if (cat) seeded.category = cat;
+    if (cardId) seeded.sourceCardId = cardId;
     finalGoals.push(seeded);
-    return { ok: true, goals: finalGoals, id, added: cleanItems.length };
+    return { ok: true, goals: finalGoals, id, mode: 'create', added: cleanItems.length, updated: 0 };
 }

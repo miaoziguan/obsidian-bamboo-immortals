@@ -141,7 +141,7 @@ const handlePrintDailyCompleted: RouteHandler<ViewFileHost> = async (ctx, id, pa
 
 /** 画中卷目标规划卡 → 目标板块：宿主读回合并/去重/写回并通知刷新 */
 const handleCreateGoalFromPlan: RouteHandler<ViewFileHost> = async (ctx, id, payload) => {
-    const res = await ctx.syncGoalPlan(payload.plan);
+    const res = await ctx.syncGoalPlan(payload);
     ctx.respond(id, res);
 };
 

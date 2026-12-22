@@ -82,6 +82,8 @@ export interface GoalItem {
   items?: GoalSubItem[];
   /** 规划来源：来源笔记的 vault 路径，用于日报标注 */
   sourceRef?: string;
+  /** 目标规划卡首次发送时的卡片 id：用于识别「这张卡对应的目标」，禁止改名后失联 */
+  sourceCardId?: string;
 }
 
 /**

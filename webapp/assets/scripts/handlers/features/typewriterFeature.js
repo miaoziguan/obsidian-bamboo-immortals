@@ -58,6 +58,11 @@ import { isFromTextEntry } from '../../utils/domRef.js';
 import { UndoStack } from '../../services/undoStack.js';
 import { buildTypewriterDomHtml } from './typewriterDomTemplate.js';
 
+// 目标规划卡 AI 细化输入上限：前端表单 + 宿主双层校验，防止粘贴整篇文章烧 token。
+const GOAL_PLAN_TITLE_MAX = 120;
+const GOAL_PLAN_HINT_MAX = 2000;
+const GOAL_PLAN_CATEGORY_MAX = 40;
+
 // B1 单一真源：原内联常量（图标/堆叠/缩放/字级/纸样/级别）收敛到 twConfig.js，本文件改为导入，不再重复定义
 import { ICON_LAYERS, ICON_FONT, ICON_GRID, ICON_PRINT, ICON_X, ICON_FONT_DOWN, ICON_FONT_UP, ICON_ZOOM_OUT, ICON_ZOOM_IN, ICON_PAPER, ICON_EXPORT, ICON_PREVIEW, ICON_MOVE_UP, ICON_MOVE_DOWN, ICON_LV_UP, ICON_LV_DOWN, ICON_ROTATE } from './twConfig.js';
 import { STACK_STEP, STACK_LEVELS, MAX_LEN, NOTE_CAP, WRITE_FLOW_GAP, EJECT_SINK, SAVE_DEBOUNCE, LOD_DENSITY, LOD_DENSITY_EXIT, ZOOM_MIN, ZOOM_MAX, ZOOM_STEP } from './twConfig.js';
@@ -325,6 +330,10 @@ export const TypewriterFeature = {
     // 期间新打的卡会被静默覆盖丢掉（「打开立刻打字，纸条凭空消失」）。
     this._restoring = true;
     try { await this._restore(); } finally { this._restoring = false; }
+    // 贴纸恢复必须在卡片 DOM 建好之后（依附贴纸要找宿便签）；素材 CSS 已在 restore 建卡前就绪。
+    if (this._materialMarket && typeof this._materialMarket.reloadStickers === 'function') {
+      await this._materialMarket.reloadStickers();
+    }
     this._flushPendingPrint();   // 恢复期按过回车 → 现在补打（文本仍在输入框，不会丢）
     this._bindFlushGuards();   // 落盘兜底：页面隐藏/卸载前 flush 防抖窗口内未落盘的编辑
     this._bindFileDropGuards();   // 拖入图片：画布委托插入 + 整页防「拖文件=导航」
@@ -3091,8 +3100,14 @@ export const TypewriterFeature = {
           // 同步成功：保留规划卡（synced=true），是否「转为便签」由用户自己点（不可逆，不自动做）
           const next = Object.assign({}, plan, { synced: true });
           this._commitGoalPlan(card, next);
-          if (msg) msg.textContent = '已发送到目标板块 · 可点「转为便签」收成只读便签';
-          this._showScreenMsg('目标已发送到目标板块', 1600);
+          const updated = Number(res && res.updated) || 0;
+          const added = Number(res && res.added) || 0;
+          const summary = (updated || added)
+            ? [updated ? `更新 ${updated} 项` : '', added ? `新增 ${added} 项` : ''].filter(Boolean).join('、')
+            : (res && res.mode === 'create' ? '已新建' : '已是最新');
+          const syncMsg = `已同步到目标板块 · ${summary}；已完成进度保留`;
+          if (msg) msg.textContent = syncMsg + ' · 可点「转为便签」收成只读便签';
+          this._showScreenMsg(`目标已同步到目标板块 · ${summary}`, 1600);
           // 重绘以更新按钮（重新发送 + 转为便签）
           if (typeof this._applyCardText === 'function' && textEl) {
             this._applyCardText(textEl, { text: '⟦BAMBOO_GOAL_PLAN⟧' + JSON.stringify(next), level: 'p' });
@@ -3138,43 +3153,43 @@ export const TypewriterFeature = {
 
   /** AI 细化 / 重新细化：空卡=直接生成；有子项=带已有方案复盘后重规划。
    *  手动添加/编辑过的子项（origin:'manual'）在重新细化时保留，只替换 AI 生成的（origin:'ai'）。
-   *  重新细化需卡片内二次确认（3 秒内再点一次），并压一帧撤销快照。 */
+   *  重新细化一次点击直接执行（按钮在途锁防重复），并压一帧撤销快照。 */
   _aiRefineGoalPlan(card, plan) {
     const textEl = card && card.querySelector ? card.querySelector('.tw-card-text') : null;
     const setMsg = (m) => {
       const el = textEl && textEl.querySelector('.gp-msg');
       if (el) el.textContent = m;
     };
+    // 在途锁：同一张卡的 AI 细化请求没回来前，重复点击一律拒绝（按钮会显示「正在处理」）。
+    // 状态放在 ctrl 上按卡片 id 记录，卡片重绘/重建后仍能拦住重复请求。
+    if (!card) return;
+    const id = (card.dataset && card.dataset.id) || card;
+    this._aiRefineBusyIds = this._aiRefineBusyIds || new Set();
+    if (this._aiRefineBusyIds.has(id) || (card && card._aiRefineBusy)) {
+      setMsg('正在处理，请稍候');
+      return;
+    }
     // 基础信息门禁：目标 / 分类 / 起点日期。终点允许留空——由背景时长或用户后续补，
     // 否则新卡刚默认了起点却仍被「日期范围未填完」拦住，AI 也就没法帮忙推算终点。
     const p = plan || {};
     const title = String(p.title || '').trim();
     const hint = String(p.hint || '').trim();
+    const categoryText = String(p.category || '').trim();
+    if (title.length > GOAL_PLAN_TITLE_MAX || hint.length > GOAL_PLAN_HINT_MAX || categoryText.length > GOAL_PLAN_CATEGORY_MAX) {
+      setMsg(`目标名不超过 ${GOAL_PLAN_TITLE_MAX} 字，背景不超过 ${GOAL_PLAN_HINT_MAX} 字，分类不超过 ${GOAL_PLAN_CATEGORY_MAX} 字`);
+      return;
+    }
+    // 日期边界：背景里出现明确时长/日期才算“用户授权 AI 改期”；“每天/每周”这种日常节奏不算。
+    const hasExplicitDateHint = /(?:20\d{2}[-/.]\d{1,2}|\d{1,2}月\d{1,2}日?|\d{1,2}[-/.]\d{1,2}|今天|明天|后天|本周|下周|本月|下月|年底|截止|之前|以内|内完成|花[一二三四五六七八九十百千万两0-9]+个?(?:天|周|月|年)|[一二三四五六七八九十百千万两0-9]+\s*个?(?:天|周|月|年)(?:内|完成|搞定|学完|读完|拿到|考完)?)/.test(hint);
+    const hasExplicitStartHint = /(?:从\s*(?:20\d{2}[-/.]\d{1,2}|\d{1,2}月\d{1,2}日?|今天|明天|下周|下月)|起点\s*(?:改为|是)|开始时间\s*(?:改为|是))/.test(hint);
     const missing = [];
     if (!title) missing.push('目标');
-    if (!String(p.category || '').trim()) missing.push('分类');
+    if (!categoryText) missing.push('分类');
     if (!String(p.startDate || '').trim()) missing.push('起点日期');
     if (missing.length) { setMsg('请先填完基础信息：' + missing.join('、')); return; }
 
-    // 明显无法落地的许愿/玩梗目标：在发请求前拦掉，避免无谓 token 消耗。
-    // 只拦“虚构身份 / 纯金额 / 一夜暴富 / 明确玩梗”；带具体背景的赚钱目标仍允许细化。
-    const tail = '[。.!！？?~～\\s]*$';
-    const fantasyWish = new RegExp('^\\s*(?:我想|我要|我希望|我打算|我)?\\s*(?:成为|当)\\s*'
-      + '(?:海贼王|海贼王的男人|火影|忍者王|世界首富|皇帝|国王|女王|神仙|神|上帝|救世主|'
-      + '超级英雄|蝙蝠侠|蜘蛛侠|钢铁侠|奥特曼|皮卡丘|孙悟空|哆啦A梦|公主|王子)' + tail).test(title);
-    const moneyWish = new RegExp('^\\s*(?:我想|我要|我希望|我打算|我)?\\s*(?:赚|挣|赚到|挣到|拿到|拥有|得到)\\s*(?:它)?\\s*'
-      + '(?:[0-9]+(?:\\.[0-9]+)?|[一二三四五六七八九十百千万亿两]+|一个亿|[xX]{2,})'
-      + '(?:万|亿|千|百|元|块钱|块|w|W|k|K)?(?:钱|元|块)?' + tail).test(title);
-    const pureWish = new RegExp('^\\s*(?:我想|我要|我希望|我打算|我)?\\s*'
-      + '(?:一夜暴富|暴富|发财|中彩票|中大奖|财务自由|财富自由|走上人生巅峰|逆袭人生)' + tail).test(title);
-    // 玩梗目标：典型「打捞海水过滤器，住上高级避难所」。用荒诞手段换荒诞结果，不是可执行目标。
-    const memeWish = /(打捞.{0,8}(过滤器|净化器|滤芯)|海水过滤器|住[上进].{0,4}高级避难所)/.test(title + '\n' + hint);
-    const hasConcreteHint = hint.length >= 8
-      && /[0-9一二三四五六七八九十]|计划|方案|步骤|每天|每周|每月|通过|先|再|然后|渠道|客户|技能|资源|学习|攒|存|投/.test(hint);
-    if (fantasyWish || memeWish || ((moneyWish || pureWish) && !hasConcreteHint)) {
-      setMsg('该目标过于离谱，未通过审核，不建议继续浪费token ');
-      return;
-    }
+    // 可落地性统一交给 AI 评估闸门（含玩梗 / 虚构身份 / 纯许愿 / 期限与范围不匹配）。
+    // 本地只校验基础信息，不再维护会漏的关键词规则；评估未通过时宿主回统一拒绝文案。
     if (typeof window === 'undefined' || !window.storageManager || typeof window.storageManager.aiRefineGoalPlan !== 'function') {
       setMsg('AI 细化通道暂不可用'); return;
     }
@@ -3182,20 +3197,29 @@ export const TypewriterFeature = {
     const named = cur.filter((it) => it && String(it.name || '').trim());
     const reRefine = named.length > 0;
 
-    // 二次确认（仅重新细化）：第一次点武装 + 提示，3 秒内再点才执行
-    if (reRefine && !card._aiRefineArmed) {
-      card._aiRefineArmed = true;
-      setMsg('确认复盘并重新生成？3 秒内再点「重新细化」确认（手动子项会保留）');
-      if (card._aiRefineTimer) clearTimeout(card._aiRefineTimer);
-      card._aiRefineTimer = setTimeout(() => {
-        card._aiRefineArmed = false;
-        setMsg('已取消重新细化');
-      }, 3000);
-      return;
-    }
-    if (card._aiRefineTimer) { clearTimeout(card._aiRefineTimer); card._aiRefineTimer = null; }
-    card._aiRefineArmed = false;
+    // 重新细化一次点击直接执行：手动子项保留，提交前压撤销快照；不再用倒计时二次确认。
     setMsg('正在让 AI 细化…');
+
+    // 请求编号：旧回包即使晚到也不提交；配合上面的在途锁，避免重复点击/卡片重建后串线。
+    this._aiRefineReqSeq = this._aiRefineReqSeq || new Map();
+    const reqId = (this._aiRefineReqSeq.get(id) || 0) + 1;
+    this._aiRefineReqSeq.set(id, reqId);
+    this._aiRefineBusyIds.add(id);
+    card._aiRefineBusy = true;
+    card._aiRefineReqId = reqId;
+    const aiBtn = () => (textEl && textEl.querySelector('.gp-ai-inline')) || null;
+    if (aiBtn()) { aiBtn().textContent = '正在处理'; aiBtn().disabled = true; }
+    const isStale = () => card._aiRefineReqId !== reqId || this._aiRefineReqSeq.get(id) !== reqId;
+    const finish = (hasItems = reRefine) => {
+      this._aiRefineBusyIds.delete(id);
+      card._aiRefineBusy = false;
+      if (card._aiRefineReqId === reqId) card._aiRefineReqId = 0;
+      const btn = aiBtn();
+      if (btn && btn.textContent === '正在处理') {
+        btn.disabled = false;
+        btn.textContent = hasItems ? '重新细化' : 'AI 细化';
+      }
+    };
 
     // 带上下文：把已有子项（名/每日量/目标值）交给宿主，供 prompt 复盘
     const existingItems = named.map((it) => ({
@@ -3211,49 +3235,94 @@ export const TypewriterFeature = {
       hint: String(p.hint || '').trim(),
       existingItems,
     })).then((res) => {
-      if (!res || res.ok === false) { setMsg((res && res.error) || 'AI 细化失败'); return; }
-      const items = Array.isArray(res.items) ? res.items : [];
-      if (!items.length) { setMsg('AI 没有返回可用子项，请重试'); return; }
+      if (isStale()) return;
+      try {
+        if (!res || res.ok === false) { setMsg((res && res.error) || 'AI 细化失败'); return; }
+        const items = Array.isArray(res.items) ? res.items : [];
+        if (!items.length) { setMsg('AI 没有返回可用子项，请重试'); return; }
 
-      // 重新细化：保留 manual 子项（含用户改过的），替换 ai 子项；空卡则全部替换
-      const kept = reRefine ? named.filter((it) => it.origin !== 'ai') : [];
-      const names = new Set(kept.map((it) => String(it.name || '').trim()));
-      const added = [];
-      for (const it of items) {
-        const name = String((it && it.name) || '').trim();
-        if (!name || names.has(name)) continue;
-        added.push({
-          name,
-          targetValue: it.targetValue != null ? String(it.targetValue) : '',
-          dailyMin: it.dailyMin != null ? String(it.dailyMin) : '',
-          startDate: '', endDate: '',
-          origin: 'ai',
+        // 重新细化：保留 manual 子项（含用户改过的），替换 ai 子项；空卡则全部替换
+        const kept = reRefine ? named.filter((it) => it.origin !== 'ai') : [];
+        const names = new Set(kept.map((it) => String(it.name || '').trim()));
+        const added = [];
+        for (const it of items) {
+          const name = String((it && it.name) || '').trim();
+          if (!name || names.has(name)) continue;
+          added.push({
+            name,
+            targetValue: it.targetValue != null ? String(it.targetValue) : '',
+            dailyMin: it.dailyMin != null ? String(it.dailyMin) : '',
+            startDate: '', endDate: '',
+            origin: 'ai',
+          });
+          names.add(name);
+        }
+        if (!added.length) { setMsg('AI 生成的子项与已有子项同名，未新增'); return; }
+        // 日期边界：起点是用户硬约束，终点是可计算软约束。
+        //  - 终点空：AI 可补终点（起点保持用户原值）；
+        //  - 终点已填：只有背景明确给日期/时长时才改终点；
+        //  - 起点只有在背景明确要求改起点时才允许改；
+        //  - 背景无日期信息时，AI 即使吐了日期也不自动覆盖。
+        const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+        const aiStart = typeof res.startDate === 'string' && dateRe.test(res.startDate) ? res.startDate : '';
+        const aiEnd = typeof res.endDate === 'string' && dateRe.test(res.endDate) ? res.endDate : '';
+        const curStart = String(p.startDate || '').trim();
+        const curEnd = String(p.endDate || '').trim();
+        const wasEndEmpty = !curEnd;
+        let nextStart = curStart;
+        let nextEnd = curEnd;
+        let dateMsg = '';
+        if (aiEnd && (!curStart || dateRe.test(curStart) && curStart <= aiEnd)) {
+          if (hasExplicitStartHint && aiStart && aiStart <= aiEnd) {
+            // 用户明确改起点（如「从 2 月 1 日开始三个月」）→ 允许整段替换
+            nextStart = aiStart;
+            nextEnd = aiEnd;
+          } else if (!curStart && aiStart && aiStart <= aiEnd) {
+            // 起点缺失（理论上基础门禁会拦，这里兜底）→ 用 AI 起点
+            nextStart = aiStart;
+            nextEnd = aiEnd;
+          } else if (!curEnd) {
+            // 只补终点：起点严格保持用户原值
+            nextEnd = aiEnd;
+          } else if (hasExplicitDateHint && curStart && curStart <= aiEnd) {
+            // 终点已填但背景明确给出日期/时长 → 允许改终点
+            nextEnd = aiEnd;
+          }
+        }
+        const dateChanged = nextStart !== curStart || nextEnd !== curEnd;
+        if (dateChanged) {
+          dateMsg = nextStart !== curStart && nextEnd !== curEnd
+            ? `；已按背景把日期范围调整为 ${nextStart} 至 ${nextEnd}`
+            : nextEnd !== curEnd
+              ? (wasEndEmpty ? `；已补截止日 ${nextEnd}` : `；已按背景把截止日调整为 ${nextEnd}`)
+              : `；已按背景把起点调整为 ${nextStart}`;
+        }
+        const next = Object.assign({}, plan, {
+          items: kept.concat(added),
+          ...(dateChanged ? { startDate: nextStart, endDate: nextEnd } : {}),
         });
-        names.add(name);
+        // 批量替换值得单独留撤销快照（普通 gpchange 不进栈）
+        if (this._undoStack && typeof this._undoStack.push === 'function') this._undoStack.push();
+        this._commitGoalPlan(card, next);
+        const baseMsg = reRefine
+          ? `已复盘重新生成 ${added.length} 项，保留 ${kept.length} 项手动`
+          : `AI 已细化出 ${added.length} 个子项`;
+        const msgText = baseMsg + dateMsg + '；目标板块内容需重新发送';
+        this._showScreenMsg(msgText, 1800);
+        if (typeof this._applyCardText === 'function' && textEl) {
+          this._applyCardText(textEl, { text: '⟦BAMBOO_GOAL_PLAN⟧' + JSON.stringify(next), level: 'p' });
+          setMsg(msgText);
+        }
+        finish(true);
+      } finally {
+        // 早退分支（失败 / 无可用子项 / 同名）也要解锁，不能把按钮永久卡在「正在处理」
+        if (card._aiRefineBusy) finish();
       }
-      if (!added.length) { setMsg('AI 生成的子项与已有子项同名，未新增'); return; }
-      // 背景里给出明确时长时，AI 会返回建议的日期范围 —— 回写目标级区间（子项默认跟随它）
-      const dateRe = /^\d{4}-\d{2}-\d{2}$/;
-      const aiStart = typeof res.startDate === 'string' && dateRe.test(res.startDate) ? res.startDate : '';
-      const aiEnd = typeof res.endDate === 'string' && dateRe.test(res.endDate) ? res.endDate : '';
-      const dateChanged = !!(aiStart && aiEnd) && (aiStart !== String(p.startDate || '') || aiEnd !== String(p.endDate || ''));
-      const next = Object.assign({}, plan, {
-        items: kept.concat(added),
-        ...(dateChanged ? { startDate: aiStart, endDate: aiEnd } : {}),
-      });
-      // 批量替换值得单独留撤销快照（普通 gpchange 不进栈）
-      if (this._undoStack && typeof this._undoStack.push === 'function') this._undoStack.push();
-      this._commitGoalPlan(card, next);
-      const baseMsg = reRefine
-        ? `已复盘重新生成 ${added.length} 项，保留 ${kept.length} 项手动`
-        : `AI 已细化出 ${added.length} 个子项`;
-      const msgText = baseMsg + (dateChanged ? `；已按背景把日期范围调整为 ${aiStart} 至 ${aiEnd}` : '') + '；目标板块内容需重新发送';
-      this._showScreenMsg(msgText, 1800);
-      if (typeof this._applyCardText === 'function' && textEl) {
-        this._applyCardText(textEl, { text: '⟦BAMBOO_GOAL_PLAN⟧' + JSON.stringify(next), level: 'p' });
-        setMsg(msgText);
-      }
-    }).catch((e) => setMsg('AI 细化失败：' + (e && e.message ? e.message : '未知错误')));
+    }).catch((e) => {
+      if (isStale()) return;
+      setMsg('AI 细化失败：' + (e && e.message ? e.message : '未知错误'));
+      finish();
+    });
   },
 
   /** 思维子弹选区 → 写作模式大纲卡：单块注入，得到恰好一张 ul 卡（不切块、不建连线链）。

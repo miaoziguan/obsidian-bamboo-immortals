@@ -70,10 +70,18 @@ describe('AppAPI · app:aiRefineGoalPlan 路由', () => {
     expect(r.error).toContain('AI API Key');
   });
 
+  it('输入超长 → 宿主拒绝，不调用 AI', async () => {
+    const r = await (api as any)._refineGoalPlanFromCard({ title: '练气期修行', hint: 'x'.repeat(2001) });
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('背景不超过 2000 字');
+    expect(evaluateGoalPlan).not.toHaveBeenCalled();
+    expect(refineGoalPlan).not.toHaveBeenCalled();
+  });
+
   it('评估闸门未通过 → 不进入细化，返回统一拒绝文案', async () => {
     vi.mocked(evaluateGoalPlan).mockResolvedValue({ ok: false });
     const r = await (api as any)._refineGoalPlanFromCard({ title: '打捞海水过滤器' });
-    expect(r).toEqual({ ok: false, error: '该目标过于离谱，未通过审核，不建议继续浪费token ' });
+    expect(r).toEqual({ ok: false, error: '该目标未通过评估，不建议继续浪费token ' });
     expect(refineGoalPlan).not.toHaveBeenCalled();
   });
 

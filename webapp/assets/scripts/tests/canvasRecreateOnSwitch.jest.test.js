@@ -182,3 +182,64 @@ test('专属便签：graduated 的规划卡在 createCardEl 阶段就定为 data
   expect(plan.getAttribute('data-tw-goalplan')).toBe('1');
   expect(plan.querySelector('.tw-card-width')).not.toBeNull();
 });
+
+test('restore 等素材样式就绪后再建卡，避免重启闪基础便签', async () => {
+  let releaseMaterials;
+  const materialsReady = new Promise((r) => { releaseMaterials = r; });
+  const ctrl = {
+    _restored: false,
+    _canvas: { getBoundingClientRect: () => ({ width: 800, height: 600 }) },
+    _materialsReady: materialsReady,
+    _seedSpatial: jest.fn(),
+    _buildCards: jest.fn(),
+    _applyCanvasTransform: jest.fn(),
+    _renderLinks: jest.fn(),
+    _ensureNotesVisible: jest.fn(),
+    _scheduleSave: jest.fn(),
+    _setMode: jest.fn(async () => {}),
+  };
+  const oldLoadNotes = StoreMock.loadNotes;
+  const oldGetMode = StoreMock.getMode;
+  StoreMock.loadNotes = jest.fn(async () => ({
+    notes: [{ id: 'c1', text: '带市场纸样的便签', paper: '测试皮肤', x: 0, y: 0, level: 'p' }],
+    links: [], canvasOffset: { x: 0, y: 0 }, version: 2,
+  }));
+  StoreMock.getMode = jest.fn(async () => 'notes');
+  try {
+    const p = PersistenceCoordinator.restore({ state: {}, ctrl });
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    expect(ctrl._buildCards).not.toHaveBeenCalled();
+    releaseMaterials();
+    await p;
+    expect(ctrl._buildCards).toHaveBeenCalledTimes(1);
+  } finally {
+    StoreMock.loadNotes = oldLoadNotes;
+    StoreMock.getMode = oldGetMode;
+  }
+});
+
+test('专属便签重开不降级：createCardEl 初始化纸样不触发 rerenderCardText', () => {
+  Tw._el = null;
+  Tw._links = [];
+  global.fitCardText = global.fitCardText || (() => {});
+  setup();
+  Tw._linkLayer = {
+    makeLinkable: () => {}, watchSize: () => {}, highlightFor: () => {},
+    clearControls: () => {}, render: () => {}, scheduleRender: () => {},
+    removeLinksOf: () => {}, unwatchSize: () => {},
+  };
+  Tw._mode = 'notes';
+  Tw._zTop = 100;
+  const raw = '⟦BAMBOO_GOAL_PLAN⟧{"v":1,"title":"开发《竹林修仙传》","category":"兴趣","priority":"medium","startDate":"2026-12-21","endDate":"2027-12-20","items":[{"name":"ob官方审核过审版本","targetValue":"300","dailyMin":"1","origin":"manual"}],"synced":true,"graduated":true}';
+  const noteModel = { id: 'gn2', font: 'classic', paper: 'plain', date: '', zoom: 1, fontScale: 1, level: 'p', rot: 0, paperW: 1, text: raw };
+  Tw._notes = [noteModel];   // 真实重开场景：模型里有这张卡
+  const card = CardViewManager.createCardEl({ state: Tw._state, ctrl: Tw }, noteModel);
+  expect(card.getAttribute('data-tw-goalnote')).toBe('1');
+  expect(Tw._notes[0].text).toBe(raw);   // 结构标记仍在，未被降级成纯文本摘要
+
+  // 对照：用户主动换纸样仍按既有规则降级
+  CardViewManager.applyPaper({ state: Tw._state, ctrl: Tw }, card, 'night');
+  expect(card.getAttribute('data-tw-goalnote')).toBeNull();
+  expect(Tw._notes[0].text).not.toContain('⟦BAMBOO_GOAL_PLAN⟧');
+  expect(Tw._notes[0].text).toContain('开发《竹林修仙传》');
+});

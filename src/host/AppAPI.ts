@@ -26,6 +26,11 @@ import { fileRoutes } from './handlers/fileHandlers';
 import { marketRoutes } from './handlers/marketHandlers';
 import { moduleRoutes } from './handlers/moduleHandlers';
 
+// 目标规划卡 AI 细化输入上限（与 webapp 表单 maxlength 一致；宿主再拦一层，防止绕过前端）。
+const GOAL_PLAN_TITLE_MAX = 120;
+const GOAL_PLAN_HINT_MAX = 2000;
+const GOAL_PLAN_CATEGORY_MAX = 40;
+
 /**
  * 下发给 webapp iframe 的设置快照中必须剔除的字段。
  *
@@ -1461,14 +1466,14 @@ export class AppAPI {
 
   /** 存储消息处理 */
   /** 目标规划卡写入目标板块：读回 → 纯函数合并 → 写回 → 通知刷新。 */
-  private async _syncGoalPlanFromCard(raw: unknown): Promise<{ ok: boolean; error?: string; mode?: string; id?: string }> {
+  private async _syncGoalPlanFromCard(raw: unknown): Promise<{ ok: boolean; error?: string; mode?: 'create' | 'update'; id?: string; added?: number; updated?: number }> {
     try {
       const existing = (await this.storage.getGoals()) || [];
       const result = mergeGoalPlan(existing, raw);
       if (!result.ok || !result.goals) return { ok: false, error: result.error || '规划数据无效' };
       await this.storage.putGoals(result.goals);
       if (this.onGoalsChanged) this.onGoalsChanged();
-      return { ok: true, id: result.id };
+      return { ok: true, id: result.id, mode: result.mode, added: result.added, updated: result.updated };
     } catch (e) {
       return { ok: false, error: (e as Error) && (e as Error).message ? (e as Error).message : '写入失败' };
     }
@@ -1479,6 +1484,11 @@ export class AppAPI {
     const input = (raw && typeof raw === 'object') ? (raw as Record<string, unknown>) : {};
     const title = typeof input.title === 'string' ? input.title.trim() : '';
     if (!title) return { ok: false, error: '请先填写目标名' };
+    const hint = typeof input.hint === 'string' ? input.hint.trim() : '';
+    const category = typeof input.category === 'string' ? input.category.trim() : '';
+    if (title.length > GOAL_PLAN_TITLE_MAX || hint.length > GOAL_PLAN_HINT_MAX || category.length > GOAL_PLAN_CATEGORY_MAX) {
+      return { ok: false, error: `目标名不超过 ${GOAL_PLAN_TITLE_MAX} 字，背景不超过 ${GOAL_PLAN_HINT_MAX} 字，分类不超过 ${GOAL_PLAN_CATEGORY_MAX} 字` };
+    }
     const aiApiKey = typeof this.settings.aiApiKey === 'string' ? this.settings.aiApiKey.trim() : '';
     if (!aiApiKey) return { ok: false, error: '未配置 AI API Key，请到插件设置中填写' };
     try {
@@ -1494,10 +1504,10 @@ export class AppAPI {
         .filter((it) => it.name);
       const aiInput = {
         title,
-        category: typeof input.category === 'string' ? input.category : '',
+        category,
         startDate: typeof input.startDate === 'string' ? input.startDate : '',
         endDate: typeof input.endDate === 'string' ? input.endDate : '',
-        hint: typeof input.hint === 'string' ? input.hint.trim() : '',
+        hint,
         existingItems,
       };
       const aiSettings = {
@@ -1507,7 +1517,7 @@ export class AppAPI {
       };
       // 第一段：轻量评估。没过闸门绝不进入拆解，避免玩梗目标消耗完整 token。
       const verdict = await evaluateGoalPlan(aiInput, aiSettings);
-      if (!verdict.ok) return { ok: false, error: '该目标过于离谱，未通过审核，不建议继续浪费token ' };
+      if (!verdict.ok) return { ok: false, error: '该目标未通过评估，不建议继续浪费token ' };
       // 第二段：评估通过才做真正细化。
       const refined = await refineGoalPlan(aiInput, aiSettings);
       if (!refined.items.length) return { ok: false, error: 'AI 没有返回可用子项，请重试' };

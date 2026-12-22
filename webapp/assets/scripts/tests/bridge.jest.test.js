@@ -110,13 +110,13 @@ describe('bridge.js 协议接收端', () => {
       expect(target).toBe('*');
     });
 
-    test('AI 细化用长超时（90s），普通请求仍是默认 10s（根因：10s 不够 AI 网络请求）', () => {
+    test('AI 细化用长超时（覆盖宿主最大耗时），普通请求仍是默认 10s', () => {
       const src = require('fs').readFileSync(require('path').join(__dirname, '../storage/bridge.js'), 'utf8');
       expect(src).toMatch(/_send\(type, payload, timeoutMs = 10000\)/);
-      // aiRefineGoalPlan 显式传 90000
-      const m = src.match(/async aiRefineGoalPlan\(payload\)[\s\S]*?_send\('app:aiRefineGoalPlan', payload, (\d+)\)/);
-      expect(m).not.toBeNull();
-      expect(Number(m[1])).toBeGreaterThanOrEqual(60000);   // 长超时
+      const cm = src.match(/AI_REFINE_TIMEOUT_MS = (\d+)/);
+      expect(cm).not.toBeNull();
+      expect(Number(cm[1])).toBeGreaterThanOrEqual(200000);  // 宿主评估+细化最坏 200s
+      expect(src).toMatch(/async aiRefineGoalPlan\(payload\)[\s\S]*?_send\('app:aiRefineGoalPlan', payload, AI_REFINE_TIMEOUT_MS\)/);
     });
 
     test('id 唯一（连续两次不同）', () => {

@@ -41,7 +41,7 @@ export interface HostContext {
     /** 把「今日完成」汇总文本打印到画中卷便签档（由视图层注入，转发到插件） */
     printDailyCompleted(text: string, receipt?: unknown): void;
     /** 目标规划卡 → 目标板块：读回合并/去重/写回/通知刷新（由 AppAPI 用 VaultStorage 实现） */
-    syncGoalPlan(plan: unknown): Promise<{ ok: boolean; error?: string; mode?: string; id?: string }>;
+    syncGoalPlan(plan: unknown): Promise<{ ok: boolean; error?: string; mode?: 'create' | 'update'; id?: string; added?: number; updated?: number }>;
 
     // ---- 数据源（由视图层注入，可能未注入 → handler 回「未配置数据源」）----
     strategyOverview?: () => Promise<StrategyOverview | null>;

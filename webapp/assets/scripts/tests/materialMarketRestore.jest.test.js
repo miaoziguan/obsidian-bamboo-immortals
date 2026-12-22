@@ -32,12 +32,28 @@ function setup(settings, codeById) {
   };
   return {
     sr,
+    host,
     MaterialMarket,
     cleanup() { delete window.__bambooShadowRoot; window.__bambooShadowRoot = prevShadow; delete window.storageManager; host.remove(); },
   };
 }
 
 describe('素材市场重启恢复', () => {
+  test('init 暴露样式恢复 promise 给宿主，贴纸恢复不抢在建卡前', () => {
+    const { host, MaterialMarket, cleanup } = setup({}, {});
+    try {
+      const ready = Promise.resolve();
+      MaterialMarket._ensureDrawer = jest.fn();
+      MaterialMarket._bindCanvasDrop = jest.fn();
+      MaterialMarket._restoreInstalled = jest.fn(() => ready);
+      MaterialMarket._restoreStickers = jest.fn(async () => {});
+      const ctrl = { _mode: 'notes', _canvas: document.createElement('div') };
+      expect(MaterialMarket.init(ctrl, host)).toBe(ready);
+      expect(ctrl._materialsReady).toBe(ready);
+      expect(MaterialMarket._restoreStickers).not.toHaveBeenCalled();
+    } finally { cleanup(); }
+  });
+
   test('读宿主权威键 materialInstalled(对象)：注册纸样 + CSS 注入 shadowRoot', async () => {
     const { sr, MaterialMarket, cleanup } = setup(
       { materialInstalled: { '测试皮肤': { version: '1.0.0', installedAt: 123 } } },

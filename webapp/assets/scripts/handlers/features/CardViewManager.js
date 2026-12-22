@@ -266,6 +266,10 @@ export const CardViewManager = {
     // 会把已持久化的市场纸样覆盖掉 —— 这正是「梦珑皮肤重启后变默认」的根因。
     // 故：无效时保留原值（让其命中稍后注入的 CSS），且【不】写回模型，保住持久化值。
     const p = valid ? paper : (paper || 'plain');
+    // createCardEl 在调本方法前已把 dataset.paper 设成目标纸样；此时只是初始化，
+    // 不是用户换纸样。只有旧值确实不同才允许触发 rerenderCardText 的降级逻辑，
+    // 否则每次重开 Obsidian 都会把 graduated 专属便签降级成纯文本普通便签。
+    const oldPaper = card.dataset.paper;
     card.dataset.paper = p;
     const title = card.querySelector('.tw-card-title');
     if (title) title.textContent = PAPER_TITLES[p] || PAPER_TITLES.plain;
@@ -279,7 +283,10 @@ export const CardViewManager = {
     // 已渲染卡片自动套上，无需卡注册时机。
     ctrl._notes = ctrl._notes.map(n => n.id === card.dataset.id ? { ...n, paper: p } : n);
     ctrl._invalidateGeo(card.dataset.id);   // 纸样改了 padding/比例 → 尺寸变，几何失效
-    if (typeof ctrl._rerenderCardText === 'function') ctrl._rerenderCardText(card);  // 小票换普通纸样即降级为纯文本
+    // 只有“用户主动换纸样”（旧值 != 新值）才走降级重渲染；建卡初始化不触发。
+    if (oldPaper && oldPaper !== p && typeof ctrl._rerenderCardText === 'function') {
+      ctrl._rerenderCardText(card);  // 小票/专属便签换普通纸样时降级为纯文本
+    }
     return p;
     
   },

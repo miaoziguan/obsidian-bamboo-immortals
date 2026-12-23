@@ -4,18 +4,19 @@
  * 背景：raw.githubusercontent.com 在部分网络环境（国内常见）被 DNS 污染解析到 0.0.0.0，
  * 直连立即失败 —— 表现为市场清单拉不到、主题/模块点安装后「安装失败，重试」。
  *
- * 排序原则：新鲜源优先，陈旧 CDN 兜底。历史上把 jsDelivr 直接排第二，但它对 @main 分支引用
- * 有缓存延迟，市场推新版本后数小时甚至一天仍返回旧清单/代码（用户点了「更新」却吃到旧版——
- * 窗台模块曾因此把 v0.2.1 当 v0.3.21 装回，风景动效与设置弹窗凭空消失）。故重排为：
+ * 排序原则：新鲜源优先，陈旧 CDN 垫底。2026-12-24 实测确认：jsDelivr 对 @main 分支引用的
+ * 缓存**不会因 ?t=Date.now() 失效**——市场推送后仍返回旧清单（妙02 已发 1.1.0，jsDelivr 仍吐
+ * 1.0.0，用户因此收不到「可更新」；窗台模块曾因此把 v0.2.1 当 v0.3.21 装回）。
+ * 故 jsDelivr 绝不能排在任一新鲜源之前，只能作为全部实时源都不可达时的最后兜底；
+ * 市场仓库的发布工作流会在 push 后自动 purge jsDelivr，双保险。顺序为：
  *
- *   1) GitHub API（api.github.com，Accept: raw）：实时无缓存，最新鲜；但国内常被限流/阻断，可能跳过。
- *   2) 实时代理镜像（ghproxy.net 等）：直接代理 GitHub 原始文件、不做陈旧 CDN 缓存，
+ *   1) GitHub API（api.github.com，Accept: raw）：实时无缓存，最新鲜；但常被限流，可能跳过。
+ *   2) 实时代理镜像（ghproxy.net / gh-proxy.com）：直接代理 GitHub 原始文件、不做陈旧 CDN 缓存，
  *      国内可达且恒为最新——从根上规避「推送后 jsDelivr 仍吐旧版」的坑。
- *   3) jsDelivr CDN（@main）：国内可达、最稳定，但分支引用有缓存；在此追加「按毫秒」缓存破坏参数
- *      （?t=Date.now()）强制回源取最新，作为镜像不可用时的兜底新鲜源（CDN 加速失效，但量极小可接受）。
- *   4) 原 raw 链接：海外用户兜底。
+ *   3) 原 raw 链接：海外用户与有代理用户的直连新鲜源。
+ *   4) jsDelivr CDN（@main）：仅当以上全部失败才用；保留 ?t= 参数，但不再指望它破除分支缓存。
  *
- * 任一源成功即止；原 raw 链接始终保留在末尾。
+ * 任一源成功即止；原 raw 链接始终在 jsDelivr 之前。
  *
  * 纯函数、零 Obsidian 依赖，便于单测（见 src/host/__tests__/marketSources.test.ts）。
  */
@@ -25,10 +26,12 @@ const RAW_RE = /^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+
 /**
  * 实时代理镜像：直接代理 GitHub 原始文件、不做陈旧 CDN 缓存。
  * 用于国内网络下绕过 jsDelivr @main 的缓存延迟，保证「推送即见」。
- * 顺序即优先级；第一个可达且新鲜的即被采用。可按需增删（均应为「前缀 + 原始 raw URL」形态）。
+ * 顺序即优先级；2026-12-24 无代理实测 ghproxy.net 与 gh-proxy.com 均可达且返回最新 manifest。
+ * 可按需增删（均应为「前缀 + 原始 raw URL」形态）。
  */
 const LIVE_MIRRORS = [
   'https://ghproxy.net/',
+  'https://gh-proxy.com/',
 ];
 
 export function marketUrlCandidates(rawUrl: string): string[] {
@@ -45,10 +48,10 @@ export function marketUrlCandidates(rawUrl: string): string[] {
     for (const mirror of LIVE_MIRRORS) {
       out.push(`${mirror}${raw}`);
     }
-    // 3) jsDelivr @main：稳定可达，但分支引用有缓存；按毫秒缓存破坏参数强制回源取最新
-    out.push(`https://cdn.jsdelivr.net/gh/${owner}/${repo}@${branch}/${path}?t=${Date.now()}`);
-    // 4) 原 raw 链接：海外兜底
+    // 3) 原 raw 链接：海外 / 有代理用户的新鲜直连源，必须排在 jsDelivr 之前
     out.push(raw);
+    // 4) jsDelivr @main：实测 ?t= 无法破除分支缓存，仅作全部实时源失败后的最后兜底
+    out.push(`https://cdn.jsdelivr.net/gh/${owner}/${repo}@${branch}/${path}?t=${Date.now()}`);
   }
   out.push(encodeURI(rawUrl));
   return out;

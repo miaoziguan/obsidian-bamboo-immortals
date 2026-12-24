@@ -173,6 +173,14 @@ export class BambooReaderView extends ItemView {
 
   private plugin: BambooReviewPlugin;
 
+  /** 视图所属 document/window：手机 Native interface 下侧边栏/设置页可能是独立 document，不能假设全局 document */
+  private get viewDoc(): Document {
+    return this.containerEl.doc ?? this.containerEl.ownerDocument;
+  }
+  private get viewWin(): Window {
+    return this.viewDoc.win ?? this.containerEl.win ?? window;
+  }
+
   private _path = '';
   private _source: string | null = null;
   private _renderComp: Component | null = null;
@@ -321,7 +329,7 @@ export class BambooReaderView extends ItemView {
       void this.saveRefineNote();
     }
     if (this._focusExitHandler) {
-      document.removeEventListener('keydown', this._focusExitHandler);
+      this.viewDoc.removeEventListener('keydown', this._focusExitHandler);
       this._focusExitHandler = null;
     }
     // 专注态下关闭阅读页：先恢复侧栏，避免只留一个空工作区
@@ -1128,7 +1136,7 @@ export class BambooReaderView extends ItemView {
         if (child.nodeType === 3) {
           const parts = (child.textContent || '').split('\n');
           for (let i = 0; i < parts.length; i++) {
-            if (parts[i]) lines[lines.length - 1].push(document.createTextNode(parts[i]));
+            if (parts[i]) lines[lines.length - 1].push(code.doc.createTextNode(parts[i]));
             if (i < parts.length - 1) lines.push([]);
           }
         } else if (child.nodeName === 'BR') {
@@ -1155,7 +1163,7 @@ export class BambooReaderView extends ItemView {
   private onBodyContextMenu(e: MouseEvent): void {
     const body = this._bodyEl;
     if (!body) return;
-    const sel = window.getSelection();
+    const sel = body.win.getSelection();
     if (!sel || sel.isCollapsed || !sel.rangeCount) return;
     const range = sel.getRangeAt(0);
     const inBody = (n: Node | null): boolean => {
@@ -1207,11 +1215,11 @@ export class BambooReaderView extends ItemView {
     this._selExportMenu?.remove();
     this._selExportMenu = null;
     if (this._selMenuOutside) {
-      document.removeEventListener('mousedown', this._selMenuOutside, true);
+      this.viewDoc.removeEventListener('mousedown', this._selMenuOutside, true);
       this._selMenuOutside = null;
     }
     if (this._selMenuKey) {
-      document.removeEventListener('keydown', this._selMenuKey, true);
+      this.viewDoc.removeEventListener('keydown', this._selMenuKey, true);
       this._selMenuKey = null;
     }
   }
@@ -1221,7 +1229,7 @@ export class BambooReaderView extends ItemView {
     this._annoPop?.remove();
     this._annoPop = null;
     if (this._annoPopOutside) {
-      document.removeEventListener('mousedown', this._annoPopOutside, true);
+      this.viewDoc.removeEventListener('mousedown', this._annoPopOutside, true);
       this._annoPopOutside = null;
     }
   }
@@ -1232,12 +1240,14 @@ export class BambooReaderView extends ItemView {
    */
   private showAnnotationPopover(x: number, y: number, quote: string, editIndex?: number, editComment?: string): void {
     this.closeAnnotationPopover();
-    const pop = document.body.createDiv({ cls: 'bm-anno-pop' });
+    const doc = this.viewDoc;
+    const win = this.viewWin;
+    const pop = doc.body.createDiv({ cls: 'bm-anno-pop' });
     pop.setAttribute('role', 'dialog');
-    /* 浮层挂 document.body，继承不到 .bamboo-reader-view 上的竹青变量：
+    /* 浮层挂视图所属 document.body，继承不到 .bamboo-reader-view 上的竹青变量：
        --bm-bamboo 为空会让保存按钮背景失效、--background-primary 又是深色 → 按钮隐形。
        显式把视图上的主题变量复制到浮层，保证配色与用户滑块一致。 */
-    const viewStyle = getComputedStyle(this.containerEl);
+    const viewStyle = win.getComputedStyle(this.containerEl);
     for (const v of ['--bm-hue', '--bm-lightness-offset', '--bm-bamboo', '--bm-bamboo-deep', '--bm-bamboo-light', '--bm-bamboo-pale']) {
       const val = viewStyle.getPropertyValue(v).trim();
       if (val) pop.style.setProperty(v, val);
@@ -1284,12 +1294,12 @@ export class BambooReaderView extends ItemView {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save.click(); }
     });
 
-    document.body.appendChild(pop);
+    doc.body.appendChild(pop);
     /* 定位：以右键点为锚，超出视口则回收（fixed 挂 body，避免容器 transform 干扰） */
     const reposition = (): void => {
       if (!pop.isConnected) return;
       const r = pop.getBoundingClientRect();
-      const vw = window.innerWidth, vh = window.innerHeight;
+      const vw = win.innerWidth, vh = win.innerHeight;
       let left = x, top = y;
       if (left + r.width > vw - 8) left = Math.max(8, vw - r.width - 8);
       if (top + r.height > vh - 8) top = Math.max(8, vh - r.height - 8);
@@ -1297,13 +1307,13 @@ export class BambooReaderView extends ItemView {
       pop.style.top = top + 'px';
     };
     reposition();
-    window.requestAnimationFrame(reposition);
+    win.requestAnimationFrame(reposition);
     this._annoPop = pop;
 
     /* 不用外部 mousedown 关闭浮层：Obsidian 里 mousedown(capture) 常在菜单/浮层点击时
        先于 click 触发，容易把浮层提前移除、导致「保存」按钮 click 落空（批注写不进去）。
        只保留取消 / 保存 / Esc 三个明确出口。 */
-    window.setTimeout(() => input.focus(), 0);
+    win.setTimeout(() => input.focus(), 0);
   }
 
   /**
@@ -1347,8 +1357,10 @@ export class BambooReaderView extends ItemView {
 
   /** 在正文里把 needle 的每处出现包成 <mark.bm-anno-hl>（跨行内元素时按文本节点分段） */
   private highlightTextInBody(body: HTMLElement, needle: string): void {
+    // Range/TreeWalker/元素必须与 body 属于同一 document，否则跨 document 会抛 WrongDocumentError
+    const doc = body.doc ?? body.ownerDocument;
     /* 1. 收集正文纯文本，并记录每个文本节点在拼接串里的区间 */
-    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    const walker = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT);
     const nodes: Array<{ n: Text; s: number; e: number }> = [];
     let full = '';
     let cur: Node | null;
@@ -1372,12 +1384,13 @@ export class BambooReaderView extends ItemView {
         const ls = Math.max(hs, r.s) - r.s;
         const le = Math.min(he, r.e) - r.s;
         if (le <= ls) continue;
-        const range = document.createRange();
+        const range = doc.createRange();
         range.setStart(r.n, ls);
         range.setEnd(r.n, le);
-        /* 用 Obsidian 全局 createEl 而非 document.createElement（官方 prefer-create-el 审核规则）。
-           这里需要的是脱离 document 的独立元素，故不能用 body.createEl。 */
-        const mark = createEl('mark', { cls: 'bm-anno-hl' });
+        /* 用 body 所属 document 创建元素，保证 surroundContents 不跨 document；
+           这里需要的是脱离 DOM 的独立元素，故不能用 body.createEl。 */
+        const mark = doc.createElement('mark');
+        mark.className = 'bm-anno-hl';
         mark.setAttribute('data-quote', needle);
         mark.setAttribute('title', '点击定位到批注');
         try { range.surroundContents(mark); } catch { /* 兜底：分段失败则该段不高亮 */ }
@@ -1550,9 +1563,11 @@ export class BambooReaderView extends ItemView {
   /** 弹出导出菜单：收起态一行，展开态内联取色面板（无系统对话框） */
   private showSelectionExportMenu(x: number, y: number, text: string): void {
     this.closeSelectionExportMenu();
-    /* 菜单挂 document.body：position:fixed 若落在 ItemView 容器里，
+    const doc = this.viewDoc;
+    const win = this.viewWin;
+    /* 菜单挂视图所属 document.body：position:fixed 若落在 ItemView 容器里，
        容器的 transform/contain 会让 fixed 相对容器定位，clientX/clientY 就对不上鼠标。 */
-    const menu = document.body.createDiv({ cls: 'bm-sel-export-menu' });
+    const menu = doc.body.createDiv({ cls: 'bm-sel-export-menu' });
     menu.setAttribute('role', 'menu');
 
     const setPaper = (hex: string): void => {
@@ -1799,22 +1814,22 @@ export class BambooReaderView extends ItemView {
 
     const reposition = (): void => {
       const r = menu.getBoundingClientRect();
-      menu.style.left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8)) + 'px';
+      menu.style.left = Math.max(8, Math.min(x, win.innerWidth - r.width - 8)) + 'px';
       // 面板展开变高后向上翻转，避免超出视口底部
-      menu.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + 'px';
+      menu.style.top = Math.max(8, Math.min(y, win.innerHeight - r.height - 8)) + 'px';
     };
     colorBtn.addEventListener('click', () => {
       texturePanel.classList.remove('is-open');
       panel.classList.toggle('is-open');
-      window.requestAnimationFrame(reposition);
+      win.requestAnimationFrame(reposition);
     });
     textureBtn.addEventListener('click', () => {
       panel.classList.remove('is-open');
       texturePanel.classList.toggle('is-open');
-      window.requestAnimationFrame(reposition);
+      win.requestAnimationFrame(reposition);
     });
 
-    document.body.appendChild(menu);
+    doc.body.appendChild(menu);
     reposition();
     this._selExportMenu = menu;
 
@@ -1830,8 +1845,8 @@ export class BambooReaderView extends ItemView {
     };
     this._selMenuOutside = onOutside;
     this._selMenuKey = onKey;
-    document.addEventListener('mousedown', onOutside, true);
-    document.addEventListener('keydown', onKey, true);
+    this.viewDoc.addEventListener('mousedown', onOutside, true);
+    this.viewDoc.addEventListener('keydown', onKey, true);
   }
 
   /** 生成固定风格宣纸分享卡，按动作写盘/复制 */
@@ -1910,10 +1925,10 @@ export class BambooReaderView extends ItemView {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         mask.remove();
-        document.removeEventListener('keydown', onKey);
+        this.viewDoc.removeEventListener('keydown', onKey);
       }
     };
-    document.addEventListener('keydown', onKey);
+    this.viewDoc.addEventListener('keydown', onKey);
   }
 
   /* ── 内部链接拦截 ── */
@@ -2124,13 +2139,13 @@ export class BambooReaderView extends ItemView {
       const exit = (e: KeyboardEvent) => {
         if (e.key === 'Escape' && this._focusMode) {
           this.toggleFocusMode();
-          document.removeEventListener('keydown', exit);
+          this.viewDoc.removeEventListener('keydown', exit);
         }
       };
-      document.addEventListener('keydown', exit);
+      this.viewDoc.addEventListener('keydown', exit);
       this._focusExitHandler = exit;
     } else if (this._focusExitHandler) {
-      document.removeEventListener('keydown', this._focusExitHandler);
+      this.viewDoc.removeEventListener('keydown', this._focusExitHandler);
       this._focusExitHandler = null;
     }
   }

@@ -12,11 +12,21 @@ import type { PaperTexture } from '../utils/paperTexture';
 declare const activeDocument: Document;
 
 /** 向所有已打开的插件 iframe 广播消息（主复盘/画中卷/归档/模块共用 .bamboo-review-frame） */
-function broadcastToReviewFrames(message: Record<string, unknown>): void {
+function broadcastToReviewFrames(app: App, message: Record<string, unknown>): void {
   try {
-    activeDocument.querySelectorAll<HTMLIFrameElement>('.bamboo-review-frame').forEach((frame) => {
-      frame.contentWindow?.postMessage(message, '*');
+    // 手机 Native interface 下设置页/侧边栏可能各自在独立 document，
+    // 只扫 activeDocument 会漏掉侧边栏里的视图；逐个 leaf 取所属 document 再去重。
+    const frames = new Set<HTMLIFrameElement>();
+    app.workspace.iterateAllLeaves((leaf) => {
+      const el = leaf?.view?.containerEl;
+      if (!el) return; // 个别 leaf 尚未加载视图时不能中断整次广播
+      const doc = el.doc ?? el.ownerDocument;
+      if (!doc?.querySelectorAll) return;
+      doc.querySelectorAll<HTMLIFrameElement>('.bamboo-review-frame').forEach((frame) => frames.add(frame));
     });
+    // 兜底：主窗口 document（桌面 popout 等非 leaf 场景）
+    activeDocument?.querySelectorAll<HTMLIFrameElement>('.bamboo-review-frame')?.forEach((frame) => frames.add(frame));
+    frames.forEach((frame) => frame.contentWindow?.postMessage(message, '*'));
   } catch { /* 无活动文档等极端时序：设置已持久化，视图重开后由 app:ready 对齐 */ }
 }
 
@@ -246,7 +256,10 @@ export class PluginSettings extends PluginSettingTab {
   /** 关闭设置面板前补一次落盘 + 目录提交：避免最后一次输入既没落盘也没迁移 */
   hide(): void {
     // Esc 关面板时焦点可能仍在目录输入框，主动 blur 让 bindFolderMigration 的提交跑完。
-    const active = activeDocument.activeElement as HTMLElement | null;
+    // 手机 Native interface 下设置页在独立 document，activeDocument.activeElement 指不到
+    // 这个输入框，必须取设置页自身所属 document 的 activeElement。
+    const doc = this.containerEl.doc ?? this.containerEl.ownerDocument;
+    const active = doc.activeElement as HTMLElement | null;
     if (active && typeof active.blur === 'function') active.blur();
     flushSaveSettings(this.plugin);
     super.hide();
@@ -328,7 +341,7 @@ class OverviewPage extends SettingPage {
       if (work.url) {
         tag.setCssStyles({ cursor: 'pointer' });
         tag.addEventListener('click', () => {
-          window.open(work.url, '_blank');
+          (tag.win ?? window).open(work.url, '_blank');
         });
       }
     });
@@ -637,7 +650,7 @@ class AppearancePage extends SettingPage {
             this.plugin.settings.syncPaletteToObsidian = value;
             scheduleSaveSettings(this.plugin);
             if (!value) ThemeBridge.restoreAllDefaults(); // 关闭时清理所有实例注入的变量
-            broadcastToReviewFrames({
+            broadcastToReviewFrames(this.plugin.app, {
               type: 'theme:syncPaletteEnabled',
               id: 'settings_' + Date.now(),
               payload: { enabled: value },

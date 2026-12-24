@@ -180,6 +180,8 @@ export class AppAPI {
   private saveSettings: () => Promise<void>;
   private iframe: HTMLIFrameElement | null = null;
   private messageHandler: ((event: MessageEvent) => void) | null = null;
+  /** 本实例实际挂载 message 监听的 window 集合，供 bindIframe 补挂与 _finishDetach 对称摘除 */
+  private messageTargets = new Set<Window>();
   /**
    * 市场清单内存缓存（TTL 5 分钟）：主题 / 模块 / 素材三个市场共用。
    * 消除「每次打开面板 / 每次安装卸载」都全量重拉 manifest 的浪费；webview 传 payload.refresh 可绕过。
@@ -736,17 +738,34 @@ export class AppAPI {
     // 幂等重置：此时 iframe 尚未绑定，detach 走「无 iframe → 立即完成」快路径，
     // 没有可等的东西，故显式丢弃返回值（Obsidian 审核 tool 的 no-floating-promises）。
     void this.detach();
+    // 幂等重置：先摘掉可能残留的旧 handler 与旧 targets，再挂新 handler，
+    // 否则旧 detach 未完成时会因 messageTargets 非空而跳过新 handler 的挂载。
+    const oldHandler = this.messageHandler;
+    for (const t of this.messageTargets) {
+      if (oldHandler) t.removeEventListener('message', oldHandler);
+    }
+    this.messageTargets.clear();
     this.messageHandler = (event: MessageEvent) => {
       void this.onMessage(event);
     };
-    // bridge.js 的 postMessage 目标是 window.parent（主 Obsidian 窗口）。
+    // bridge.js 的 postMessage 目标是 window.parent（宿主窗口）。
     // Obsidian 多窗口/右侧栏 dock 下 window.parent 可能与 activeDocument.defaultView
     // 不是同一对象，故同时在两者上监听，确保 app:ready 等消息一定被收到。
-    const targets = new Set<Window | null>([activeDocument.defaultView, window]);
-    for (const t of targets) {
-      if (t) t.addEventListener('message', this.messageHandler);
-    }
+    // 手机 Native interface 下侧边栏可能跑在独立 web view，此时 iframe 的 parent
+    // 是侧边栏 window（与主窗口不同），在 startListening 阶段尚拿不到，由 bindIframe 补挂。
+    this._listenMessages([activeDocument.defaultView, window]);
     this.disposed = false; // 重新 attach 后恢复可扫描状态（detach 已置 true）
+  }
+
+  /** 向给定 window 挂载 message 监听并记账（去重，供 _finishDetach 对称摘除） */
+  private _listenMessages(targets: Array<Window | null | undefined>): void {
+    if (!this.messageHandler) return;
+    for (const t of targets) {
+      if (t && !this.messageTargets.has(t)) {
+        t.addEventListener('message', this.messageHandler);
+        this.messageTargets.add(t);
+      }
+    }
   }
 
   /** 
@@ -755,6 +774,10 @@ export class AppAPI {
    */
   bindIframe(iframe: HTMLIFrameElement): void {
     this.iframe = iframe;
+    // 手机 Native interface 下侧边栏独立 web view 的 window 与主窗口不同，
+    // bridge.js 以 iframe.contentWindow.parent 为目标并校验 event.source，
+    // 不补挂这里就收不到 app:ready 与 detach 的落盘回执（最坏丢最后一次编辑）。
+    this._listenMessages([iframe.contentWindow?.parent]);
     this.themeBridge.attachIframe(iframe);
     // iframe 一旦绑定即主动推一次当前主题，确保画中卷/归档等独立视图首屏即跟随。
     // 带上 currentPalette（主视图已同步的手动调色），使独立视图首屏即跟随色相/明度，
@@ -777,10 +800,13 @@ export class AppAPI {
     this.disposed = true;
     const iframe = this.iframe;
     const cw = iframe?.contentWindow;
+    // 捕获本次 detach 对应的 handler：startListening 会在 detach 未完成时同步重建监听，
+    // 收尾只能摘本次的旧 handler，绝不能误摘新 handler。
+    const handlerAtDetach = this.messageHandler;
 
     // iframe 不存在（从未挂载 / 已被销毁）：无事可等，直接清理
     if (!iframe || !cw) {
-      this._finishDetach();
+      this._finishDetach(handlerAtDetach);
       return Promise.resolve();
     }
 
@@ -791,7 +817,7 @@ export class AppAPI {
         settled = true;
         window.clearTimeout(timer);
         this._detachResolve = null;
-        this._finishDetach();
+        this._finishDetach(handlerAtDetach);
         resolve();
       };
 
@@ -805,17 +831,21 @@ export class AppAPI {
   }
 
   /** detach 的收尾动作（等回执超时后同样走这里）：摘监听、清 iframe 引用 */
-  private _finishDetach(): void {
-    const handler = this.messageHandler;
-    this.messageHandler = null;
+  private _finishDetach(handler: ((event: MessageEvent) => void) | null = this.messageHandler): void {
+    const sameHandler = this.messageHandler === handler;
+    // 立即快照并清空：只有 handler 未被重建时才动 messageTargets
+    const targets = sameHandler ? Array.from(this.messageTargets) : [];
+    if (sameHandler) {
+      this.messageHandler = null;
+      this.messageTargets.clear();
+    }
     const iframe = this.iframe;
     this.themeBridge.detachIframe();
 
     window.setTimeout(() => {
       try {
-        const targets = new Set<Window | null>([activeDocument.defaultView, window]);
         for (const t of targets) {
-          if (t && handler) t.removeEventListener('message', handler);
+          if (handler) t.removeEventListener('message', handler);
         }
       } catch { /* 文档已销毁（插件卸载 / 窗口关闭）则忽略 */ }
       // 只有仍是同一个 iframe 才清空：期间视图可能被重新打开并绑定了新 iframe

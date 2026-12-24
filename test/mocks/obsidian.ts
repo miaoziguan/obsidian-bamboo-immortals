@@ -273,6 +273,13 @@ export class PluginSettingTab {
   hide(): void {}
 }
 
+export class ItemView {
+  containerEl: any = {
+    addClass() {}, empty() {}, createEl() { return {}; }, createDiv() { return {}; },
+  };
+  constructor(_leaf?: any) {}
+}
+
 /** 构造一个挂载了 MemoryAdapter 的伪 App */
 export function createMockApp() {
   const adapter = new MemoryAdapter();

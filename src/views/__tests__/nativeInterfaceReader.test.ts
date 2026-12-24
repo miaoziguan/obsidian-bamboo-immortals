@@ -20,27 +20,48 @@ describe('BambooReaderView 独立 document 适配', () => {
     expect(view.viewWin).toBe(sidebarWin);
   });
 
-  it('highlightTextInBody 全部使用 body.doc，不碰全局 document', () => {
+  it('highlightTextInBody 用 body.doc 建 Range/TreeWalker、用 body.createEl 建 mark', () => {
     (globalThis as any).NodeFilter = { SHOW_TEXT: 4 };
     const view = Object.create(BambooReaderView.prototype);
-    const mark: any = { className: '', setAttribute: vi.fn() };
+    const mark: any = { className: '', setAttribute: vi.fn(), remove: vi.fn() };
     const range: any = { setStart: vi.fn(), setEnd: vi.fn(), surroundContents: vi.fn() };
     const textNode: any = { data: '你好世界', parentElement: null };
     const walker: any = { nextNode: vi.fn().mockReturnValueOnce(textNode).mockReturnValue(null) };
     const doc: any = {
       createTreeWalker: vi.fn(() => walker),
       createRange: vi.fn(() => range),
-      createElement: vi.fn(() => mark),
     };
-    const body: any = { doc, ownerDocument: doc };
+    const body: any = {
+      doc,
+      ownerDocument: doc,
+      createEl: vi.fn((_tag: string, opts: any) => { mark.className = opts.cls; return mark; }),
+    };
 
     view.highlightTextInBody(body, '世界');
     expect(doc.createTreeWalker).toHaveBeenCalledWith(body, expect.anything());
     expect(doc.createRange).toHaveBeenCalledTimes(1);
-    expect(doc.createElement).toHaveBeenCalledWith('mark');
+    expect(body.createEl).toHaveBeenCalledWith('mark', { cls: 'bm-anno-hl' });
     expect(mark.className).toBe('bm-anno-hl');
     expect(range.setStart).toHaveBeenCalledWith(textNode, 2);
     expect(range.setEnd).toHaveBeenCalledWith(textNode, 4);
     expect(range.surroundContents).toHaveBeenCalledWith(mark);
+    expect(mark.remove).not.toHaveBeenCalled();
+  });
+
+  it('包围失败时摘除临时 mark，不留空高亮节点', () => {
+    (globalThis as any).NodeFilter = { SHOW_TEXT: 4 };
+    const view = Object.create(BambooReaderView.prototype);
+    const mark: any = { className: '', setAttribute: vi.fn(), remove: vi.fn() };
+    const range: any = {
+      setStart: vi.fn(), setEnd: vi.fn(),
+      surroundContents: vi.fn(() => { throw new Error('cross-document'); }),
+    };
+    const textNode: any = { data: '你好世界', parentElement: null };
+    const walker: any = { nextNode: vi.fn().mockReturnValueOnce(textNode).mockReturnValue(null) };
+    const doc: any = { createTreeWalker: vi.fn(() => walker), createRange: vi.fn(() => range) };
+    const body: any = { doc, ownerDocument: doc, createEl: vi.fn(() => mark) };
+
+    expect(() => view.highlightTextInBody(body, '世界')).not.toThrow();
+    expect(mark.remove).toHaveBeenCalledTimes(1);
   });
 });

@@ -54,8 +54,8 @@ describe('PluginSettings 多 document 适配', () => {
   it('切换「调色同步」时广播覆盖侧边栏独立 document 中的 iframe', async () => {
     const mainFrame = { contentWindow: { postMessage: vi.fn() } };
     const sidebarFrame = { contentWindow: { postMessage: vi.fn() } };
-    const mainDoc = { querySelectorAll: () => [mainFrame] };
-    const sidebarDoc = { querySelectorAll: () => [sidebarFrame] };
+    const mainDoc = { body: { findAll: () => [mainFrame] } };
+    const sidebarDoc = { body: { findAll: () => [sidebarFrame] } };
     (globalThis as any).activeDocument = mainDoc;
     (globalThis as any).window = {
       setTimeout: (fn: () => void, ms?: number) => setTimeout(fn, ms),
@@ -67,8 +67,8 @@ describe('PluginSettings 多 document 适配', () => {
       iterateAllLeaves: (cb: any) => {
         cb({}); // 尚未加载视图的 leaf：不能中断整次广播
         cb({ view: {} });
-        cb({ view: { containerEl: { doc: mainDoc, ownerDocument: mainDoc } } });
-        cb({ view: { containerEl: { doc: sidebarDoc, ownerDocument: sidebarDoc } } });
+        cb({ view: { containerEl: mainDoc.body } });
+        cb({ view: { containerEl: sidebarDoc.body } });
       },
     };
 

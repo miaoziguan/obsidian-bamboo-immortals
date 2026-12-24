@@ -1387,13 +1387,12 @@ export class BambooReaderView extends ItemView {
         const range = doc.createRange();
         range.setStart(r.n, ls);
         range.setEnd(r.n, le);
-        /* 用 body 所属 document 创建元素，保证 surroundContents 不跨 document；
-           这里需要的是脱离 DOM 的独立元素，故不能用 body.createEl。 */
-        const mark = doc.createElement('mark');
-        mark.className = 'bm-anno-hl';
+        /* 用 body.createEl 建同 document 的元素，既满足官方 prefer-create-el 规则，
+           也保证 surroundContents 不跨 document；createEl 会先挂到 body，失败时须摘除。 */
+        const mark = body.createEl('mark', { cls: 'bm-anno-hl' });
         mark.setAttribute('data-quote', needle);
         mark.setAttribute('title', '点击定位到批注');
-        try { range.surroundContents(mark); } catch { /* 兜底：分段失败则该段不高亮 */ }
+        try { range.surroundContents(mark); } catch { mark.remove(); }
       }
     }
     }

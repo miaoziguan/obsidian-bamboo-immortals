@@ -15,17 +15,15 @@ declare const activeDocument: Document;
 function broadcastToReviewFrames(app: App, message: Record<string, unknown>): void {
   try {
     // 手机 Native interface 下设置页/侧边栏可能各自在独立 document，
-    // 只扫 activeDocument 会漏掉侧边栏里的视图；逐个 leaf 取所属 document 再去重。
+    // 只扫 activeDocument 会漏掉侧边栏里的视图；逐个 leaf 在自己的容器里查找再去重。
     const frames = new Set<HTMLIFrameElement>();
     app.workspace.iterateAllLeaves((leaf) => {
       const el = leaf?.view?.containerEl;
-      if (!el) return; // 个别 leaf 尚未加载视图时不能中断整次广播
-      const doc = el.doc ?? el.ownerDocument;
-      if (!doc?.querySelectorAll) return;
-      doc.querySelectorAll<HTMLIFrameElement>('.bamboo-review-frame').forEach((frame) => frames.add(frame));
+      if (!el?.findAll) return; // 个别 leaf 尚未加载视图时不能中断整次广播
+      el.findAll('.bamboo-review-frame').forEach((frame) => frames.add(frame as HTMLIFrameElement));
     });
     // 兜底：主窗口 document（桌面 popout 等非 leaf 场景）
-    activeDocument?.querySelectorAll<HTMLIFrameElement>('.bamboo-review-frame')?.forEach((frame) => frames.add(frame));
+    activeDocument?.body?.findAll?.('.bamboo-review-frame')?.forEach((frame) => frames.add(frame as HTMLIFrameElement));
     frames.forEach((frame) => frame.contentWindow?.postMessage(message, '*'));
   } catch { /* 无活动文档等极端时序：设置已持久化，视图重开后由 app:ready 对齐 */ }
 }

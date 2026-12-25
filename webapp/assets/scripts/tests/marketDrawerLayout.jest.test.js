@@ -26,6 +26,14 @@ describe('素材市场抽屉：固定宽度内的排版', () => {
     expect(drawer).not.toMatch(/background:\s*var\(--card-bg/);
   });
 
+  test('筛选条固定不滚动：与搜索条同为抽屉的 flex 非伸缩子项', () => {
+    const bar = ruleOf('.bm-market-filterbar');
+    expect(bar).toMatch(/flex:\s*0 0 auto/);
+    expect(ruleOf('.bm-market-searchbar')).toMatch(/flex:\s*0 0 auto/);
+    expect(ruleOf('.bm-market-body')).toMatch(/overflow-y:\s*auto/);
+    expect(ruleOf('.bm-market-filters')).toMatch(/margin:\s*0;/);
+  });
+
   test('筛选 chips 可换行，末尾项不再被 overflow 裁掉', () => {
     const filters = ruleOf('.bm-market-filters');
     expect(filters).toMatch(/display:\s*flex/);

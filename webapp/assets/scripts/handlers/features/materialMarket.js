@@ -106,9 +106,12 @@ export const MaterialMarket = {
         '<button type="button" class="bm-market-search-clear" aria-label="清空搜索" title="清空搜索" hidden>×</button>' +
         '<span class="bm-market-result-count" aria-live="polite"></span>' +
       '</div>' +
+      // 形态筛选条同搜索条：常驻在 head/body 之间，不随清单滚动，滚动素材时随时可切形态。
+      '<div class="bm-market-filterbar"></div>' +
       '<div class="bm-market-body"><div class="market-loading">正在从竹林素材市场加载…</div></div>';
     wrap.appendChild(drawer);
     this._drawer = drawer;
+    this._filterEl = drawer.querySelector('.bm-market-filterbar');
     this._bodyEl = drawer.querySelector('.bm-market-body');
     // 刷新：绕过宿主 TTL 缓存强制重拉清单（作者更新后立即看到「可更新」）
     drawer.querySelector('.bm-market-refresh').addEventListener('click', () => {
@@ -235,7 +238,7 @@ export const MaterialMarket = {
 
   /** chips 点击 → 切换形态筛选并重绘（筛选态仅本次会话有效，不做持久化） */
   _bindTypeChips(list) {
-    this._bodyEl.querySelectorAll('.bm-market-chip').forEach((btn) => {
+    (this._filterEl || this._bodyEl).querySelectorAll('.bm-market-chip').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const t = btn.getAttribute('data-type') || '';
@@ -255,14 +258,14 @@ export const MaterialMarket = {
     // 文本统一转义：原实现 name/author 未转义，新增 series 入 DOM 时一并补上
     const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     // 形态 chips 数量基于全量清单（搜索不该改变「各形态共有多少」的可选项计数）
-    const chips = this._typeChipsHtml(all);
+    if (this._filterEl) this._filterEl.innerHTML = this._typeChipsHtml(all);
     // 形态筛选 + 搜索 AND 组合，再按 series 分组（分组主轴仍是 series）
     const view = this._filterMaterials(all, this._query, this._typeFilter);
     // 结果计数常驻可见（行业契约：筛选后必须能看到结果数，避免「素材变少」被误读成数据丢失）
     const countEl = this._drawer && this._drawer.querySelector('.bm-market-result-count');
     if (countEl) countEl.textContent = (this._query || this._typeFilter) ? ('找到 ' + view.length + ' 个') : ('共 ' + view.length + ' 个');
     if (!view.length) {
-      this._bodyEl.innerHTML = chips +
+      this._bodyEl.innerHTML =
         '<div class="market-empty">没有匹配的素材<button type="button" class="bm-market-clear-all">清除筛选</button></div>';
       this._bindTypeChips(all);
       const clearEmpty = this._bodyEl.querySelector('.bm-market-clear-all');
@@ -343,7 +346,7 @@ export const MaterialMarket = {
           '<div class="market-list">' + cards + '</div>' +
         '</div>';
     }).join('');
-    this._bodyEl.innerHTML = chips + groups;
+    this._bodyEl.innerHTML = groups;
     // 形态 chips 点击 → 切换筛选并重绘
     this._bindTypeChips(all);
 

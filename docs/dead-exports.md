@@ -25,7 +25,7 @@
 > 扫描：webapp JS(排除 tests) + src TS(排除 __tests__) + 根 main.ts（插件入口）；排除 TS type/interface/declare。
 > 判定：生产代码零消费者（标识符 + 引号内字符串键）即记为死导出。非单词名($/$$)用专用边界。
 
-**零消费者运行时导出合计：86**
+**零消费者运行时导出合计：81**
 
 | 导出名 | 状态 | 内部/测试引用 |
 |---|---|---|
@@ -107,12 +107,7 @@
 | `parseSemver` | 内部使用(冗余export) | 内部:4 测试:1 |
 | `initShadow` | 内部使用(冗余export) | 内部:3 测试:1 | 重导出
 | `ToastManager` | 内部使用(冗余export) | 内部:1 测试:0 |
-| `CACHE_KEY` | 内部使用(冗余export) | 内部:3 测试:0 |
-| `CACHE_TTL` | 内部使用(冗余export) | 内部:1 测试:0 |
-| `clearCache` | 内部使用(冗余export) | 内部:2 测试:0 |
-| `readCache` | 内部使用(冗余export) | 内部:1 测试:0 |
-| `WEATHER_ICONS` | 内部使用(冗余export) | 内部:5 测试:0 |
-| `WEATHER_LABELS` | 内部使用(冗余export) | 内部:2 测试:0 |
-| `writeCache` | 内部使用(冗余export) | 内部:2 测试:0 |
+| `WEATHER_ICONS` | 内部使用(冗余export) | 内部:6 测试:0 |
+| `WEATHER_LABELS` | 内部使用(冗余export) | 内部:3 测试:0 |
 | `wttrCodeToType` | 内部使用(冗余export) | 内部:1 测试:0 |
 <!-- AUTO-GENERATED:dead-exports END -->

@@ -49,6 +49,7 @@ export const ALL_MESSAGE_TYPES = [
   'app:readVaultFile',
   'app:readLocalFile',
   'app:proxyAudioUrl',
+  'app:fetchWeather', // 头部天气：宿主 requestUrl 代拉国内免注册源（iframe 源为 null/app:// 会被 CORS 拦）
   'app:aiImproveGoal',
   'app:aiRefineGoalPlan', // 画中卷目标规划卡：AI 细化目标名 → 可量化子项
   // 布局板块：侧边栏 ↔ 中央工作区迁移 + 折叠/展开右侧栏为多列腾宽

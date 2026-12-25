@@ -28,7 +28,7 @@ function setup() {
   MaterialMarket = mod.MaterialMarket;
   const mm = Object.create(MaterialMarket);
   Object.assign(mm, {
-    _ctrl: {}, _wrap: wrap, _drawer: null, _bodyEl: null,
+    _ctrl: {}, _wrap: wrap, _drawer: null, _filterEl: null, _bodyEl: null,
     _query: '', _typeFilter: '', _allMaterials: [], _searchTimer: 0,
     _collapsed: {}, _installed: {}, _installedVersions: {},
   });
@@ -138,6 +138,32 @@ describe('素材市场搜索：DOM 与交互', () => {
       expect(clear.hidden).toBe(true);
       expect(mm._bodyEl.querySelectorAll('.market-card')).toHaveLength(3);
     } finally { jest.useRealTimers(); cleanup(); }
+  });
+
+  test('形态筛选条独立于 body（不随清单滚动），点击 chip 仍正确切换筛选', () => {
+    const { mm, cleanup } = setup();
+    try {
+      const d = mm._drawer;
+      mm._renderMarketBody(MATERIALS);
+      const chips = d.querySelector('.bm-market-filters');
+      expect(chips).not.toBeNull();
+      expect(mm._filterEl.contains(chips)).toBe(true);
+      expect(mm._bodyEl.contains(chips)).toBe(false);   // 关键：不在滚动区内
+      expect(chips.compareDocumentPosition(mm._bodyEl) & window.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+      const paper = d.querySelector('.bm-market-chip[data-type="paper"]');
+      expect(paper.getAttribute('aria-pressed')).toBe('false');
+      paper.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      expect(mm._typeFilter).toBe('paper');
+      expect(d.querySelector('.bm-market-chip[data-type="paper"]').getAttribute('aria-pressed')).toBe('true');
+      expect(mm._bodyEl.querySelectorAll('.market-card')).toHaveLength(2);
+
+      // 零结果时 chips 仍固定在 body 外
+      mm._query = '不存在';
+      mm._renderMarketBody(MATERIALS);
+      expect(mm._bodyEl.querySelector('.bm-market-filters')).toBeNull();
+      expect(mm._filterEl.querySelector('.bm-market-filters')).not.toBeNull();
+    } finally { cleanup(); }
   });
 
   test('零结果时显示空状态与「清除筛选」按钮，点击恢复全量', () => {

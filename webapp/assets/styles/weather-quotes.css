@@ -158,14 +158,11 @@
     box-shadow: var(--focus-ring);
 }
 
-/* 加载/失败状态 */
+/* 加载状态（失败态改为节气降级，不再使用红色错误样式） */
 .weather-core .weather-loading {
     font-size: var(--type-sm);
     opacity: 0.55;
     animation: weather-pulse 1.2s ease-in-out infinite;
-}
-.weather-failed {
-    gap: var(--space-3);
 }
 @keyframes weather-pulse {
     0%, 100% { opacity: 0.35; }

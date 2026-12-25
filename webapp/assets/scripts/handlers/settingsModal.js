@@ -36,7 +36,7 @@ export const SettingsModal = {
                     <div class="settings-item">
                         <div class="settings-item-info">
                             <div class="settings-item-label">显示天气</div>
-                            <div class="settings-item-desc">在页面头部显示当前天气，数据来源 Open-Meteo，免注册</div>
+                            <div class="settings-item-desc">在页面头部显示当前天气；免注册，未填城市时默认北京，不可用时降级为节气（数据源：uapis.cn / Open-Meteo，CC BY 4.0）</div>
                         </div>
                         <label class="toggle-switch">
                             <input type="checkbox" ${store.state.ui.weatherEnabled ? 'checked' : ''} data-action="settings-toggle-weather">
@@ -46,11 +46,11 @@ export const SettingsModal = {
                     <div class="settings-item">
                         <div class="settings-item-info">
                             <div class="settings-item-label">默认城市</div>
-                            <div class="settings-item-desc">天气显示的默认城市，重启后保留</div>
+                            <div class="settings-item-desc">手动填写的城市为唯一依据，留空则默认北京；重启后保留</div>
                         </div>
                         <input type="text" id="defaultCityInput" class="form-input" style="max-width:180px;"
                             value="${HTMLUtils.escapeHtmlAttr(store.state.ui.weatherCity || '')}"
-                            placeholder="城市名，回车保存">
+                            placeholder="城市名，留空默认北京">
                     </div>
                     <div class="settings-item">
                         <div class="settings-item-info">

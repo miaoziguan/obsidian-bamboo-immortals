@@ -4,6 +4,7 @@ import { byId, eventInTargets } from '../utils/domRef.js';
 //   - 展开：☀️ 28° 多云 · 18°~29° · 湿度 52% · 北京
 //     · 单击空白处（非城市名）→ 刷新天气
 //     · 双击城市名 → 进入内联编辑
+//   - 全部数据源失败：不显示 ⚠，降级显示节气/物候（🌿 霜降 · 草木黄落，蛰虫咸俯），点击重试
 export const WeatherRenderer = {
     _expanded: false,
     _lastData: null,
@@ -20,6 +21,8 @@ export const WeatherRenderer = {
     async refresh(forceRefresh) {
         const widget = byId('weatherWidget');
         if (!widget) return;
+
+        if (this._retryTimer) { clearTimeout(this._retryTimer); this._retryTimer = null; }
 
         if (typeof store !== 'undefined' && store.state && store.state.ui && !store.state.ui.weatherEnabled) {
             widget.hidden = true;
@@ -40,36 +43,86 @@ export const WeatherRenderer = {
         widget.ondblclick = null;
 
         if (typeof WeatherService === 'undefined') {
-            this._renderFailed(widget, '天气组件未加载');
+            this._renderSolar(widget);
             return;
         }
 
         try {
             const data = await WeatherService.getWeather({ forceRefresh: !!forceRefresh });
             if (!data) {
-                this._renderFailed(widget, '获取失败');
+                // 失败进节气态时清掉旧数据，避免取消编辑后恢复出过期/旧城市的天气
+                this._lastData = null;
+                if (this._retryTimer) { clearTimeout(this._retryTimer); this._retryTimer = null; }
+                this._renderSolar(widget);
                 return;
             }
             this._lastData = data;
             this._renderNormal(widget, data);
         } catch (e) {
-            this._renderFailed(widget, '获取失败');
+            this._lastData = null;
+            this._renderSolar(widget);
         }
     },
 
-    _renderFailed(widget, msg) {
+    /** 全源失败时的氛围降级：本地节气 + 物候，不编造温度、不露红色错误态 */
+    _renderSolar(widget) {
+        const summary = (typeof WeatherService !== 'undefined')
+            ? WeatherService.formatSummary(null)
+            : { icon: '🌿', label: '节气' };
+        const detail = (typeof WeatherService !== 'undefined')
+            ? WeatherService.formatDetail(null)
+            : { phrase: '' };
+        const esc = (s) => (typeof HTMLUtils !== 'undefined' && HTMLUtils.escapeHtml)
+            ? HTMLUtils.escapeHtml(String(s == null ? '' : s)) : String(s == null ? '' : s);
+        const hint = '天气暂不可用，点此重试';
+        widget.classList.remove('weather-widget-error');
+        widget.setAttribute('aria-label', summary.label + ' · ' + detail.phrase + '，' + hint);
+        widget.title = '天气暂不可用 · 点击展开区重试 · 双击设置城市';
         widget.innerHTML =
-            '<div class="weather-core weather-failed">' +
-                '<span class="weather-icon">⚠</span>' +
-                '<span class="weather-temp">' + msg + '</span>' +
+            '<div class="weather-core">' +
+                '<span class="weather-icon" aria-hidden="true">' + summary.icon + '</span>' +
+                '<span class="weather-temp">' + esc(summary.label) + '</span>' +
+            '</div>' +
+            '<div class="weather-expand">' +
+                '<span class="weather-meta">' + esc(detail.phrase) + '</span>' +
+                '<span class="weather-sep">·</span>' +
+                '<span class="weather-label">' + esc(hint) + '</span>' +
             '</div>';
-        widget.setAttribute('aria-label', '天气' + msg);
-        widget.title = msg + '，点击重试';
-        widget.classList.add('weather-widget-error');
+        if (this._expanded) widget.classList.add('weather-open');
         const self = this;
         widget.onclick = function(ev) {
-            if (ev) ev.stopPropagation();
-            self.refresh(true);
+            if (!ev) return;
+            const target = ev.target;
+            if (target) {
+                if (target.closest && target.closest('input')) return;
+                if (target.closest && target.closest('button')) return;
+            }
+            ev.stopPropagation();
+            if (ev.detail >= 2) return;
+            if (target && target.closest && target.closest('.weather-expand')) {
+                // 正在编辑城市时不吃掉点击，避免刷新把未保存的输入冲掉
+                if (widget.querySelector('.weather-city-inline')) return;
+                // 延迟重试：给双击留窗口（双击改城市时取消重试，避免第一次点击先把组件重绘掉）
+                if (self._retryTimer) clearTimeout(self._retryTimer);
+                self._retryTimer = setTimeout(function() {
+                    self._retryTimer = null;
+                    self.refresh(true);
+                }, 240);
+            } else {
+                self._toggleExpand(widget);
+            }
+        };
+        // 节气态同样允许双击改城市（手填是唯一真理，天气失败时也必须能改）
+        widget.ondblclick = function(ev) {
+            if (!ev) return;
+            const target = ev.target;
+            if (target) {
+                if (target.closest && target.closest('input')) return;
+                if (target.closest && target.closest('button')) return;
+            }
+            ev.stopPropagation();
+            if (self._retryTimer) { clearTimeout(self._retryTimer); self._retryTimer = null; }
+            self._showCityEditor(widget);
         };
     },
 
@@ -77,26 +130,36 @@ export const WeatherRenderer = {
         const summary = WeatherService.formatSummary(data);
         const d = WeatherService.formatDetail(data);
 
+        const alertText = d.alert ? d.alert.text : '';
         widget.classList.remove('weather-widget-error');
-        widget.setAttribute('aria-label', summary.label + ' ' + summary.temperature + '度');
+        widget.setAttribute('aria-label', summary.label + ' ' + summary.temperature + '度' +
+            (d.umbrella ? '，建议带伞' : '') + (alertText ? '，' + alertText : ''));
         widget.title = '点击展开 · 双击城市名切换城市 · 展开态空白处点击刷新';
 
         const hasRange = (d.tempMin !== null && d.tempMin !== undefined);
         const hasHumidity = (d.humidity !== undefined && d.humidity !== null);
         const city = (d.cityName && String(d.cityName).trim()) ? String(d.cityName).trim() : '';
+        const esc = (s) => (typeof HTMLUtils !== 'undefined' && HTMLUtils.escapeHtml)
+            ? HTMLUtils.escapeHtml(String(s == null ? '' : s)) : String(s == null ? '' : s);
+        const escAttr = (s) => (typeof HTMLUtils !== 'undefined' && HTMLUtils.escapeHtmlAttr)
+            ? HTMLUtils.escapeHtmlAttr(String(s == null ? '' : s)) : String(s == null ? '' : s);
 
-        // 核心（始终显示）
+        // 核心（始终显示）：雨雪雷或官方预警时加一枚小角标，收起态也能看见
         const coreHtml =
             '<span class="weather-icon" aria-hidden="true">' + summary.icon + '</span>' +
-            '<span class="weather-temp">' + summary.temperature + '°</span>';
+            '<span class="weather-temp">' + summary.temperature + '°</span>' +
+            (d.umbrella ? '<span class="weather-icon" aria-hidden="true" title="出门带伞">☂</span>' : '') +
+            (d.alert ? '<span class="weather-icon" aria-hidden="true" title="' + escAttr(d.alert.title) + '">⚠</span>' : '');
 
         // 展开部分（横排向右展开）—— 城市在前，不含按钮
         const expandHtml =
-            (city ? '<span class="weather-city" data-role="city-name" title="双击切换城市">' + city + '</span>' : '') +
+            (city ? '<span class="weather-city" data-role="city-name" title="双击切换城市">' + esc(city) + '</span>' : '') +
             '<span class="weather-sep">·</span>' +
-            '<span class="weather-label">' + summary.label + '</span>' +
+            '<span class="weather-label">' + esc(summary.label) + '</span>' +
             (hasRange ? '<span class="weather-sep">·</span><span class="weather-range">' + d.tempMin + '°~' + d.tempMax + '°</span>' : '') +
-            (hasHumidity ? '<span class="weather-sep">·</span><span class="weather-meta">湿度 ' + d.humidity + '%</span>' : '');
+            (hasHumidity ? '<span class="weather-sep">·</span><span class="weather-meta">湿度 ' + d.humidity + '%</span>' : '') +
+            (d.umbrella ? '<span class="weather-sep">·</span><span class="weather-label">带伞</span>' : '') +
+            (alertText ? '<span class="weather-sep">·</span><span class="weather-label" title="' + escAttr(d.alert.title) + '">' + esc(alertText) + '</span>' : '');
 
         widget.innerHTML =
             '<div class="weather-core">' + coreHtml + '</div>' +
@@ -122,6 +185,9 @@ export const WeatherRenderer = {
                 if (button) return;
             }
             ev.stopPropagation();
+            // 双击的第二下（detail=2）不再重复刷新：否则在首击刷新快速成功时
+            // 会再打一次请求，抖动失败还会把已成功的天气打成节气态
+            if (ev.detail >= 2) return;
 
             const core = target.closest && target.closest('.weather-core');
             if (core) {
@@ -132,6 +198,7 @@ export const WeatherRenderer = {
             if (expand) {
                 const cityEl = target.closest && target.closest('[data-role="city-name"]');
                 if (cityEl) return; // 城市名单击不动作（留给双击）
+                if (widget.querySelector('.weather-city-inline')) return; // 编辑中不刷新，避免丢输入
                 self.refresh(true);
                 return;
             }
@@ -177,12 +244,17 @@ export const WeatherRenderer = {
     _showCityEditor(widget) {
         const expand = widget.querySelector('.weather-expand');
         if (!expand) return;
+        // 编辑框在展开区里：先确保展开，否则收起态下双击核心区会把输入框开在不可见区域
+        this._expanded = true;
+        widget.classList.add('weather-open');
         const manualCity = (typeof WeatherService !== 'undefined' && typeof WeatherService.getManualCity === 'function')
             ? WeatherService.getManualCity()
             : '';
 
+        const escAttr = (s) => (typeof HTMLUtils !== 'undefined' && HTMLUtils.escapeHtmlAttr)
+            ? HTMLUtils.escapeHtmlAttr(String(s == null ? '' : s)) : String(s == null ? '' : s);
         expand.innerHTML =
-            '<input type="text" class="weather-city-inline" placeholder="城市名，回车保存" value="' + (manualCity || '') + '" />' +
+            '<input type="text" class="weather-city-inline" placeholder="城市名，回车保存（留空默认北京）" value="' + escAttr(manualCity || '') + '" />' +
             '<span class="weather-actions">' +
                 '<button class="weather-btn weather-btn-active" data-role="submit-city" title="确认" aria-label="确认">' +
                     '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' +
@@ -211,6 +283,7 @@ export const WeatherRenderer = {
         };
         const cancel = function() {
             if (self._lastData) self._renderNormal(widget, self._lastData);
+            else self._renderSolar(widget);
         };
 
         const submitBtn = expand.querySelector('[data-role="submit-city"]');

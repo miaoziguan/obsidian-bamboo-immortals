@@ -67,6 +67,7 @@ const ROUTES: Record<string, RouteHandler<HostContext>> = {
     ...fileRoutes,
     ...marketRoutes,
     ...moduleRoutes,
+    'app:fetchWeather': (ctx, id, p) => ctx.fetchWeather(id, p),
 };
 
 /**
@@ -91,6 +92,9 @@ const SKIP_DIRS = ['.trash', '.git', 'node_modules'];
 
 /** 读取音频文件入内存前的体积上限（base64 再膨胀 ~33%，避免大文件 OOM） */
 const MAX_AUDIO_FILE_BYTES = 50 * 1024 * 1024; // 50MB
+
+/** 头部天气代理请求超时（毫秒）：短于前端 bridge 的 5s 等待，失败能及时降级到境外源/节气 */
+const WEATHER_REQUEST_TIMEOUT_MS = 4000;
 
 /** 画中卷卡片图片：允许的扩展名 → MIME（读写共用同一白名单） */
 const IMAGE_MIME_TYPES: Record<string, string> = {
@@ -419,6 +423,7 @@ export class AppAPI {
       readVaultFile: (id, p) => self.handleReadVaultFile(id, p),
       readLocalFile: (id, p) => self.handleReadLocalFile(id, p),
       proxyAudioUrl: (id, p) => self.handleProxyAudioUrl(id, p),
+      fetchWeather: (id, p) => self.handleFetchWeather(id, p),
       scanVaultAudioFiles: () => self.scanVaultAudioFiles(),
       isObsidianDark: () => activeDocument.body.classList.contains('theme-dark'),
       switchObsidianTheme: (targetIsDark) => self._switchObsidianTheme(targetIsDark),
@@ -1904,6 +1909,74 @@ export class AppAPI {
       this.respondError(id, '未知的 file 操作：' + type);
     } catch (e) {
       this.respondError(id, e instanceof Error ? e.message : '文件操作失败');
+    }
+  }
+
+  /**
+   * 头部天气：宿主侧代理国内免注册源 uapis.cn。
+   *
+   * 为什么必须走宿主：主视图 iframe 用 data:/blob: URL（opaque origin），该源对
+   * `Origin: null` / `app://obsidian.md` 不返回 CORS 头，浏览器直连必被拦；
+   * requestUrl 走 Electron 网络栈、不受 CORS 限制，且跟随系统代理。
+   * 只拼接白名单内的固定域名与清洗后的 city/adcode，不做开放代理。
+   */
+  private async handleFetchWeather(id: string, payload: unknown): Promise<void> {
+    const p = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    const adcode = typeof p.adcode === 'string' && /^\d{6}$/.test(p.adcode.trim())
+      ? p.adcode.trim()
+      : '';
+    const city = typeof p.city === 'string' ? p.city.trim().slice(0, 64) : '';
+    const params = new URLSearchParams();
+    if (adcode) params.set('adcode', adcode);
+    else if (city) params.set('city', city);
+    // 只用免注册基础字段（forecast/extended 属 Pro 档）；不传 city/adcode 时由服务端按 IP 自动定位
+    let timer: number | undefined;
+    try {
+      const resp = await Promise.race([
+        requestUrl({ url: `https://uapis.cn/api/v1/misc/weather?${params.toString()}`, method: 'GET', throw: false }),
+        new Promise<never>((_, reject) => {
+          timer = window.setTimeout(() => reject(new Error('天气请求超时')), WEATHER_REQUEST_TIMEOUT_MS);
+        }),
+      ]);
+      if (resp.status < 200 || resp.status >= 300) {
+        this.respondError(id, `天气服务不可用 (HTTP ${resp.status})`);
+        return;
+      }
+      const raw = resp.json as Record<string, unknown> | undefined;
+      if (!raw || typeof raw.temperature !== 'number' || !Number.isFinite(raw.temperature)) {
+        this.respondError(id, '天气数据格式无效');
+        return;
+      }
+      this.respond(id, {
+        province: typeof raw.province === 'string' ? raw.province : '',
+        city: typeof raw.city === 'string' ? raw.city : '',
+        district: typeof raw.district === 'string' ? raw.district : '',
+        adcode: typeof raw.adcode === 'string' ? raw.adcode : '',
+        weather: typeof raw.weather === 'string' ? raw.weather : '',
+        weather_icon: typeof raw.weather_icon === 'string' ? raw.weather_icon : '',
+        temperature: raw.temperature,
+        humidity: typeof raw.humidity === 'number' ? raw.humidity : null,
+        wind_direction: typeof raw.wind_direction === 'string' ? raw.wind_direction : '',
+        wind_power: typeof raw.wind_power === 'string' ? raw.wind_power : '',
+        report_time: typeof raw.report_time === 'string' ? raw.report_time : '',
+        // 只取展示所需字段，避免把预警正文/防御指引整段跨 iframe 传输
+        alerts: Array.isArray(raw.alerts)
+          ? raw.alerts.slice(0, 3).map((rawAlert: unknown) => {
+              const a = (rawAlert && typeof rawAlert === 'object' ? rawAlert : {}) as Record<string, unknown>;
+              return {
+                title: typeof a.title === 'string' ? a.title.slice(0, 120) : '',
+                type: typeof a.type === 'string' ? a.type.slice(0, 20) : '',
+                level: typeof a.level === 'string' ? a.level.slice(0, 10) : '',
+              };
+            })
+          : [],
+        source: 'uapis.cn',
+        ipLocated: !adcode && !city,
+      });
+    } catch (e) {
+      this.respondError(id, e instanceof Error ? e.message : '天气获取失败');
+    } finally {
+      if (timer) window.clearTimeout(timer);
     }
   }
 

@@ -58,6 +58,8 @@ export interface HostContext {
     readVaultFile(id: string, payload: unknown): Promise<void>;
     readLocalFile(id: string, payload: unknown): Promise<void>;
     proxyAudioUrl(id: string, payload: unknown): Promise<void>;
+    /** 头部天气：宿主侧 requestUrl 代拉 uapis.cn，绕开 iframe CORS 并跟随系统代理 */
+    fetchWeather(id: string, payload: unknown): Promise<void>;
     /** 扫描 vault 内音频文件，返回文件清单（handler 负责包装成 { files } 回执） */
     scanVaultAudioFiles(): Promise<unknown>;
 

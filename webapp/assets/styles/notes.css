@@ -2761,6 +2761,9 @@
   font: 500 var(--bm-type-fixed-11)/1.4 var(--font-family); cursor: pointer;
 }
 .bm-market-clear-all:hover { background: rgba(var(--black-rgb),.05); }
+/* 形态筛选条：与搜索条同为抽屉的 flex 固定子项（不随 .bm-market-body 滚动）；
+   轨道自身的外边距归零，间距统一由固定条与滚动体的 padding 承担。 */
+.bm-market-filterbar { flex: 0 0 auto; padding: var(--space-8) var(--space-10) 0; }
 .bm-market-body { flex: 1 1 auto; overflow-y: auto; padding: var(--space-10); }
 .market-loading, .market-empty { padding: var(--space-24) var(--space-12); color: rgba(var(--white-rgb),.5); font-size: var(--bm-type-fixed-13); text-align: center; }
 .bm-market-body .market-list { display: flex; flex-direction: column; gap: var(--space-10); }
@@ -2773,7 +2776,7 @@
    暗色由 variables.css 对同名 token 的重映射自动适配，无需再写 .dark 覆盖。 */
 .bm-market-filters {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
-  padding: var(--space-3); margin: 0 0 var(--space-12); max-width: 100%;
+  padding: var(--space-3); margin: 0; max-width: 100%;
   background: var(--btn-secondary-bg); border: 1px solid var(--border-light);
   border-radius: var(--radius-sm); overflow: visible;
 }

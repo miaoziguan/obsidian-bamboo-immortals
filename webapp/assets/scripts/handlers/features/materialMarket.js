@@ -83,8 +83,38 @@ export const MaterialMarket = {
   /** 缩放条市场按钮点击 → 开/关抽屉 */
   toggle() {
     if (!this._drawer) return;
-    const open = this._drawer.classList.toggle('is-open');
+    const open = !this._drawer.classList.contains('is-open');
+    // 互斥单抽屉：打开素材市场前先收起右上角的文件组抽屉（两者同处右侧，窄面板必然互相遮挡）
+    if (open) this._closeDocDrawer();
+    this._drawer.classList.toggle('is-open', open);
+    this._syncMarketButton(open);
     if (open) this._loadMarket();
+  },
+
+  /** 收起素材市场抽屉（供文件组抽屉互斥调用；点右上角 × 也走这里，按钮状态同源） */
+  close() {
+    if (!this._drawer) return;
+    this._drawer.classList.remove('is-open');
+    this._syncMarketButton(false);
+  },
+
+  /** 与文件组抽屉互斥：收起文件组抽屉（其工具栏按钮由 ctrl._hideDocPanel → _syncDocGroupButton 熄灭） */
+  _closeDocDrawer() {
+    const ctrl = this._ctrl;
+    if (!ctrl || !ctrl._docPanel) return;
+    if (ctrl._docPanel.classList.contains('is-open') && typeof ctrl._hideDocPanel === 'function') {
+      ctrl._hideDocPanel();
+    }
+  },
+
+  /** 抽屉开合 ↔ 缩放条市场按钮的 .active/aria-pressed 同步。
+   *  按钮激活态统一由颜色表达（见 notes.css 的 .tw-zoom-bar button.active），
+   *  不再常绿常亮；关抽屉（含点右上角 ×）也必须同步熄灭，避免状态脱节。 */
+  _syncMarketButton(open) {
+    const btn = this._wrap && this._wrap.querySelector('.tw-zoom-market');
+    if (!btn) return;
+    btn.classList.toggle('active', !!open);
+    btn.setAttribute('aria-pressed', open ? 'true' : 'false');
   },
 
   _ensureDrawer() {
@@ -118,7 +148,7 @@ export const MaterialMarket = {
       this._loadMarket(true);
     });
     drawer.querySelector('.bm-market-close').addEventListener('click', () => {
-      drawer.classList.remove('is-open');
+      this.close();
     });
     // 抽屉内交互不冒泡到画布（避免触发平移 / 取消选中）
     drawer.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -754,16 +784,8 @@ export const MaterialMarket = {
   async _dropSticker(material, x, y, materialId) {
     const ctrl = this._ctrl;
     if (!ctrl || !ctrl._canvas) return;
-    // 贴纸初始尺寸按设计稿 SVG 的 viewBox 比例（短边 120），避免被正方形框压扁/留白
-    let w = 120, h = 120;
-    const vb = material && material.preview && material.preview.match(/viewBox\s*=\s*["']\s*-?[\d.]+\s+-?[\d.]+\s+([\d.]+)\s+([\d.]+)/i);
-    if (vb) {
-      const vbW = parseFloat(vb[1]), vbH = parseFloat(vb[2]);
-      if (vbW > 0 && vbH > 0) {
-        if (vbW >= vbH) { w = 120; h = Math.round(120 * vbH / vbW); }
-        else { h = 120; w = Math.round(120 * vbW / vbH); }
-      }
-    }
+    // 初始尺寸：默认按 viewBox 比例短边 120；素材可用 defaultWidth/defaultHeight 覆盖
+    const { w, h } = this._stickerDefaultSize(material);
     const rec = { id: 'stk-' + Math.random().toString(36).slice(2, 9), material: materialId || material.name, x, y, z: 0, w, h, rot: 0, flipX: false, flipY: false, el: null };
     const el = this._buildStickerEl(ctrl, material, rec);
     (this._ensureDecoLayer(ctrl) || ctrl._canvas).appendChild(el);
@@ -773,6 +795,27 @@ export const MaterialMarket = {
     // 属结构性变化，必须由用户显式发起（多选条的「挂到便签」），不能偷偷发生 —— 否则
     // 既误触，又让人没法放一张「压在便签上但仍自由」的贴纸。
     await this._saveStickers();
+  },
+
+  /** 贴纸默认尺寸（落画布 + 双击还原共用）。
+   *  默认按 viewBox 比例、短边 120（旧规则：横版则宽 120、竖版则高 120）；
+   *  素材可声明 defaultWidth（px）覆盖——横版超宽条幅（如 5:1 书法条）按旧规则只有 120×23，
+   *  既看不清、悬停动效在屏幕上也只有 1px 级位移，等于没有。声明后另一维按 viewBox 比例推。 */
+  _stickerDefaultSize(material) {
+    const vb = material && material.preview && material.preview.match(/viewBox\s*=\s*["']\s*-?[\d.]+\s+-?[\d.]+\s+([\d.]+)\s+([\d.]+)/i);
+    const vbW = vb ? parseFloat(vb[1]) : 0, vbH = vb ? parseFloat(vb[2]) : 0;
+    const hasVb = vbW > 0 && vbH > 0;
+    const dw = Number(material && material.defaultWidth) || 0;
+    if (dw > 0) {
+      const w = Math.round(dw);
+      return { w, h: hasVb ? Math.max(1, Math.round(w * vbH / vbW)) : w };
+    }
+    let w = 120, h = 120;
+    if (hasVb) {
+      if (vbW >= vbH) { w = 120; h = Math.round(120 * vbH / vbW); }
+      else { h = 120; w = Math.round(120 * vbW / vbH); }
+    }
+    return { w, h };
   },
 
   /** 取素材预览 SVG 的宽高比（viewBox 后两维）；取不到返回 0 */
@@ -1153,13 +1196,14 @@ export const MaterialMarket = {
       // 关键：不冒泡到画布 —— 贴纸不是 .tw-card，冒泡上去会被判定为「拖空白」而启动框选 / 平移。
       // （同 CanvasZoomUI 缩放条与卡片浮层的既有约定：浮层内交互一律 stopPropagation。）
       e.stopPropagation();
-      // 统一选区：Shift 点击切换选中；否则若未选中则设为唯一选中，随后整体拖动。
-      // 与便签卡同套语义 —— 选中集（_selected）可同时含卡片与贴纸，拖动/删除一视同仁。
-      if (e.shiftKey) { if (ctrl) ctrl._toggleSelect(el); return; }
-      if (!ctrl || !ctrl._selected || !ctrl._selected.has(el)) { if (ctrl) ctrl._selectOnly(el); }
-      // 【依附态】坐标为「相对便签」的 % / em，不能走画布级整体拖拽（它会按 px 改写 left/top）。
+      // 【依附态】坐标为「相对便签」的 % / em，随父卡整体移动：既不进统一选区，
+      // 也不走画布级整体拖拽（否则 Shift 选中后拖卡片，松手按 px 覆写 left/top 弹飞）。
       // 此处改为在便签内微调：屏幕位移先抵消画布缩放、再反向旋转到卡片本地系，最后归一成 % / em。
       if (rec.parentId) { this._startAttachedDrag(ctrl, el, rec, e); return; }
+      // 统一选区：Shift 点击切换选中；否则若未选中则设为唯一选中，随后整体拖动。
+      // 与便签卡同套语义 —— 选中集（_selected）可同时含卡片与自由贴纸，拖动/删除一视同仁。
+      if (e.shiftKey) { if (ctrl) ctrl._toggleSelect(el); return; }
+      if (!ctrl || !ctrl._selected || !ctrl._selected.has(el)) { if (ctrl) ctrl._selectOnly(el); }
       if (ctrl) ctrl._startGroupDrag(e, el);   // 委托统一整体拖动（含本贴纸 + 其余选中项）
     });
   },
@@ -1459,9 +1503,22 @@ export const MaterialMarket = {
     });
     handle.addEventListener('dblclick', (e) => {
       e.preventDefault(); e.stopPropagation();
-      // 双击还原：保持当前宽高比，短边回到 120（而非强制正方形破坏比例）
+      // 双击还原：素材声明了 defaultWidth 就回到素材默认尺寸；否则保持当前宽高比、短边回到 120
+      const mat = this._installed && this._installed[rec.material];
+      const def = Number(mat && mat.defaultWidth) > 0 ? this._stickerDefaultSize(mat) : null;
       const ratio = (Number(rec.w) || 120) / (Number(rec.h) || 120);
-      if (rec.parentId) {
+      if (def) {
+        rec.w = def.w; rec.h = def.h;
+        if (rec.parentId) {
+          const card = this._cardElById(ctrl, rec.parentId);
+          const cw = card ? (card.offsetWidth || 340) : 340;
+          rec.rw = Math.max(2, (rec.w / cw) * 100);
+          rec.rh = rec.h / ((card ? (parseFloat(getComputedStyle(card).fontSize) || 16) : 16));
+          this._applyStickerBox(rec);
+        } else {
+          el.style.width = rec.w + 'px'; el.style.height = rec.h + 'px';
+        }
+      } else if (rec.parentId) {
         const card = this._cardElById(ctrl, rec.parentId);
         const cw = card ? (card.offsetWidth || 340) : 340;
         rec.w = 120; rec.h = Math.round(120 / (ratio || 1));
@@ -1620,37 +1677,65 @@ export const MaterialMarket = {
       if (!Array.isArray(arr) || !arr.length) { this._mountedStickerKey = key; return; }
       if (ctrl._mode !== 'notes') { this._clearStickerDom(); return; }
       if (!ctrl._canvas) return;
-      for (const s of arr) {
-        const material = this._installed[s.material];
-        if (!material) continue;   // 素材已删除 / 未安装 → 不重建
-        // z 传 0 = 重建时统一置顶（由 _buildStickerEl 取 ++_zTop）。
-        // 不能沿用落盘的旧 z：切档会重建卡片并让 _zTop 继续递增（实测 14 → 20），
-        // 沿用旧值会让贴纸被新卡片压在下面 —— 即「切走再切回贴纸不见了，重启才回来」。
-        const rec = {
-          id: s.id, material: s.material,
-          x: Number(s.x) || 0, y: Number(s.y) || 0, z: 0,
-          w: Number(s.w) || 120, h: Number(s.h) || 120, rot: Number(s.rot) || 0,
-          flipX: !!s.fx, flipY: !!s.fy,
-          parentId: s.pid || null,
-          rx: Number(s.rx), ry: Number(s.ry), rw: Number(s.rw), rh: Number(s.rh),
-          behind: !!s.bh,
-          el: null,
-        };
-        // 宿主便签已不在（被删 / 未渲染）→ 视为孤儿，退回自由态，避免挂在空气上
-        const hostCard = rec.parentId ? this._cardElById(ctrl, rec.parentId) : null;
-        if (rec.parentId && !hostCard) rec.parentId = null;
-        const el = this._buildStickerEl(ctrl, material, rec);
-        if (hostCard && rec.parentId) hostCard.appendChild(el);   // 依附：进卡片，随之移动/旋转/缩放
-        else (this._ensureDecoLayer(ctrl) || ctrl._canvas).appendChild(el);
-        rec.el = el;
-        this._canvasStickers.push(rec);
-      }
+      this._rebuildStickersFromArray(arr, ctrl);
       this._mountedStickerKey = key;   // 记录已挂载的组，供下次同组切回时跳过重建
       // 注：重建时每条贴纸 z=0，由 _buildStickerEl 走 ++_zTop 统一置顶（高于重建后的卡片），
       // 故切档 / 重载后贴纸始终浮于卡片之上，无需再按 front/back 重排。
     } catch (e) {
       console.warn('[MaterialMarket] 贴纸恢复失败:', e && e.message);
     }
+  },
+
+  /** 从落盘/快照形态的贴纸数组重建 DOM（_restoreStickers 与撤销恢复共用唯一真源） */
+  _rebuildStickersFromArray(arr, ctrl) {
+    for (const s of arr) {
+      const material = this._installed[s.material];
+      if (!material) continue;   // 素材已删除 / 未安装 → 不重建
+      // z 传 0 = 重建时统一置顶（由 _buildStickerEl 取 ++_zTop）。
+      // 不能沿用落盘的旧 z：切档会重建卡片并让 _zTop 继续递增（实测 14 → 20），
+      // 沿用旧值会让贴纸被新卡片压在下面 —— 即「切走再切回贴纸不见了，重启才回来」。
+      const rec = {
+        id: s.id, material: s.material,
+        x: Number(s.x) || 0, y: Number(s.y) || 0, z: 0,
+        w: Number(s.w) || 120, h: Number(s.h) || 120, rot: Number(s.rot) || 0,
+        flipX: !!s.fx, flipY: !!s.fy,
+        parentId: s.pid || null,
+        rx: Number(s.rx), ry: Number(s.ry), rw: Number(s.rw), rh: Number(s.rh),
+        behind: !!s.bh,
+        el: null,
+      };
+      // 宿主便签已不在（被删 / 未渲染）→ 视为孤儿，退回自由态，避免挂在空气上
+      const hostCard = rec.parentId ? this._cardElById(ctrl, rec.parentId) : null;
+      if (rec.parentId && !hostCard) rec.parentId = null;
+      const el = this._buildStickerEl(ctrl, material, rec);
+      if (hostCard && rec.parentId) hostCard.appendChild(el);   // 依附：进卡片，随之移动/旋转/缩放
+      else (this._ensureDecoLayer(ctrl) || ctrl._canvas).appendChild(el);
+      rec.el = el;
+      this._canvasStickers.push(rec);
+    }
+  },
+
+  /** 采集贴纸状态供撤销快照（与 _saveStickers 同形，不含 DOM 引用） */
+  captureState() {
+    return (this._canvasStickers || []).map((s) => ({
+      id: s.id, material: s.material,
+      x: Math.round(Number(s.x) || 0), y: Math.round(Number(s.y) || 0), z: s.z || 0,
+      w: Math.round(s.w || 120), h: Math.round(s.h || 120), rot: Math.round(s.rot || 0),
+      fx: s.flipX ? 1 : 0, fy: s.flipY ? 1 : 0,
+      pid: s.parentId || null, rx: s.rx, ry: s.ry, rw: s.rw, rh: s.rh,
+      bh: s.behind ? 1 : 0,
+    }));
+  },
+
+  /** 按撤销快照同步重建贴纸（须在 _buildCards 之后调用）；并立刻回写持久化 */
+  restoreState(arr) {
+    const ctrl = this._ctrl;
+    if (!ctrl || !Array.isArray(arr)) return false;
+    if (ctrl._mode !== 'notes') { this._clearStickerDom(); return false; }
+    this._clearStickerDom();
+    this._rebuildStickersFromArray(arr, ctrl);
+    this._saveStickers();
+    return true;
   },
 
   /** 供外部（切便签组）调用：按新组重建贴纸 */

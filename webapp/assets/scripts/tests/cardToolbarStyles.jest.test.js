@@ -16,6 +16,7 @@ const path = require('path');
 
 const SCRIPT = path.join(__dirname, '..', 'handlers', 'features', 'CardViewManager.js');
 const CSS = path.join(__dirname, '..', '..', 'styles', 'notes.css');
+const PAGER_CSS = path.join(__dirname, '..', '..', 'styles', 'scroll-pager.css');
 
 /** 从建卡模板里取出 .tw-card-tools 内每个按钮的语义类（class 列表首项，如 tw-card-move-up → tw-card-move） */
 function toolButtonClasses(src) {
@@ -35,7 +36,10 @@ function rules(css) {
   const out = [];
   const re = /([^{}]+)\{([^{}]*)\}/g;
   let m;
-  while ((m = re.exec(css))) out.push({ selector: m[1].trim(), body: m[2] });
+  while ((m = re.exec(css))) out.push({
+    selector: m[1].replace(/\/\*[\s\S]*?\*\//g, '').trim(),
+    body: m[2].replace(/\/\*[\s\S]*?\*\//g, ''),
+  });
   return out;
 }
 
@@ -65,4 +69,41 @@ test('工具条按钮 hover 只变色、不铺底（保持裸图标体系；R: e
       && /(^|;)\s*background(-color)?\s*:/.test(r.body)
   ));
   expect(offenders).toEqual([]);
+});
+
+// 「殿影」写作档 237 卡框选闪烁抖动的绘制树修复锁：
+// 仅 opacity:0 时 3081 个工具条 SVG 图标仍参与整层重绘（实测 TaskOther 750~860ms → 367ms），
+// 必须用 visibility:hidden 把隐藏工具条子树从绘制树摘掉，并在选中时立即显形。
+describe('工具条隐藏态不参与绘制树', () => {
+  const base = allRules.find((r) => r.selector === '.tw-card-tools');
+  const editing = allRules.find((r) => r.selector === '.tw-card.editing .tw-card-tools');
+  const selected = allRules.filter((r) => r.selector.includes('.tw-card.selected:not(.is-multi-active):not(.editing) .tw-card-tools')
+    && /(tw-mode-write|tw-mode-notes)/.test(r.selector));
+
+  test('基态 visibility:hidden，且 visibility 延迟到淡出结束', () => {
+    expect(base).toBeDefined();
+    expect(base.body).toMatch(/(^|;)\s*visibility:\s*hidden\s*;/);
+    expect(base.body).toMatch(/visibility\s+0s\s+linear\s+var\(--duration-fast\)/);
+  });
+
+  test('两档单选态都立即 visibility:visible，淡入不受基态延迟影响', () => {
+    const sels = selected.flatMap((r) => r.selector.split(',').map((s) => s.trim()));
+    expect(sels).toHaveLength(2);
+    expect(sels.some((s) => s.includes('tw-mode-write'))).toBe(true);
+    expect(sels.some((s) => s.includes('tw-mode-notes'))).toBe(true);
+    for (const r of selected) {
+      expect(r.body).toMatch(/(^|;)\s*visibility:\s*visible\s*;/);
+      expect(r.body).toMatch(/visibility\s+0s\s+linear\s+0s/);
+    }
+  });
+
+  test('编辑态同样摘除工具条，避免让位给格式条时仍参与绘制', () => {
+    expect(editing).toBeDefined();
+    expect(editing.body).toMatch(/(^|;)\s*visibility:\s*hidden\s*;/);
+  });
+
+  test('画布不常驻 will-change:transform（巨型合成层会让整页闪烁）', () => {
+    const pager = rules(fs.readFileSync(PAGER_CSS, 'utf8'));
+    expect(pager.find((r) => r.selector === '.tw-canvas').body).not.toMatch(/will-change\s*:/);
+  });
 });

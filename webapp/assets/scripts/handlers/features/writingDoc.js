@@ -620,6 +620,20 @@ export const WritingDoc = {
     });
   },
 
+  /** 批量写位置 + 缩放（tr: Map<id,{x,y,zoom}>）：多选整体缩放的单趟提交入口。
+   *  与 setPositions 同理，禁止逐卡 setZoom/setPos 造成 O(n²)；zoom 走统一钳制。 */
+  setTransforms(notes, tr) {
+    if (!tr || typeof tr.get !== 'function' || tr.size === 0) return notes;
+    return notes.map((n) => {
+      const t = tr.get(n.id);
+      if (!t) return n;
+      const patch = { x: Math.round(t.x), y: Math.round(t.y) };
+      // zoom 是可选字段：一键对齐等「只改位置」的调用不传 zoom，绝不能把卡片缩放重置为 1
+      if (t.zoom !== undefined) patch.zoom = this._clampZoom(t.zoom);
+      return Object.assign({}, n, patch);
+    });
+  },
+
   /** 删一张卡片：**连带删掉与它相关的所有连线**（否则会留下指向空气的线） */
   removeNote(notes, links, id) {
     const ns = notes.filter((n) => n.id !== id);

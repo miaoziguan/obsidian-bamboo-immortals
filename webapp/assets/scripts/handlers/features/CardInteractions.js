@@ -21,18 +21,30 @@ import { CanvasGestures } from '../../services/CanvasGestures.js';
 import { CanvasKeys } from '../../services/CanvasKeys.js';
 // 三档差异真源（P2 · A 类）：卡片交互归属 / 连线定序，一律查表
 import { ModePolicy } from './modePolicy.js';
+import { GridSnap } from './gridSnap.js';
+import { ObjectSnap } from './objectSnap.js';
 // 拖拽期帧间隔探针：把「卡不卡」变成 p50/p90/max 的可报数样本（现场诊断用，见 utils/dragPerf.js）
 import { DragPerf } from '../../utils/dragPerf.js';
 import { plainifyCodeBlocks } from '../../utils/codeHighlight.js';
 
-/** 【连线定序】连线是文章顺序的输入之一：增 / 删连线后按 orderIds（连线优先 → 回退阅读序）
- *  重算一次 seq，并显式刷徽标。真值仍落在 seq 上（读取方 O(1)、不每帧现推），
- *  连线只在变更瞬间参与推导。
+/** 【连线定序】新增连线时按 orderIds（连线优先 → 回退阅读序）重算一次 seq，并显式刷徽标。
+ *  真值仍落在 seq 上（读取方 O(1)、不每帧现推），连线只在变更瞬间参与推导。
  *  是否启用由策略表决定（linksDefineOrder）—— 原先这条规则连同 _mode === 'write'
- *  在 addLink / removeLink / removeLinksOfData 里各写一遍，加档位时极易只改其中一处。 */
+ *  在 addLink / removeLink / removeLinksOfData 里各写一遍，加档位时极易只改其中一处。
+ *
+ *  ⚠ 删连线**绝不能**走这条重算：orderIds 在「剩余连线为空」时会退化成按坐标 (y,x)
+ *  排序，分幕多列布局下坐标序 ≠ 文章顺序；哪怕只在最后一条线时守住，中间逐条删线
+ *  也已把 seq 覆写（实测 50 张卡错 21 位），随后点「一键排版」就会把错序坐实到画布。
+ *  批量删线（_unlinkAll → _commitLinks）早已显式冻结 seq，单条/级联删线必须同一口径。 */
 function reseqByLinks(ctrl) {
   if (!ModePolicy.linksDefineOrder(ctrl._mode)) return;
   ctrl._notes = WritingDoc.setOrder(ctrl._notes, WritingDoc.orderIds(ctrl._notes, ctrl._links));
+  ctrl._refreshWriteOrder();
+}
+
+/** 删线后只刷徽标、冻结 seq：顺序真值不因「少了连线」而漂移。 */
+function refreshOrderAfterUnlink(ctrl) {
+  if (!ModePolicy.linksDefineOrder(ctrl._mode)) return;
   ctrl._refreshWriteOrder();
 }
 
@@ -1085,8 +1097,22 @@ export const CardInteractions = {
       try { captureEl.setPointerCapture(dragPointerId); } catch (_) {}
     }
     const set = (ctrl._selected && ctrl._selected.size) ? ctrl._selected : new Set([primaryEl]);
+    // 依附贴纸随父卡移动，坐标是「相对卡片 % / em」而非画布 px，绝不参与整体拖拽：
+    // 否则松手 onUp 会把 parseFloat('60%')=60 当成 px 写回 style.left，贴纸瞬间弹飞。
+    // 这里做第二道防线（第一道在 selectInRect / _makeStickerDraggable 禁止选中依附贴纸），
+    // 防止历史残留或外部调用把依附贴纸塞进 _selected。
+    const isAttachedSticker = (el) => !!(el && el.classList && el.classList.contains('bm-sticker')
+      && mm && typeof mm.recForEl === 'function' && mm.recForEl(el) && mm.recForEl(el).parentId);
+    if (ctrl._selected) {
+      Array.from(set).forEach((el) => {
+        if (el !== primaryEl && isAttachedSticker(el) && ctrl._selected.has(el)) {
+          ctrl._selected.delete(el);
+          el.classList.remove('selected');
+        }
+      });
+    }
     let dragging = true, moved = false, startX = e.clientX, startY = e.clientY, dx = 0, dy = 0, raf = 0;
-    let dragSet = Array.from(set).map((el) => ({
+    let dragSet = Array.from(set).filter((el) => el === primaryEl || !isAttachedSticker(el)).map((el) => ({
       el,
       lx: parseFloat(el.style.left) || 0,
       ly: parseFloat(el.style.top) || 0,
@@ -1106,14 +1132,80 @@ export const CardInteractions = {
     // 拖拽期帧间隔采样（p50/p90/max）。只挂一个 rAF，手势结束即收，零常驻成本；
     // 现场"跑一阵就卡"的反馈靠它取证，而不是靠"感觉顺不顺"。
     if (typeof DragPerf !== 'undefined' && DragPerf) DragPerf.begin();
+    // 磁吸网格（便签档 + 显式开关）：实时卡格手感（对齐 OB Canvas 的"顿挫"）。
+    // 原始指针位移 dx/dy 绝不污染，只在写显示位置与松手提交时叠加按起手卡左上角
+    // 量化到 24px 世界格的共享 (dx,dy) —— 这正是 Excalidraw 的关键工程约束：
+    // 若把吸附后的值送回下一次采样，物体会被反复拉回格线。
+    const primaryDrag = dragSet.find((d) => d.el === primaryEl) || dragSet[0];
+    // 对齐物体（OB 同款智能参考线，默认关）：起手一次性快照候选几何（视口内已挂载卡，
+    // 排除当前拖拽集与依附贴纸），拖拽期只读快照 + 原始 dx/dy，吸附结果绝不回送下一次采样。
+    const cardBounds = (el) => {
+      const id = el && el.dataset && el.dataset.id;
+      if (!id) return null;
+      const g = ctrl._geo && typeof ctrl._geo.get === 'function' ? ctrl._geo.get(id) : null;
+      return g
+        ? { x: g.x, y: g.y, w: g.w, h: g.h }
+        : { x: parseFloat(el.style.left) || 0, y: parseFloat(el.style.top) || 0, w: el.offsetWidth || 340, h: el.offsetHeight || 200 };
+    };
+    const boundsOf = (el) => {
+      if (el && el.classList && el.classList.contains('bm-sticker')) {
+        const rec = mm && mm.recForEl ? mm.recForEl(el) : null;
+        if (!rec || rec.parentId) return null;    // 依附贴纸随父卡，不作候选
+        return { x: Number(rec.x) || 0, y: Number(rec.y) || 0, w: Number(rec.w) || 120, h: Number(rec.h) || 120 };
+      }
+      return cardBounds(el);
+    };
+    const movingBounds = dragSet.map((d) => boundsOf(d.el)).filter(Boolean);
+    const targetBounds = [];
+    const mounted = ctrl._state && ctrl._state.mountedCards;
+    if (mounted && typeof mounted.forEach === 'function') {
+      mounted.forEach((el, id) => {
+        if (ctrl._draggingSet && ctrl._draggingSet.has(id)) return;
+        const b = cardBounds(el);
+        if (b) targetBounds.push(b);
+      });
+    } else if (ctrl._geo && typeof ctrl._geo.forEach === 'function') {
+      ctrl._geo.forEach((g, id) => {
+        if (ctrl._draggingSet && ctrl._draggingSet.has(id)) return;
+        targetBounds.push({ x: g.x, y: g.y, w: g.w, h: g.h });
+      });
+    }
+    const displayDelta = () => {
+      const s = CanvasViewport.getScale(ctrl);
+      const grid = (primaryDrag && ctrl._snapGrid && ModePolicy.snapGrid(ctrl._mode))
+        ? GridSnap.groupDelta(dx, dy, primaryDrag.lx, primaryDrag.ly)
+        : { dx, dy };
+      if (!ctrl._snapObjects || !ModePolicy.snapObjects(ctrl._mode)
+          || typeof ObjectSnap === 'undefined' || !targetBounds.length) {
+        return { dx: grid.dx, dy: grid.dy, guides: [] };
+      }
+      // 与 OB 同口径：先按原始指针位移平移起手快照，再求「补充 nudges」；
+      // 绝不把吸附结果回送下一次采样，否则物体会被反复拉回参考线。
+      const movedBounds = movingBounds.map((b) => ({ x: b.x + dx, y: b.y + dy, w: b.w, h: b.h }));
+      const obj = ObjectSnap.compute(movedBounds, targetBounds, ObjectSnap.threshold(s),
+        Math.abs(dx) > 1e-6, Math.abs(dy) > 1e-6);
+      // OB 按轴互补：吸到物体的轴用物体位移，未命中的轴仍由磁吸网格兜底
+      return {
+        dx: obj.snappedX ? dx + obj.dx : grid.dx,
+        dy: obj.snappedY ? dy + obj.dy : grid.dy,
+        guides: obj.guides,
+      };
+    };
     const apply = () => {
       raf = 0;
+      const dd = displayDelta();
       // 【性能】拖拽期只写 translate 变量：transform 走合成，不触发布局；
       // left/top 留到松手时一次性提交（见 onUp）。
       dragSet.forEach((d) => {
-        d.el.style.setProperty('--tw-drag-x', dx + 'px');
-        d.el.style.setProperty('--tw-drag-y', dy + 'px');
+        d.el.style.setProperty('--tw-drag-x', dd.dx + 'px');
+        d.el.style.setProperty('--tw-drag-y', dd.dy + 'px');
       });
+      // 对齐物体参考线：与拖拽预览同帧刷新；命中消失时按需清空，避免每帧空操作
+      if (dd.guides && dd.guides.length) {
+        if (typeof ctrl._showSnapGuides === 'function') ctrl._showSnapGuides(dd.guides);
+      } else if (ctrl._snapGuidesEl && typeof ctrl._hideSnapGuides === 'function') {
+        ctrl._hideSnapGuides();
+      }
       // 同一帧内同步重画连线：与卡片位移同帧完成，消除「卡片先动、连线冻住/慢一帧、松手才追」的滞后感
       if (ctrl._linkLayer && typeof ctrl._linkLayer.render === 'function') ctrl._linkLayer.render();
     };
@@ -1139,10 +1231,15 @@ export const CardInteractions = {
       if (ev && dragPointerId != null && ev.pointerId !== dragPointerId) return;   // 只认起始指抬起；第二指抬起不得掐断拖拽
       const cancelled = !!(ev && ev.type === 'pointercancel');
       dragging = false;
+      if (typeof ctrl._hideSnapGuides === 'function') ctrl._hideSnapGuides();
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
       // 收采样并汇总（无有效帧时静默返回 null；超阈值才出声，每会话一次）
       if (typeof DragPerf !== 'undefined' && DragPerf) DragPerf.end();
       if (moved && dragSet) {
+        // 松手提交与拖拽期预览同一份量化位移，视觉无缝落位（原始 dx/dy 仍未被污染）
+        const dd = displayDelta();
+        dx = dd.dx;
+        dy = dd.dy;
         let stickerMoved = false;
         const autoAttached = [];
         dragSet.forEach((d) => {
@@ -1156,7 +1253,7 @@ export const CardInteractions = {
           d.el.style.removeProperty('--tw-drag-y');
           if (d.el.classList && d.el.classList.contains('bm-sticker')) {
             const rec = mm && mm.recForEl(d.el);
-            if (rec) {
+            if (rec && !rec.parentId) {   // 只提交自由态贴纸；依附态由父卡的 left/top 带过去，绝不覆写 % / em
               rec.x = nx; rec.y = ny; stickerMoved = true;
               // 自动挂：松手落点（贴纸中心）落在某张便签内 → 挂到该便签（「松手即贴」）。
               // 只认松手那一刻、不认拖动中途（避免路过便签就被吸走）。可经「取下」回到自由态。
@@ -1411,12 +1508,11 @@ export const CardInteractions = {
     }, true);
   },
   // (was _setCanvasOffset)
-  setCanvasOffset(ctx, x, y) {
+  setCanvasOffset(ctx, x, y, opts) {
     const { state, ctrl } = ctx;
     // 只改平移、保留当前缩放比：缩放由 CanvasViewport.set / zoomAt 单独管理，
     // 避免「重排后居中」等只传 x/y 的调用把用户的缩放级别抹回 100%。
-    CanvasViewport.set(ctx, x, y, CanvasViewport.getScale(ctrl));
-  
+    CanvasViewport.set(ctx, x, y, CanvasViewport.getScale(ctrl), opts);
   },
   // (was _applyCanvasTransform)
   applyCanvasTransform(ctx) {
@@ -1540,8 +1636,10 @@ export const CardInteractions = {
   },
   /** 边缘自动平移的「方向 + 步长」：步长随「深入边缘区的程度」渐变。
    *  刚跨入边缘区约 1px/帧，贴到边缘才到 max —— 避免 0→全速 的阶跃
-   *  （阶跃会让画布看起来"跳/被甩走"，是框选时画布乱动的直接原因）。 */
-  marqueeEdgeStep(clientX, clientY, vp, edge, max) {
+   *  （阶跃会让画布看起来"跳/被甩走"，是框选时画布乱动的直接原因）。
+   *  传 dtMs 时 max 为「最大速度 px/s」，按 rAF 时间戳积分而非每帧固定像素：
+   *  帧率掉到 20fps 时速度仍恒定，不会出现「越卡越慢」；dt clamp 50ms 防切后台瞬移。 */
+  marqueeEdgeStep(clientX, clientY, vp, edge, max, dtMs) {
     const d = CardInteractions.marqueeEdgeDir(clientX, clientY, vp, edge);
     if (!d) return null;
     const lx = clientX - vp.left;
@@ -1552,7 +1650,11 @@ export const CardInteractions = {
       return Math.min(1, Math.max(0, (edge - gap) / edge));
     };
     const k = Math.max(depth(lx, d.dx, vp.width), depth(ly, d.dy, vp.height));
-    return { dx: d.dx, dy: d.dy, step: Math.max(1, Math.round((Number(max) || 0) * k)) };
+    const m = Number(max) || 0;
+    const step = dtMs == null
+      ? Math.max(1, Math.round(m * k))
+      : m * k * Math.min(50, Math.max(0, Number(dtMs) || 0)) / 1000;
+    return { dx: d.dx, dy: d.dy, step };
   },
   // (was _startMarquee)  additive=true 表示 Shift 追加框选（不清空已有选中）
   startMarquee(ctx, e, additive) {
@@ -1569,6 +1671,7 @@ export const CardInteractions = {
     canvas.appendChild(m);
     ctrl._marquee = m;
     ctrl._marqueeRect = null;
+    if (typeof ctrl._updateSelBox === 'function') ctrl._updateSelBox();   // 框选期间收起四角缩放手柄
 
     // 框选起点（画布内容坐标，恒定）：走统一换算，自动扣除缩放比
     const p0 = CanvasViewport.screenToCanvas(ctx, e.clientX, e.clientY);
@@ -1581,7 +1684,8 @@ export const CardInteractions = {
     let refreshRaf = 0;    // 框选矩形刷新（rAF 合帧，与拖拽/缩放/选区条一致）
 
     const EDGE = 48;   // 距视口边缘多近开始自动平移
-    const MAX = 14;    // 每帧最大平移像素（原 26：60fps 下约 1560px/s，且进入边缘区瞬间就全速 → 画布像被甩走）
+    const MAX = 900;   // 最大平移速度 px/s（贴到边缘时；60fps 下约 15px/帧，与旧 14px/帧手感一致，
+                       // 但按时间积分，低帧率下速度不掉档 —— 旧「每帧固定像素」会越卡越慢）
 
     // 用当前屏幕坐标刷新框选矩形：画布随平移移动后，内容坐标会自然外扩 → 框得够画布外
     const refresh = () => {
@@ -1600,21 +1704,31 @@ export const CardInteractions = {
     // 与 group-drag/resize/选区条同模式，消除框选逐事件的 read-after-write 强制回流。
     const scheduleRefresh = () => { if (refreshRaf) return; refreshRaf = requestAnimationFrame(() => { refreshRaf = 0; refresh(); }); };
 
-    // 指针是否贴「视口」边缘 → 自动平移方向 + 随深度渐变的步长（在左/上缘往对应方向平移露出那侧内容）
-    const edgeStep = () => CardInteractions.marqueeEdgeStep(lastX, lastY, vpRect, EDGE, MAX);
+    // 指针是否贴「视口」边缘 → 自动平移方向 + 随深度渐变的速度（dtMs 缺省按旧每帧口径，兼容既有断言）
+    const edgeStep = (dtMs) => CardInteractions.marqueeEdgeStep(lastX, lastY, vpRect, EDGE, MAX, dtMs);
 
-    // 贴边时持续平移（Figma 式）：画布滚动、矩形内容坐标外扩，松手即选中画布外那片
-    const tick = () => {
+    // 贴边时持续平移（Figma 式）：画布滚动、矩形内容坐标外扩，松手即选中画布外那片。
+    // 按 rAF 时间戳积分位移，平移期间静默缩放条同步与防抖保存（两者对纯平移无意义，
+    // 却每帧触碰 10+ 按钮/定时器），松手补一次即可。
+    let lastTickTs = 0;
+    let panned = false;
+    const tick = (ts) => {
       rafId = 0;
-      const s = edgeStep();
-      if (s) {
+      const now = ts || performance.now();
+      const dt = lastTickTs ? now - lastTickTs : 16.67;
+      lastTickTs = now;
+      const s = edgeStep(dt);
+      if (s && s.step > 0) {
         // 用「实际生效的偏移」getOffset（与 apply 写 transform 同源）：canvasOffset 初值为 null，
         // 若用 state.canvasOffset || {0,0} 兜底，第一帧会把画布直接搬到 (step,step) 附近 → 跳变。
         const off = CanvasViewport.getOffset(ctrl);
-        ctrl._setCanvasOffset(off.x + s.dx * s.step, off.y + s.dy * s.step);
+        ctrl._setCanvasOffset(off.x + s.dx * s.step, off.y + s.dy * s.step, { silent: true });
+        panned = true;
+        if (refreshRaf) { cancelAnimationFrame(refreshRaf); refreshRaf = 0; }
         refresh();
       }
       if (s) rafId = requestAnimationFrame(tick);
+      else lastTickTs = 0;
     };
 
     const move = (ev) => {
@@ -1632,6 +1746,11 @@ export const CardInteractions = {
       if (refreshRaf) { cancelAnimationFrame(refreshRaf); refreshRaf = 0; }
       refresh();   // 松手前同步刷一次，保证 _marqueeRect 反映最新指针位置（_selectInRect 依赖它）
       if (ctrl._marquee) { ctrl._marquee.remove(); ctrl._marquee = null; }
+      if (panned) {   // 把平移期静默的 UI 同步与保存补回一次
+        if (typeof ctrl._syncZoomUI === 'function') ctrl._syncZoomUI();
+        if (ctrl._scheduleSave) ctrl._scheduleSave();
+        panned = false;
+      }
       // 被双指捏合接管（_cancelMarquee）：不做任何选中变更，避免捏合时把已选清空
       if (ctrl._marqueeCancelled) { ctrl._marqueeCancelled = false; ctrl._marqueeRect = null; return; }
       ctrl._selectInRect(ctrl._marqueeRect || { x: sx0, y: sy0, w: 0, h: 0 }, additive);
@@ -1702,11 +1821,13 @@ export const CardInteractions = {
         card.classList.add('selected');
       }
     });
-    // 贴纸：与卡片同一内容坐标系，矩形相交即纳入统一选区（便签档专属装饰，非便签档不挂载故无需判定档位）
+    // 贴纸：与卡片同一内容坐标系，矩形相交即纳入统一选区（便签档专属装饰，非便签档不挂载故无需判定档位）。
+    // 依附贴纸随父卡移动、坐标是相对卡片的 % / em（rec.x/rec.y 是挂载前的旧画布坐标，不能参与框选），
+    // 必须排除；否则框选卡片时顺带选中它，随后整体拖动松手会按 px 覆写它的 left/top 而弹飞。
     const mm = ctrl._materialMarket;
     if (mm && mm._canvasStickers) {
       for (const rec of mm._canvasStickers) {
-        if (!rec.el) continue;
+        if (!rec.el || rec.parentId) continue;
         const ix = rec.x + rec.w >= r.x && rec.x <= r.x + r.w && rec.y + rec.h >= r.y && rec.y <= r.y + r.h;
         if (ix) {
           if (!ctrl._selected) ctrl._selected = new Set();
@@ -2880,8 +3001,9 @@ export const CardInteractions = {
     if (ctrl._undoStack) ctrl._undoStack.push();
     ctrl._links = ctrl._links.filter((l) =>
       !((l.from === fromId && l.to === toId) || (l.from === toId && l.to === fromId)));
-    // 【连线定序】删连线同样要重算 seq，与 addLink 同一处理（单一实现）
-    reseqByLinks(ctrl);
+    // 【顺序真值冻结】删线不改 seq，只刷徽标 —— 与批量 _commitLinks 同口径；
+    // 否则 orderIds 的 (y,x) 兜底会在分幕多列布局下把文章顺序打乱。
+    refreshOrderAfterUnlink(ctrl);
   
   },
   // (was _removeLinksOfData)
@@ -2889,8 +3011,8 @@ export const CardInteractions = {
     const { state, ctrl } = ctx;
     if (!cardId) return;
     ctrl._links = ctrl._links.filter((l) => l.from !== cardId && l.to !== cardId);
-    // 【连线定序】级联删线同样重算 seq，与 addLink / removeLink 保持一致（单一实现）
-    reseqByLinks(ctrl);
+    // 【顺序真值冻结】级联删线同样不改 seq，只刷徽标（单一实现）
+    refreshOrderAfterUnlink(ctrl);
   
   },
   // (was _ensureNotesVisible)

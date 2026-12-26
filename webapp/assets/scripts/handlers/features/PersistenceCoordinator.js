@@ -182,6 +182,10 @@ export const PersistenceCoordinator = {
       notes,
       links: ctrl._links.map((l) => Object.assign({}, l)),
       offset: Object.assign({}, ctrl._canvasOffset || { x: 0, y: 0 }),
+      // 贴纸独立持久化（不入便签模型），但批量缩放/删除会同时改动它；
+      // 纳入快照才能让「撤销一步」把卡片与贴纸一起还原，不出现半回滚。
+      stickers: (ctrl._materialMarket && typeof ctrl._materialMarket.captureState === 'function')
+        ? ctrl._materialMarket.captureState() : null,
     };
   
   },
@@ -199,6 +203,11 @@ export const PersistenceCoordinator = {
     ctrl._buildCards(s.notes || [], false, cr.width || 1, cr.height || 1);
     ctrl._notes = (s.notes || []).slice();   // 撤销恢复后回填规范模型，使保存/计数与 DOM 一致
     ctrl._seedSpatial(); // 【P8 空间索引】撤销恢复后重建索引
+    // 贴纸必须在 _buildCards 之后恢复（依附贴纸要找宿便签）。
+    // 仅当快照确实带了 stickers 字段才恢复：旧快照/无素材市场上下文不得清空现存贴纸。
+    if (Array.isArray(s.stickers) && ctrl._materialMarket && typeof ctrl._materialMarket.restoreState === 'function') {
+      ctrl._materialMarket.restoreState(s.stickers);
+    }
     ctrl._scheduleRenderLinks();
     if (typeof PrivacyMode !== 'undefined') PrivacyMode.markText();
   

@@ -61,12 +61,11 @@ function fakeCtrl(mode) {
     '<span id="twScreenTitle"></span>' +
     '<span id="twMetaNotes"></span><span id="twMetaWrite"></span><span id="twMetaMindmap"></span>' +
     '<button id="twPaper"></button><button id="twFont"></button><button id="twArrange"></button>' +
-    '<button id="twPrint"></button><button id="twDocCorner"></button>';
+    '<button id="twPrint"></button>';
   document.body.appendChild(root);
   const input = document.createElement('input');
   return {
-    _el: root, _mode: mode, _input: input, _draft: {},
-    _ensureDocCorner: jest.fn(),
+    _el: root, _mode: mode, _input: input, _draft: {}, _docPanel: null,
     _refreshDocBtnLabel: jest.fn().mockResolvedValue(undefined),
     _refreshScreenMeta: jest.fn(),
     _syncDecoLayer: jest.fn(),

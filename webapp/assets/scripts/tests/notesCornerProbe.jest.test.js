@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-// 探针：便签档点击右上角组切换器，面板是否能打开（定位「点不动」是逻辑抛错还是覆盖层）。
+// 探针：便签/写作档打开文件组抽屉不抛错（角控件已撤，入口改为工具栏按钮 + 右侧抽屉）。
 const { loadModule } = require('./__helpers__/testUtils');
 global.MindmapFeature = { isActive: () => false, stats: () => ({ count: 0, depth: 0 }) };
 loadModule('handlers/features/twConfig.js', []); // 副作用：共享常量挂 globalThis
@@ -20,11 +20,9 @@ function makeCtrl(mode) {
     _mode: mode,
     _el: document.createElement('div'),
     _docPanel: null,
-    _docDocHandler: null,
     _getDocKind() { return ModeController.getDocKind({ state: {}, ctrl: this }); },
-    _ensureDocCorner(ctx) { return ModeController.ensureDocCorner(ctx || { state: {}, ctrl: this }); },
     _ensureDocPanel(ctx) { return ModeController.ensureDocPanel(ctx || { state: {}, ctrl: this }); },
-    _hideDocPanel() { if (this._docPanel) this._docPanel.hidden = true; },
+    _hideDocPanel() { if (this._docPanel) this._docPanel.classList.remove('is-open'); },
     async _renderDocPanel() { return ModeController.renderDocPanel({ state: {}, ctrl: this }); },
     async _refreshDocBtnLabel() { return ModeController.refreshDocBtnLabel({ state: {}, ctrl: this }); },
   };
@@ -33,24 +31,22 @@ function makeCtrl(mode) {
 
 test('notes 档 showPanel 能打开组面板（不抛错）', async () => {
   const ctrl = makeCtrl('notes');
-  ModeController.ensureDocCorner({ state: {}, ctrl });
   ModeController.ensureDocPanel({ state: {}, ctrl });
   let threw = null;
   try {
     await ModeController.showDocPanel({ state: {}, ctrl });
   } catch (e) { threw = e; }
   expect(threw).toBeNull();
-  expect(ctrl._docPanel.hidden).toBe(false);
+  expect(ctrl._docPanel.classList.contains('is-open')).toBe(true);
 });
 
 test('write 档 showDocPanel 同样能打开（对照）', async () => {
   const ctrl = makeCtrl('write');
-  ModeController.ensureDocCorner({ state: {}, ctrl });
   ModeController.ensureDocPanel({ state: {}, ctrl });
   let threw = null;
   try {
     await ModeController.showDocPanel({ state: {}, ctrl });
   } catch (e) { threw = e; }
   expect(threw).toBeNull();
-  expect(ctrl._docPanel.hidden).toBe(false);
+  expect(ctrl._docPanel.classList.contains('is-open')).toBe(true);
 });

@@ -328,3 +328,100 @@ describe('入口二：多选浮动条的按需连线键', () => {
     expect(c._canvas.querySelector('.tw-sel-link').style.display).toBe('none');
   });
 });
+
+// 实测 bug（md可视化写作检测稿 · 11-16 22:11）：原本串成链的 50 张卡，逐条删光连线后
+// 再点「一键排版」，文章顺序错了 21 位。根因不是排版，而是单条删线走了 reseqByLinks，
+// orderIds 按 (y,x) 兜底覆写 seq；分幕多列布局下坐标序 ≠ 文章顺序。
+// 批量 _unlinkAll 早已用 _commitLinks 冻结 seq，单条/级联删线必须同口径。
+describe('单条 / 级联删线：冻结 seq，一键排版不坐实错序', () => {
+  const { CardInteractions } = loadModule('handlers/features/CardInteractions.js', ['CardInteractions'], {
+    WritingDoc, ModePolicy,
+    CanvasViewport: { scaleOf: () => 1, getScale: () => 1 },
+    fitCardText: () => 1,
+  });
+  const { PersistenceCoordinator } = loadModule('handlers/features/PersistenceCoordinator.js', ['PersistenceCoordinator'], {
+    WritingDoc,
+    TypewriterStore: {},
+    Perf: { mark: () => {} },
+  });
+
+  // 故意让坐标阅读序与 seq 完全相反（模拟分幕多列布局）
+  const notes = () => [
+    { id: 'a', seq: 0, x: 0, y: 300 },
+    { id: 'b', seq: 1, x: 0, y: 200 },
+    { id: 'c', seq: 2, x: 0, y: 100 },
+    { id: 'd', seq: 3, x: 0, y: 0 },
+  ];
+
+  function unlinkCtrl(mode = 'write') {
+    return {
+      _mode: mode,
+      _notes: notes(),
+      _links: [L('a', 'b'), L('b', 'c'), L('c', 'd')],
+      _undoStack: { push: jest.fn() },
+      _refreshWriteOrder: jest.fn(),
+    };
+  }
+
+  test('逐条删光整条链：seq 始终等于原文章顺序，徽标照常刷新', () => {
+    const c = unlinkCtrl();
+    for (const l of c._links.slice()) {
+      CardInteractions.removeLink({ state: {}, ctrl: c }, l.from, l.to);
+    }
+    expect(c._links).toEqual([]);
+    expect(WritingDoc.idsBySeq(c._notes)).toEqual(['a', 'b', 'c', 'd']);
+    expect(c._refreshWriteOrder).toHaveBeenCalledTimes(3);
+    expect(c._undoStack.push).toHaveBeenCalledTimes(3);
+  });
+
+  test('级联删线（removeLinksOfData）同样不改 seq', () => {
+    const c = unlinkCtrl();
+    CardInteractions.removeLinksOfData({ state: {}, ctrl: c }, 'b');
+    expect(c._links).toEqual([L('c', 'd')]);
+    expect(WritingDoc.idsBySeq(c._notes)).toEqual(['a', 'b', 'c', 'd']);
+    expect(c._refreshWriteOrder).toHaveBeenCalledTimes(1);
+  });
+
+  test('删线后再一键排版：仍按原 seq 顺流落位，且 seq 不变', () => {
+    const c = unlinkCtrl();
+    for (const l of c._links.slice()) {
+      CardInteractions.removeLink({ state: {}, ctrl: c }, l.from, l.to);
+    }
+    const canvas = document.createElement('div');
+    Object.defineProperty(canvas, 'clientWidth', { value: 800 });
+    Object.defineProperty(canvas, 'clientHeight', { value: 600 });
+    const ctrl = Object.assign(c, {
+      _canvas: canvas,
+      _layoutMode: 'flow',
+      _selected: new Set(),
+      _geo: null,
+      _canvasOffset: { x: 0, y: 0, scale: 1 },
+      _syncLayoutGeo: jest.fn(),
+      _scheduleRenderLinks: jest.fn(),
+      _scheduleSave: jest.fn(),
+      _scheduleCull: jest.fn(),
+      _showScreenMsg: jest.fn(),
+      _setCanvasOffset: jest.fn(),
+      _noteIndex: () => new Map(ctrl._notes.map((n) => [n.id, n])),
+      _cardsByReadingOrder: () => PersistenceCoordinator.cardsByReadingOrder({ state: {}, ctrl }),
+      _orderCards: () => PersistenceCoordinator.orderCards({ state: {}, ctrl }),
+      _refreshWriteOrder: jest.fn(),
+    });
+    // 把 model 坐标映射成「模型派生」的 cards（无 DOM 挂载，sizeOf 回退默认宽高）
+    ctrl._cardsByReadingOrder = () => ctrl._notes.map((n) => ({
+      id: n.id, seq: n.seq, x: n.x, y: n.y, el: null,
+    })).sort((a, b) => a.seq - b.seq);
+
+    PersistenceCoordinator.reflowWriteOrder({ state: {}, ctrl }, { ignoreSelection: true });
+    expect(WritingDoc.idsBySeq(ctrl._notes)).toEqual(['a', 'b', 'c', 'd']);
+    const byY = ctrl._notes.slice().sort((a, b) => a.y - b.y).map((n) => n.id);
+    expect(byY).toEqual(['a', 'b', 'c', 'd']);
+  });
+
+  test('非写作档删线不刷徽标也不动 seq', () => {
+    const c = unlinkCtrl('notes');
+    CardInteractions.removeLink({ state: {}, ctrl: c }, 'a', 'b');
+    expect(c._refreshWriteOrder).not.toHaveBeenCalled();
+    expect(WritingDoc.idsBySeq(c._notes)).toEqual(['a', 'b', 'c', 'd']);
+  });
+});

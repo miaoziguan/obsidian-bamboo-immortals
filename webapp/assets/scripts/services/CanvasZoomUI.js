@@ -32,10 +32,16 @@ export const CanvasZoomUI = {
 
     const bar = document.createElement('div');
     bar.className = 'tw-zoom-bar';
+    // 文件组入口（三档共用）：原右上角 .tw-doc-corner 已撤掉 —— 顶部只留工具栏一个浮层，
+    // 点击开/关右侧文件组抽屉（骨架复用素材市场抽屉；两者互斥）。图标用「文件夹」，
+    // 与素材市场的「柜格」图标明确区分。只有 adapter 提供 onDocGroups 才生成。
+    const docGroupsBtn = (typeof adapter.onDocGroups === 'function')
+      ? '<button type="button" class="tw-zoom-btn tw-zoom-docgroups" data-act="doc-groups" aria-pressed="false" title="文件组：展开 / 收起组列表" aria-label="文件组"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M3 11h18"/></svg></button>'
+      : '';
     // 素材市场按钮：仅当 adapter 提供 onMarket 回调时才生成（导图层那条 bar 不传 → 不生成按钮，
     // 从根上避免「同一 wrap 下多条形 bar，querySelector 命中错按钮」的问题）。
     const marketBtn = (typeof adapter.onMarket === 'function')
-      ? '<button type="button" class="tw-zoom-btn tw-zoom-market" data-act="market" title="素材市场" aria-label="素材市场"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 9v12"/></svg></button>'
+      ? '<button type="button" class="tw-zoom-btn tw-zoom-market" data-act="market" aria-pressed="false" title="素材市场" aria-label="素材市场"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 9v12"/></svg></button>'
       : '';
     // 抓手（平移）按钮：仅当 adapter 提供 onHand 时才生成 —— 目前只有思维子弹传
     // （便签档没有 handTool 机制，不传 → 不出现）。图标沿用缩放条既有内联 SVG 规范
@@ -89,6 +95,21 @@ export const CanvasZoomUI = {
         + '<svg class="tw-zoom-icon-bg-grid" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="1"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/></svg>'
         + '</button>'
       : '';
+    // 磁吸网格开关（便签档专属）：只有 adapter 提供 onSnapGrid 才生成。
+    // 与底纹键相邻但语义独立 —— 底纹是纯视觉三态，吸附是拖拽落位行为，默认关。
+    // 图标：3×3 网格 + 右下角磁吸 U（与纯网格图标明确区分），.active 复用缩放条既有高亮。
+    const snapBtn = (typeof adapter.onSnapGrid === 'function')
+      ? '<button type="button" class="tw-zoom-btn tw-zoom-snap" data-act="snap-grid" title="磁吸网格：已关闭，点击开启（拖拽便签吸附到 24px 底纹格）" aria-label="磁吸网格开关（当前：关闭）">'
+        + '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v15M15 3v15M3 9h15M3 15h15"/><path d="M17.2 21v-3.2a2.3 2.3 0 0 1 4.6 0V21" stroke-width="2"/><path d="M17.2 18.6h4.6" stroke-width="2"/></svg>'
+        + '</button>'
+      : '';
+    // 对齐物体开关（便签/写作两档）：独立第二枚，默认关；只有 adapter 提供 onSnapObjects 才生成。
+    // 图标画「两张卡 + 一条对齐参考线」，与磁吸网格的「网格 + 磁铁」明确区分。
+    const snapObjBtn = (typeof adapter.onSnapObjects === 'function')
+      ? '<button type="button" class="tw-zoom-btn tw-zoom-snap-objects" data-act="snap-objects" title="对齐物体：已关闭，点击开启（拖拽靠近其它卡片时显示对齐参考线并吸附）" aria-label="对齐物体开关（当前：关闭）">'
+        + '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="7" height="9" rx="1"/><rect x="14.5" y="10" width="7" height="9" rx="1"/><path d="M12 2v20" stroke-width="1.4" stroke-dasharray="2 2"/></svg>'
+        + '</button>'
+      : '';
     // 光效入口（三档共用）：顶光 / 底光参数浮层的唯一开关。
     // 只有 adapter 提供 onLight 时才生成；主 bar 与导图 bar 各有一枚，共用同一份状态与浮层。
     const lightBtn = (typeof adapter.onLight === 'function')
@@ -122,12 +143,29 @@ export const CanvasZoomUI = {
     const goalPlanBtn = (typeof adapter.onGoalPlan === 'function')
       ? '<button type="button" class="tw-zoom-btn tw-zoom-goalplan" data-act="goalplan" title="新建目标规划卡：填标题/子项/每日量，一键发送到目标板块" aria-label="新建目标规划卡"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.6"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/></svg></button>'
       : '';
-    // 顺序：结构类开关（配色 / 连线 / 数字徽章）聚在一起，搜索键保持最右（既有惯例）。
-    bar.innerHTML = goalPlanBtn + importBtn + sharePngBtn + notesBtn + tintBtn + handBtn + `
-      <button type="button" class="tw-zoom-btn" data-act="out"  title="缩小" aria-label="缩小">−</button>
-      <button type="button" class="tw-zoom-val" data-act="reset" title="点击重置为 100%" aria-label="重置缩放为 100%">100%</button>
-      <button type="button" class="tw-zoom-btn" data-act="in"   title="放大" aria-label="放大">+</button>
-      <button type="button" class="tw-zoom-btn" data-act="fit"  title="适应内容" aria-label="适应内容">⤢</button>` + marketBtn + linkToggleBtn + orderBtn + bgBtn + lightBtn + searchBtn;
+    // 分组语义（顺序与原有按钮完全一致，不挪动入口，只加呼吸与分隔）：
+    //   · tools  档位专属操作 / 视图工具（目标规划 / 导入 / 分享PNG / 全部笔记 / 层级配色 / 抓手）
+    //   · zoom   视图缩放（− 80% + 适应内容）
+    //   · canvas 画布开关与检索（素材市场 / 连线 / 数字徽章 / 底纹 / 磁吸网格 / 对齐物体 / 光效 / 搜索）
+    // 分隔线挂在分组容器上（.tw-zoom-group + .tw-zoom-group::before），随组显隐，
+    // 不会出现「某档位按钮被 hidden 后残留孤立竖线」的问题。
+    // 分组类名全部写成静态字面量（属性转义闸门禁止把变量插进 class 属性）：三组各自独立拼接，
+    // 组内按钮片段用 pack 过滤空串后连接。
+    const pack = (...parts) => parts.filter(Boolean).join('');
+    bar.innerHTML =
+      '<div class="tw-zoom-group tw-zoom-group--tools">'
+      + pack(goalPlanBtn, importBtn, sharePngBtn, notesBtn, tintBtn, handBtn)
+      + '</div>'
+      + '<div class="tw-zoom-group tw-zoom-group--zoom">'
+      + pack(
+        '<button type="button" class="tw-zoom-btn" data-act="out"  title="缩小" aria-label="缩小">−</button>',
+        '<button type="button" class="tw-zoom-val" data-act="reset" title="点击重置为 100%" aria-label="重置缩放为 100%">100%</button>',
+        '<button type="button" class="tw-zoom-btn" data-act="in"   title="放大" aria-label="放大">+</button>',
+        '<button type="button" class="tw-zoom-btn" data-act="fit"  title="适应内容" aria-label="适应内容">⤢</button>')
+      + '</div>'
+      + '<div class="tw-zoom-group tw-zoom-group--canvas">'
+      + pack(docGroupsBtn, marketBtn, linkToggleBtn, orderBtn, bgBtn, snapBtn, snapObjBtn, lightBtn, searchBtn)
+      + '</div>';
     host.appendChild(bar);
 
     const valEl = bar.querySelector('.tw-zoom-val');
@@ -137,7 +175,10 @@ export const CanvasZoomUI = {
     const linkEl = bar.querySelector('.tw-zoom-link-toggle');
     const orderEl = bar.querySelector('.tw-zoom-order');
     const bgEl = bar.querySelector('.tw-zoom-bg');
+    const snapEl = bar.querySelector('.tw-zoom-snap');
+    const snapObjEl = bar.querySelector('.tw-zoom-snap-objects');
     const lightEl = bar.querySelector('.tw-zoom-light');
+    const docGroupsEl = bar.querySelector('.tw-zoom-docgroups');
     const sync = () => {
       const s = CanvasViewport.scaleOf(adapter.getView());
       const txt = Math.round(s * 100) + '%';
@@ -193,15 +234,46 @@ export const CanvasZoomUI = {
         if (bgEl.getAttribute('aria-label') !== label) bgEl.setAttribute('aria-label', label);
         bgEl.title = '画布底纹：' + BG_LABELS[cur] + '（点击切换为 ' + NEXT_LABELS[cur] + '）';
       }
+      // 磁吸网格：独立开关，.active = 已开启；title/aria 随状态翻，点之前就知道会做什么。
+      if (snapEl && typeof adapter.isSnapGridActive === 'function') {
+        const on = !!adapter.isSnapGridActive();
+        snapEl.classList.toggle('active', on);
+        const label = '磁吸网格开关（当前：' + (on ? '开启' : '关闭') + '）';
+        if (snapEl.getAttribute('aria-label') !== label) snapEl.setAttribute('aria-label', label);
+        snapEl.title = '磁吸网格：' + (on ? '已开启（点击关闭）' : '已关闭，点击开启') + '，拖拽便签吸附到 24px 底纹格';
+      }
+      // 对齐物体：独立开关，.active = 已开启；与磁吸网格按轴互补，可同时开启。
+      if (snapObjEl && typeof adapter.isSnapObjectsActive === 'function') {
+        const on = !!adapter.isSnapObjectsActive();
+        snapObjEl.classList.toggle('active', on);
+        const label = '对齐物体开关（当前：' + (on ? '开启' : '关闭') + '）';
+        if (snapObjEl.getAttribute('aria-label') !== label) snapObjEl.setAttribute('aria-label', label);
+        snapObjEl.title = '对齐物体：' + (on ? '已开启（点击关闭）' : '已关闭，点击开启') + '，拖拽靠近其它卡片时显示对齐参考线并吸附';
+      }
       // 光效开启态：顶光或底光任一开启即高亮，面板开关与按钮状态同源
       if (lightEl && typeof adapter.isLightOn === 'function') {
         lightEl.classList.toggle('active', !!adapter.isLightOn());
+      }
+      // 文件组抽屉开合态：与开关同一套颜色语义；title/aria 由 ModeController.refreshDocBtnLabel
+      // 按「当前组名」维护，这里只同步开合视觉，不覆盖标题。
+      if (docGroupsEl && typeof adapter.isDocGroupsActive === 'function') {
+        const on = !!adapter.isDocGroupsActive();
+        docGroupsEl.classList.toggle('active', on);
+        docGroupsEl.setAttribute('aria-pressed', on ? 'true' : 'false');
       }
     };
 
     // 控件上的指针事件不得冒泡到画布：否则点按钮会同时触发平移/取消选中
     bar.addEventListener('pointerdown', (e) => e.stopPropagation());
-    bar.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
+    // 窄面板单行溢出时，桌面纵向滚轮转为工具栏横向滚动（冒泡已挡住，不会触发画布缩放）；
+    // 未溢出时只挡冒泡，不拦截默认事件。
+    bar.addEventListener('wheel', (e) => {
+      e.stopPropagation();
+      if (bar.scrollWidth > bar.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        bar.scrollLeft += e.deltaY;
+      }
+    }, { passive: false });
     bar.addEventListener('click', (e) => {
       const btn = e.target.closest('button');
       if (!btn) return;
@@ -211,6 +283,7 @@ export const CanvasZoomUI = {
         else if (act === 'out') adapter.zoomAtCenter(1 / this.STEP);
         else if (act === 'reset') adapter.reset();
         else if (act === 'fit') adapter.fit();
+        else if (act === 'doc-groups' && typeof adapter.onDocGroups === 'function') adapter.onDocGroups();
         else if (act === 'market' && typeof adapter.onMarket === 'function') adapter.onMarket();
         else if (act === 'hand' && typeof adapter.onHand === 'function') adapter.onHand();
         else if (act === 'tint' && typeof adapter.onTint === 'function') adapter.onTint();
@@ -218,6 +291,8 @@ export const CanvasZoomUI = {
         else if (act === 'link-toggle' && typeof adapter.onLinkToggle === 'function') adapter.onLinkToggle();
         else if (act === 'order-badges' && typeof adapter.onToggleOrderBadges === 'function') adapter.onToggleOrderBadges();
         else if (act === 'bg' && typeof adapter.onBg === 'function') adapter.onBg();
+        else if (act === 'snap-grid' && typeof adapter.onSnapGrid === 'function') adapter.onSnapGrid();
+        else if (act === 'snap-objects' && typeof adapter.onSnapObjects === 'function') adapter.onSnapObjects();
         else if (act === 'light' && typeof adapter.onLight === 'function') adapter.onLight();
         else if (act === 'search' && typeof adapter.onSearch === 'function') adapter.onSearch();
         else if (act === 'import' && typeof adapter.onImport === 'function') adapter.onImport();

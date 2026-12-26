@@ -212,9 +212,10 @@ export const CardViewManager = {
   detectWriteLevel(ctx, raw) {
     return WritingDoc.detectLevel(raw);
   },
-  // (was _applyZoom)
-  applyZoom(ctx, card, zoom) {
-    const { state, ctrl } = ctx;
+  /** 只写 DOM 呈现（不碰模型）：供多选整体缩放的批量提交逐卡调用，
+   *  由调用方用 WritingDoc.setTransforms 单趟写回模型，避免逐卡 setZoom 的 O(n²)。 */
+  applyZoomDom(ctx, card, zoom) {
+    const { ctrl } = ctx;
     const z = ctrl._clampZoom(zoom);
     card.dataset.zoom = z.toFixed(3);
     if (z === 1) card.style.removeProperty('--tw-card-zoom');
@@ -222,10 +223,34 @@ export const CardViewManager = {
     // 唯一缩放入口：同步右下角常驻百分比胶囊。
     // 手柄由 makeResizable 挂上钩子；写作档无手柄时钩子不存在，静默跳过。
     if (typeof card._twSyncResizePct === 'function') card._twSyncResizePct(z);
-    // 连续编辑改走 WritingDoc 原语：缩放即改规范模型（与落盘/撤销/导出同源）
-    ctrl._notes = WritingDoc.setZoom(ctrl._notes, card.dataset.id, ctrl._clampZoom(card.dataset.zoom));
     ctrl._invalidateGeo(card.dataset.id);   // 缩放改了卡片尺寸 → 几何失效（拖拽/双击复位都走这里）
     fitCardText(card);   // 卡片整体缩放后框与字号都变了 → 重算自适应比例
+    return z;
+  },
+  /** 批量只写 DOM 呈现（多选整体缩放提交，等价于 N 次 applyZoomDom 但零逐卡强制回流）：
+   *  先集中写 --tw-card-zoom / 胶囊 / 几何失效标记，再统一跑 fitCardText（只在此处读 scrollHeight）。 */
+  applyZoomDomBatch(ctx, entries) {
+    const { ctrl } = ctx;
+    const cards = [];
+    (entries || []).forEach(({ card, zoom }) => {
+      if (!card) return;
+      const z = ctrl._clampZoom(zoom);
+      card.dataset.zoom = z.toFixed(3);
+      if (z === 1) card.style.removeProperty('--tw-card-zoom');
+      else card.style.setProperty('--tw-card-zoom', z.toFixed(3));
+      if (typeof card._twSyncResizePct === 'function') card._twSyncResizePct(z);
+      ctrl._invalidateGeo(card.dataset.id);
+      cards.push(card);
+    });
+    cards.forEach((card) => fitCardText(card));
+    return cards.length;
+  },
+  // (was _applyZoom)
+  applyZoom(ctx, card, zoom) {
+    const { state, ctrl } = ctx;
+    const z = this.applyZoomDom(ctx, card, zoom);
+    // 连续编辑改走 WritingDoc 原语：缩放即改规范模型（与落盘/撤销/导出同源）
+    ctrl._notes = WritingDoc.setZoom(ctrl._notes, card.dataset.id, z);
     return z;
   
   },

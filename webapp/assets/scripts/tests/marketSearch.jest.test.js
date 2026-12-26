@@ -179,4 +179,33 @@ describe('素材市场搜索：DOM 与交互', () => {
       expect(mm._bodyEl.querySelectorAll('.market-card')).toHaveLength(3);
     } finally { cleanup(); }
   });
+
+  test('素材市场入口 .active/aria-pressed 随抽屉开合同步（不再常绿常亮）', () => {
+    const { mm, wrap, cleanup } = setup();
+    try {
+      const btn = document.createElement('button');
+      btn.className = 'tw-zoom-btn tw-zoom-market';
+      btn.setAttribute('aria-pressed', 'false');
+      wrap.appendChild(btn);
+      mm._loadMarket = jest.fn();
+      mm._renderMarketBody = jest.fn();
+
+      mm.toggle();
+      expect(mm._drawer.classList.contains('is-open')).toBe(true);
+      expect(btn.classList.contains('active')).toBe(true);
+      expect(btn.getAttribute('aria-pressed')).toBe('true');
+
+      // 点右上角 × 关抽屉也必须熄灭，避免按钮与抽屉状态脱节
+      mm._drawer.querySelector('.bm-market-close').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      expect(mm._drawer.classList.contains('is-open')).toBe(false);
+      expect(btn.classList.contains('active')).toBe(false);
+      expect(btn.getAttribute('aria-pressed')).toBe('false');
+
+      // 再点入口开、再点入口关，双向往返
+      mm.toggle();
+      expect(btn.getAttribute('aria-pressed')).toBe('true');
+      mm.toggle();
+      expect(btn.getAttribute('aria-pressed')).toBe('false');
+    } finally { cleanup(); }
+  });
 });

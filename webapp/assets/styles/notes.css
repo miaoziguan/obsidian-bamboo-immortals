@@ -168,12 +168,19 @@
   z-index: 60;
   
   opacity: 0;
+  visibility: hidden;
   transform: translate(-50%, 4px) scale(0.98);
   transform-origin: 50% 100%;
   pointer-events: none;
-  
+  /* 【性能·根因】仅 opacity:0 时，237 张常驻卡的 3081 个工具条按钮（每卡 13 个 SVG 图标）
+     仍留在绘制树/图层里参与每帧重绘：框选矩形是 .tw-canvas 子元素，每帧改 left/top/width/height
+     会失效整个未提层画布的绘制层，Chromium 逐帧重栅格化这些隐藏工具条 → 80~150ms 长任务、
+     ~7~12fps，即「殿影」写作档拖动框选的闪烁抖动（实测 TaskOther 750~860ms → 367ms，-50%+）。
+     改为 visibility:hidden 把隐藏工具条子树从绘制树摘除；淡出靠 visibility 延迟到 opacity 结束，
+     选中瞬间用 visibility 0s 立即显形，淡入淡出观感不变。 */
   transition: opacity var(--duration-fast) cubic-bezier(0.16, 1, 0.3, 1),
-              transform var(--duration-fast) cubic-bezier(0.16, 1, 0.3, 1);
+              transform var(--duration-fast) cubic-bezier(0.16, 1, 0.3, 1),
+              visibility 0s linear var(--duration-fast);
 }
 
 .tw-card-tools::after {
@@ -194,8 +201,13 @@
 .tw-canvas.tw-mode-write .tw-card.selected:not(.is-multi-active):not(.editing) .tw-card-tools,
 .tw-canvas.tw-mode-notes .tw-card.selected:not(.is-multi-active):not(.editing) .tw-card-tools {
   opacity: 1;
+  visibility: visible;
   transform: translate(-50%, 0) scale(1);
   pointer-events: auto;
+  /* 覆盖基态的 visibility 延迟：选中瞬间立即可见，延迟只用于取消选中时的淡出 */
+  transition: opacity var(--duration-fast) cubic-bezier(0.16, 1, 0.3, 1),
+              transform var(--duration-fast) cubic-bezier(0.16, 1, 0.3, 1),
+              visibility 0s linear 0s;
 }
 
 .tw-card.is-rotating .tw-card-rotate,
@@ -647,7 +659,7 @@
 }
 /* 编辑态：卡片操作条让位给格式条。同位置切换，用户看到的是「工具条换了内容」，
    而不是两排按钮打架。退出编辑后 .editing 移除，操作条自然恢复。 */
-.tw-card.editing .tw-card-tools { opacity: 0; pointer-events: none; }
+.tw-card.editing .tw-card-tools { opacity: 0; visibility: hidden; pointer-events: none; }
 :host(.dark) .tw-canvas > .tw-edit-tools { background: rgba(var(--black-rgb), 0.85); }
 .tw-canvas > .tw-edit-tools[hidden] { display: none; }
 /* 编辑态格式工具条是「文章编辑」控件（行内格式 / 源码视图 / 表格行列 / 列表项），
@@ -2267,29 +2279,15 @@
 :host(.dark) .tw-png-menu-item:hover { background: rgba(var(--white-rgb), 0.08); }
 :host(.dark) .tw-png-menu-item.is-default { background: rgba(var(--white-rgb), 0.12); }
 
-/* ---- 写作卡片组切换面板（复用 level-menu 的浮层范式：挂在功能根、absolute 定位）---- */
-.tw-doc-panel {
-  position: absolute;
-  z-index: 999;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-6);
-  padding: var(--space-8);
-  min-width: 180px;
-  max-width: 240px;
-  background: var(--white);
-  border: 1px solid rgba(16, 24, 40, 0.12);
-  border-radius: var(--radius-sm);
-  box-shadow: 0 8px 24px -6px rgba(16, 24, 40, 0.28), 0 2px 6px rgba(16, 24, 40, 0.10);
-  color: #1F2430;
-  font-size: var(--type-sm);
-}
-.tw-doc-panel[hidden] { display: none; }
-.tw-doc-head { display: flex; justify-content: space-between; align-items: center; padding: 0 var(--space-4); font-size: var(--type-mini); letter-spacing: 0.08em; opacity: 0.6; }
-.tw-doc-count { opacity: 0.7; }
-.tw-doc-list { display: flex; flex-direction: column; gap: var(--space-2); max-height: 40vh; overflow: auto; }
-.tw-doc-row { display: flex; }
-.tw-doc-row.is-on .tw-doc-name { background: rgba(16, 24, 40, 0.10); font-weight: 600; }
+/* ---- 文件组抽屉（复用素材市场右侧抽屉骨架 .bm-market-drawer；互斥单抽屉）----
+   原右上角 .tw-doc-corner 角控件已撤：顶部只留工具栏一个浮层，文件组入口改为工具栏按钮，
+   点击展开右侧抽屉（与素材市场抽屉互斥）。列表/改名/删除/新建沿用原逻辑与类名。 */
+.tw-doc-heading { display: inline-flex; align-items: baseline; gap: var(--space-6); min-width: 0; }
+.tw-doc-count { font-size: var(--type-mini); opacity: 0.6; }
+.tw-doc-close { margin-left: auto; font-size: var(--type-lg); line-height: 1; }
+.tw-doc-list { display: flex; flex-direction: column; gap: var(--space-2); }
+.tw-doc-row { display: flex; align-items: center; }
+.tw-doc-row.is-on .tw-doc-name { background: rgba(var(--primary-rgb), 0.14); font-weight: 600; }
 .tw-doc-name {
   flex: 1 1 auto;
   text-align: left;
@@ -2304,7 +2302,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.tw-doc-name:hover { background: rgba(16, 24, 40, 0.06); }
+.tw-doc-name:hover { background: rgba(var(--primary-rgb), 0.08); }
 /* 行内编辑图标：平时半透明，行 hover 时显形，点击即改名 */
 .tw-doc-edit {
   flex: none;
@@ -2322,8 +2320,7 @@
   line-height: 1;
 }
 .tw-doc-row:hover .tw-doc-edit { opacity: 0.7; }
-.tw-doc-edit:hover { opacity: 1; background: rgba(16, 24, 40, 0.08); }
-:host(.dark) .tw-doc-edit:hover { background: rgba(var(--white-rgb), 0.10); }
+.tw-doc-edit:hover { opacity: 1; background: rgba(var(--primary-rgb), 0.12); }
 /* 行内删除图标：红调，平时半透明，hover 显形；与编辑图标同宽对齐 */
 .tw-doc-del {
   flex: none;
@@ -2347,13 +2344,13 @@
   flex: 1 1 auto;
   margin: var(--space-1) 0;
   padding: var(--space-5) var(--space-7);
-  border: 1px solid rgba(16, 24, 40, 0.25);
+  border: 1px solid var(--border-light);
   border-radius: var(--radius-2xs);
   font-size: var(--type-sm);
-  color: inherit;
-  background: var(--white);
+  color: var(--text-primary);
+  background: var(--card-bg);
 }
-.tw-doc-foot { border-top: 1px solid rgba(16, 24, 40, 0.08); padding-top: var(--space-6); }
+.tw-doc-foot { flex: 0 0 auto; border-top: 1px solid var(--border-light); padding: var(--space-8) var(--space-10); }
 .tw-doc-add {
   width: 100%;
   border: none;
@@ -2365,46 +2362,7 @@
   font-size: var(--type-sm);
   text-align: left;
 }
-.tw-doc-add:hover { background: rgba(16, 24, 40, 0.06); }
-:host(.dark) .tw-doc-panel { background: #232A33; border-color: rgba(var(--white-rgb), 0.14); color: #E6EAF2; }
-:host(.dark) .tw-doc-name:hover { background: rgba(var(--white-rgb), 0.08); }
-:host(.dark) .tw-doc-row.is-on .tw-doc-name { background: rgba(var(--white-rgb), 0.12); }
-:host(.dark) .tw-doc-add:hover { background: rgba(var(--white-rgb), 0.08); }
-:host(.dark) .tw-doc-rename-input { background: #1A2029; border-color: rgba(var(--white-rgb), 0.25); color: #E6EAF2; }
-:host(.dark) .tw-doc-foot { border-color: rgba(var(--white-rgb), 0.12); }
-
-/* ---- 写作卡片组切换控件：浮于写作画布右上角（仅写作模式显示）----
-   无胶囊底：只保留「组名 + ▾」，融入画布；仅 hover 给一层极淡底提示可点 */
-.tw-doc-corner {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  z-index: 60;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-4);
-  max-width: 220px;
-  padding: var(--space-4) var(--space-6);
-  border: none;
-  border-radius: var(--radius-2xs);
-  background: transparent;
-  color: #1F2430;
-  font-size: var(--type-sm);
-  font-weight: 600;
-  cursor: pointer;
-  pointer-events: auto;
-}
-/* 组名文本：过长才省略，箭头 ▾ 始终显示在按钮内、不被裁切 */
-.tw-doc-corner-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tw-doc-corner::after { content: "▾"; font-size: var(--type-mini); opacity: 0.6; flex: none; }
-.tw-doc-corner:hover { background: rgba(16, 24, 40, 0.08); }
-.tw-doc-corner[hidden] { display: none; }
-:host(.dark) .tw-doc-corner { color: #E6EAF2; }
-:host(.dark) .tw-doc-corner:hover { background: rgba(var(--white-rgb), 0.10); }
+.tw-doc-add:hover { background: rgba(var(--primary-rgb), 0.08); }
 
 /* 暗色只覆写语义色通道；连线/控件的 rule 与亮色共用一份（改色不重绘、不成对维护）。 */
 :host(.dark) .tw-links, :host(.dark) .tw-links-ctl {
@@ -2611,6 +2569,103 @@
 :host(.dark) .tw-sel-link.is-unlink { background: transparent; color: #cdc8bb; }
 :host(.dark) .tw-sel-link.is-unlink:hover { color: #e09a86; background: rgba(214, 120, 96, 0.14); }
 :host(.dark) .tw-sel-del:hover { color: #e09a86; background: rgba(214, 120, 96, 0.16); }
+/* 一键对齐：弹出菜单挂在选区条下方（条壳已有 translateX(-50%)，绝对定位以它为包含块）。
+   与选区条同一套浮层底色/圆角语言，不额外引入新 token。 */
+.tw-sel-align-menu {
+  display: none;
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  left: 50%;
+  transform: translateX(-50%);
+  flex-direction: column;
+  align-items: stretch;
+  width: max-content;
+  gap: 0;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--bamboo-popup-bg);
+  border: 1px solid rgba(16, 24, 40, 0.12);
+  box-shadow: 0 6px 18px rgba(16, 24, 40, 0.18);
+}
+.tw-sel-align-menu.is-on { display: flex; }
+.tw-sel-align-menu button {
+  justify-content: flex-start;
+  padding: var(--space-4) var(--space-8);
+}
+.tw-sel-align-menu button:hover { background: rgba(var(--primary-rgb, 80, 120, 90), 0.14); }
+:host(.dark) .tw-sel-align-menu {
+  background: #1c1f1a;
+  border-color: rgba(var(--white-rgb), 0.14);
+  box-shadow: 0 6px 18px rgba(var(--black-rgb), 0.45);
+}
+:host(.dark) .tw-sel-align-menu button:hover { background: rgba(206, 220, 190, 0.16); }
+
+/* 对齐物体参考线（默认关）：OB Canvas 同款克制语言 —— 主题色细线 + 命中点圆点，
+   只画命中点范围、不贯穿画布；与 .tw-sel-box 同在 _canvas 内容坐标系，线宽屏幕恒定。 */
+.tw-snap-guides {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  opacity: 0.6;
+}
+.tw-snap-guides line {
+  stroke: rgb(var(--primary-rgb, 80, 120, 90));
+  stroke-width: var(--tw-sel-hairline, 1px);
+}
+.tw-snap-guides circle { fill: rgb(var(--primary-rgb, 80, 120, 90)); }
+
+/* 多选整体缩放：选区包围盒 + 四角手柄（便签档，行业主流形态）=====
+   与卡片同在 _canvas 内容坐标系，平移/画布缩放由 transform 天然带动；
+   线宽与手柄尺寸乘 --tw-sel-hairline（= 1 / 画布 scale，见 CanvasViewport.apply），
+   屏幕视觉恒定。角区命中大于视觉圆点，旋转不占角区（对标 tldraw 热区评测）。 */
+.tw-sel-box {
+  position: absolute;
+  display: none;
+  z-index: 8990;
+  pointer-events: none;
+  border: var(--tw-sel-hairline, 1px) solid rgba(var(--primary-rgb, 80, 120, 90), 0.72);
+  border-radius: var(--radius-2xs);
+}
+.tw-sel-box.is-on { display: block; }
+.tw-sel-handle {
+  position: absolute;
+  width: calc(30 * var(--tw-sel-hairline, 1px));
+  height: calc(30 * var(--tw-sel-hairline, 1px));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  touch-action: none;
+}
+.tw-sel-handle::before {
+  content: "";
+  width: calc(11 * var(--tw-sel-hairline, 1px));
+  height: calc(11 * var(--tw-sel-hairline, 1px));
+  box-sizing: border-box;
+  border: var(--tw-sel-hairline, 1px) solid rgba(var(--deep-rgb), 0.72);
+  border-radius: var(--radius-pill);
+  background: var(--white);
+  box-shadow: 0 1px 2px rgba(var(--black-rgb), 0.26);
+  transition: transform var(--duration-instant) ease;
+  pointer-events: none;
+}
+.tw-sel-handle:hover::before {
+  transform: scale(1.2);
+  border-color: rgb(var(--primary-rgb, 80, 120, 90));
+}
+.tw-sel-handle[data-corner="nw"] { left: calc(-15 * var(--tw-sel-hairline, 1px)); top: calc(-15 * var(--tw-sel-hairline, 1px)); cursor: nwse-resize; }
+.tw-sel-handle[data-corner="ne"] { right: calc(-15 * var(--tw-sel-hairline, 1px)); top: calc(-15 * var(--tw-sel-hairline, 1px)); cursor: nesw-resize; }
+.tw-sel-handle[data-corner="sw"] { left: calc(-15 * var(--tw-sel-hairline, 1px)); bottom: calc(-15 * var(--tw-sel-hairline, 1px)); cursor: nesw-resize; }
+.tw-sel-handle[data-corner="se"] { right: calc(-15 * var(--tw-sel-hairline, 1px)); bottom: calc(-15 * var(--tw-sel-hairline, 1px)); cursor: nwse-resize; }
+/* 多选态隐藏每张贴纸自己的旋钮，统一交给选区四角手柄 */
+.bm-sticker.is-multi-active .bm-sticker-rotate,
+.bm-sticker.is-multi-active .bm-sticker-resize,
+.bm-sticker.is-multi-active .bm-sticker-more { opacity: 0; pointer-events: none; }
+:host(.dark) .tw-sel-handle::before { border-color: rgba(var(--white-rgb), 0.62); background: #1c1f1a; }
 
 
 /* ===== 画布缩放控件（便签画布 / 思维子弹共用）=====
@@ -2623,23 +2678,60 @@
   transform: translateX(-50%);   /* 顶部水平居中 */
   z-index: 40;
   display: flex;
+  flex-wrap: nowrap;                     /* 恒为单行：极窄面板宁可横向滑动，也不长成遮挡机身的多行大椭圆 */
+  justify-content: center;
+  justify-content: safe center;          /* 未溢出时居中；溢出时回退起点对齐，避免左侧按钮被居中裁掉且滚不到 */
   align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-3);
+  gap: 0;                        /* 组间留白由 .tw-zoom-group + .tw-zoom-group 控制，避免按钮贴成一团 */
+  max-width: calc(100% - var(--space-8) - var(--space-8));
+  padding: var(--space-4) var(--space-8);
   border-radius: var(--radius-pill);      /* 整体胶囊（与 .tw-mm-node 同一视觉语言） */
   background: var(--card-bg);
   border: 1px solid var(--border-light);
   box-shadow: var(--shadow-card);
   backdrop-filter: blur(6px);
   user-select: none;
+  /* 单行横向滚动：窄面板裁掉两端按钮时留出「可滑」的视觉暗示，滚动条本身隐藏保持胶囊外观。
+     mask 的 8px 渐隐恰好落在左右 padding 上，不淡化任何按钮。 */
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  mask-image: linear-gradient(to right, transparent, currentColor var(--space-8),
+              currentColor calc(100% - var(--space-8)), transparent);
+}
+.tw-zoom-bar::-webkit-scrollbar { display: none; }
+/* 语义分组：同组 4px、组间 1px 细线 + 两侧各 6px；再叠加按钮 2px 内缩，
+   相邻两枚激活底色的可见缝隙 = 4+2+2 = 8px，组间 = 6+1+6+2+2 = 17px。
+   分隔线用 ::before 挂在后一组上，随整组显隐 —— 按钮按档位 hidden 时不会残留孤立竖线。
+   单行横向滚动下三档同处一行，竖线在滚动时继续标示分组边界。 */
+.tw-zoom-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex: 0 0 auto;                /* 组不被压缩：溢出时是整组滑出，按钮不变形 */
+}
+.tw-zoom-group:not(:has(button:not([hidden]))) { display: none; }
+.tw-zoom-group + .tw-zoom-group { margin-left: var(--space-6); }
+.tw-zoom-group + .tw-zoom-group::before {
+  content: '';
+  width: 1px;
+  height: 16px;
+  margin-right: var(--space-6);
+  background: var(--border-light);
+  opacity: 0.7;
+  flex: none;
 }
 .tw-zoom-bar button {
   min-width: 24px;                       /* 对齐 .tw-mm-tb-btn：显式压过全局触控目标，保持紧凑 */
   min-height: 24px;
   height: 24px;
-  padding: 0;
+  padding: 2px;                          /* 让 hover 填色内缩 2px，相邻按钮间仍有可见缝隙 */
+  background-clip: content-box;
   border: 0;
-  border-radius: var(--radius-pill);     /* 悬停底为圆形 → 与外壳嵌套成胶囊 */
+  border-radius: var(--radius-2xs);      /* 6px 小圆角，与导图 .tw-mm-tb-btn 统一；不再用正圆底 */
   background: transparent;
   color: var(--text-secondary);
   font-size: var(--type-sm);
@@ -2648,17 +2740,26 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
   transition: background-color var(--duration-instant) ease, color var(--duration-instant) ease, transform var(--duration-instant) ease;
 }
-.tw-zoom-bar button:hover { background: rgba(var(--primary-rgb), 0.12); color: var(--text-primary); }
+.tw-zoom-bar button:hover { background: rgba(var(--primary-rgb), 0.10); color: var(--text-primary); }
 .tw-zoom-bar button:active { transform: scale(0.92); }
 .tw-zoom-bar button:focus-visible { outline: 2px solid rgb(var(--primary-rgb)); outline-offset: 1px; }
-/* 抓手（缩放条上的 hand 键）开启态：与 hover 同底 + 细内描边，明示「已开启」而非仅悬停。
-   复用缩放条既有 token，不另搞设计。 */
-.tw-zoom-bar button.active { background: rgba(var(--primary-rgb), 0.12); color: var(--text-primary); box-shadow: inset 0 0 0 1px rgba(var(--primary-rgb), 0.35); }
+/* 开启态只用颜色表达：图标染主题色，不铺底、不描边（避免多个相邻开关连成一串亮圆）。
+   --primary-rgb 在亮/暗主题分别映射到深绿 / 提亮绿，一套规则自适应。 */
+.tw-zoom-bar button.active {
+  background: transparent;
+  color: rgb(var(--primary-rgb));
+  outline: none;
+}
+/* 瞬时反馈只微调浅底，不夺取「颜色=开启」的主语义；选中态按下不得退回 hover 色 */
+.tw-zoom-bar button.active:hover { background: rgba(var(--primary-rgb), 0.10); color: rgb(var(--primary-rgb)); }
+.tw-zoom-bar button.active:active { background: rgba(var(--primary-rgb), 0.16); color: rgb(var(--primary-rgb)); }
 .tw-zoom-bar .tw-zoom-val {
   min-width: 38px;
-  padding: 0 var(--space-8);
+  padding: 2px var(--space-8);
+  background-clip: padding-box;          /* 百分比文字较宽，不能被 content-box 夹成窄条高亮 */
   font-size: var(--type-xs);
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
@@ -2688,6 +2789,12 @@
 .tw-zoom-bar .tw-zoom-link-toggle.is-linked .tw-zoom-icon-unlink { display: block; }
 /* 数字徽章键同为写作档专属，需补 [hidden]（.tw-zoom-bar button 的 display:inline-flex 会压过 UA 默认）。 */
 .tw-zoom-bar .tw-zoom-order[hidden] { display: none; }
+/* 目标规划卡键、磁吸网格键、对齐物体键按档位由 ModeController.applyModeChrome 写 hidden，
+   若缺本条，.tw-zoom-bar button 的 display:inline-flex 会压过 UA [hidden]{display:none}
+   → 非对应档位里这些键仍可见（goalplan 为历史遗留，snap / snap-objects 为同类漏网）。 */
+.tw-zoom-bar .tw-zoom-goalplan[hidden],
+.tw-zoom-bar .tw-zoom-snap[hidden],
+.tw-zoom-bar .tw-zoom-snap-objects[hidden] { display: none; }
 /* 两态图标随 sync 的 .active 切换：显示=编号徽章，隐藏=划掉的编号徽章。
    .active 还复用 .tw-zoom-bar button.active 的高亮，双重提示当前状态。 */
 .tw-zoom-bar .tw-zoom-order .tw-zoom-icon-order-off { display: none; }
@@ -3082,5 +3189,5 @@
   .bm-sticker-peel-tab { transition: none; }
 }
 
-/* 缩放条「素材市场」入口：区别于缩放按钮的强调色 */
-.tw-zoom-bar .tw-zoom-market { color: var(--accent, #6fae8f); }
+/* 缩放条「素材市场」入口不再单独设常绿强调色：关闭时中性色、抽屉打开时由
+   MaterialMarket._syncMarketButton 写 .active 走统一颜色语义。 */

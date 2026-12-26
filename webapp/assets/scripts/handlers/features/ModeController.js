@@ -281,41 +281,19 @@ export const ModeController = {
     return ModePolicy.docKind(ctrl._mode);
   
   },
-  // (was _ensureDocCorner)
-  ensureDocCorner(ctx) {
-    const { state, ctrl } = ctx;
-    if (ctrl._docCorner || !ctrl._el) return;
-    if (getComputedStyle(ctrl._el).position === 'static') ctrl._el.style.position = 'relative';
-    const c = document.createElement('button');
-    c.type = 'button';
-    c.className = 'tw-doc-corner';
-    c.id = 'twDocCorner';
-    c.hidden = true;
-    c.textContent = '';
-    const label = document.createElement('span');
-    label.className = 'tw-doc-corner-label';
-    label.textContent = '未命名草稿';
-    c.appendChild(label);
-    c.addEventListener('click', () => {
-      if (ctrl._getDocKind() == null) return;
-      if (ctrl._docPanel && !ctrl._docPanel.hidden) ctrl._hideDocPanel();
-      else ctrl._showDocPanel();
-    });
-    // 阻止画布平移吞掉点击（机身区平移绑在 feature 根上）
-    c.addEventListener('pointerdown', (e) => e.stopPropagation());
-    ctrl._el.appendChild(c);
-    ctrl._docCorner = c;
-  
-  },
   // (was _ensureDocPanel)
   ensureDocPanel(ctx) {
     const { state, ctrl } = ctx;
     if (ctrl._docPanel || !ctrl._el) return;
     if (getComputedStyle(ctrl._el).position === 'static') ctrl._el.style.position = 'relative';
     const panel = document.createElement('div');
-    panel.className = 'tw-doc-panel';
-    panel.hidden = true;
-    panel.addEventListener('pointerdown', (e) => e.stopPropagation());   // 浮层内交互不冒泡到画布
+    // 复用素材市场抽屉的右侧抽屉骨架（贴右边、平移展开、不透明底、顶部让出工具栏）：
+    // 角控件撤掉后顶部只剩工具栏一个浮层，组列表从浮层改为右侧抽屉，与素材市场模式一致。
+    panel.className = 'bm-market-drawer tw-doc-drawer';
+    panel.setAttribute('role', 'region');
+    panel.setAttribute('aria-label', '文件组');
+    panel.addEventListener('pointerdown', (e) => e.stopPropagation());   // 抽屉内交互不冒泡到画布
+    panel.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
     ctrl._el.appendChild(panel);
     ctrl._docPanel = panel;
   
@@ -327,7 +305,7 @@ export const ModeController = {
     const panel = ctrl._docPanel;
     if (!panel) return;
     const kind = ctrl._getDocKind();
-    if (!kind) { panel.hidden = true; return; }
+    if (!kind) { panel.classList.remove('is-open'); return; }
     let groups, curId, headText, addText;
     if (kind === 'mindmap') {
       groups = await TypewriterStore.listMindmapGroups();
@@ -346,15 +324,29 @@ export const ModeController = {
       headText = '写作卡片组'; addText = '＋ 新建卡片组';
     }
     const fallback = kind === 'mindmap' ? '未命名思维导图' : (kind === 'notes' ? '未命名便签' : '未命名草稿');
+    // 重渲保留列表滚动位置（切组 / 改名后不跳回顶部）
+    const prevBody = panel.querySelector('.tw-doc-list');
+    const prevScroll = prevBody ? prevBody.scrollTop : 0;
     panel.innerHTML = '';
     const head = document.createElement('div');
-    head.className = 'tw-doc-head';
-    const t1 = document.createElement('span'); t1.textContent = headText;
+    head.className = 'bm-market-head tw-doc-head';
+    const heading = document.createElement('span');
+    heading.className = 'tw-doc-heading';
+    const t1 = document.createElement('span'); t1.className = 'bm-market-title tw-doc-title'; t1.textContent = headText;
     const t2 = document.createElement('span'); t2.className = 'tw-doc-count'; t2.textContent = String(groups.length);
-    head.appendChild(t1); head.appendChild(t2);
+    heading.appendChild(t1); heading.appendChild(t2);
+    head.appendChild(heading);
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'bm-market-close tw-doc-close';
+    close.setAttribute('aria-label', '收起文件组');
+    close.title = '收起';
+    close.textContent = '×';
+    close.addEventListener('click', () => ctrl._hideDocPanel());
+    head.appendChild(close);
     panel.appendChild(head);
     const list = document.createElement('div');
-    list.className = 'tw-doc-list';
+    list.className = 'bm-market-body tw-doc-list';
     groups.forEach((g) => {
       const row = document.createElement('div');
       row.className = 'tw-doc-row' + (g.id === curId ? ' is-on' : '');
@@ -401,58 +393,30 @@ export const ModeController = {
     add.addEventListener('click', () => ctrl._createDocGroup(kind));
     foot.appendChild(add);
     panel.appendChild(foot);
+    if (prevScroll) list.scrollTop = prevScroll;
   
   },
   // (was _showDocPanel)
   async showDocPanel(ctx) {
     const { state, ctrl } = ctx;
-    // 写作与思维导图两种组都用同一套面板；角控件只在有效模式可见（_applyModeChrome），
-    // 故此处用 _getDocKind() 判空即可，不再限定写作模式。
+    // 写作与思维导图两种组都用同一套面板；所有档位都有文档种类（ModePolicy.docKind），
+    // 故此处用 _getDocKind() 判空即可。
     if (ctrl._getDocKind() == null) return;
-    ctrl._ensureDocCorner();
+    ctrl._ensureDocPanel();
+    // 互斥：同一右侧只留一个抽屉 —— 打开文件组抽屉先收起素材市场抽屉（按钮同步熄灭）。
+    if (ctrl._materialMarket && typeof ctrl._materialMarket.close === 'function') ctrl._materialMarket.close();
     await ctrl._renderDocPanel();
     const panel = ctrl._docPanel;
-    const btn = ctrl._el.querySelector('#twDocCorner');
-    if (!panel || !btn) return;
-    panel.hidden = false;
-    const br = btn.getBoundingClientRect();
-    const root = ctrl._el.getBoundingClientRect();
-    const panelW = panel.offsetWidth || 200;
-    const panelH = panel.offsetHeight || 160;
-    // 右对齐到按钮右侧：面板向左展开，避免画布右上角时面板被右边界截断
-    let left = br.right - root.left - panelW;
-    left = Math.max(8, Math.min(left, root.width - panelW - 8));
-    panel.style.left = left + 'px';
-    panel.style.right = 'auto';
-    // 垂直：默认在按钮下方；空间不足则翻到上方
-    let top = br.bottom - root.top + 6;
-    if (top + panelH > root.height - 8) {
-      top = br.top - root.top - panelH - 6;
-      if (top < 8) top = 8;
-    }
-    panel.style.top = top + 'px';
-    if (!ctrl._docDocHandler) {
-      ctrl._docDocHandler = (ev) => {
-        if (panel.hidden) return;
-        const path = (typeof ev.composedPath === 'function') ? ev.composedPath() : [];
-        for (let i = 0; i < path.length; i += 1) {
-          const n = path[i];
-          if (n && n.classList && (n.classList.contains('tw-doc-panel') || n.id === 'twDocCorner')) return;
-        }
-        ctrl._hideDocPanel();
-      };
-      document.addEventListener('pointerdown', ctrl._docDocHandler, true);
-    }
+    if (!panel) return;
+    panel.classList.add('is-open');
+    if (typeof ctrl._syncDocGroupButton === 'function') ctrl._syncDocGroupButton(true);
   
   },
   // (was _hideDocPanel)
   hideDocPanel(ctx) {
     const { state, ctrl } = ctx;
-    if (ctrl._docPanel) ctrl._docPanel.hidden = true;
-    if (ctrl._docDocHandler) {
-      document.removeEventListener('pointerdown', ctrl._docDocHandler, true);
-      ctrl._docDocHandler = null;
-    }
+    if (ctrl._docPanel) ctrl._docPanel.classList.remove('is-open');
+    if (typeof ctrl._syncDocGroupButton === 'function') ctrl._syncDocGroupButton(false);
   
   },
   // (was _switchWritingGroup)
@@ -773,12 +737,11 @@ export const ModeController = {
     }
   
   },
-  // (was _refreshDocBtnLabel)
+  // (was _refreshDocBtnLabel)：把当前组名同步到工具栏文件组入口的 title/aria（角控件已改抽屉入口）
   async refreshDocBtnLabel(ctx) {
     const { state, ctrl } = ctx;
-    ctrl._ensureDocCorner();
-    const btn = ctrl._el && ctrl._el.querySelector('#twDocCorner');
-    if (!btn) return;
+    // 多条 bar（便签/写作主 bar + 导图 bar）各有一枚入口键，一起刷新，避免只改到被隐藏的那枚
+    const btns = ctrl._el ? Array.prototype.slice.call(ctrl._el.querySelectorAll('.tw-zoom-docgroups')) : [];
     const kind = ctrl._getDocKind();
     let title = '未命名草稿';
     let prefix = '当前写作卡片组：';
@@ -794,12 +757,14 @@ export const ModeController = {
       const g = await TypewriterStore.getCurrentWritingGroup();
       title = (g && g.title) || '未命名草稿';
     } else {
-      btn.title = '当前没有可切换的组';
+      btns.forEach((b) => { b.title = '当前没有可切换的组'; });
       return;
     }
-    const label = btn.querySelector('.tw-doc-corner-label');
-    if (label) label.textContent = title;
-    btn.title = prefix + title + '（点击切换 / 新建）';
+    ctrl._docGroupTitle = title;
+    btns.forEach((b) => {
+      b.title = prefix + title + '（点击展开 / 收起文件组列表）';
+      b.setAttribute('aria-label', prefix + title + '，文件组');
+    });
   
   },
   // (was _applyModeChrome)
@@ -807,7 +772,6 @@ export const ModeController = {
     const { state, ctrl } = ctx;
     const root = ctrl._el;
     if (!root) return;
-    ctrl._ensureDocCorner();   // 先确保画布角控件已创建，下面的 set('#twDocCorner') 才不会因元素不存在而跳过
     // 【P2】三档差异一律查策略表（modePolicy.js），不再在本函数里散落 if (_mode === 'x')
     const P = ModePolicy.of(ctrl._mode);
     const mm = P.id === 'mindmap';
@@ -837,6 +801,13 @@ export const ModeController = {
     // 目标规划卡只在便签档可生成（写作档的 _commitInput 走长文/单卡分支），其它档隐藏避免误点无反馈。
     const goalPlanBtn = root.querySelector('.tw-zoom-goalplan');
     if (goalPlanBtn) goalPlanBtn.hidden = P.id !== 'notes';
+    // 磁吸网格只有便签档有语义（ModePolicy.snapGrid），写作/导图档隐藏；
+    // 按钮在 mount 时按 adapter 一次性生成，必须随切档动态 hidden（同 goalplan 键）。
+    const snapBtn = root.querySelector('.tw-zoom-snap');
+    if (snapBtn) snapBtn.hidden = !P.snapGrid;
+    // 对齐物体：便签/写作两档共用卡片画布，导图档（子弹画布）隐藏；同 snap 键随切档动态 hidden。
+    const snapObjBtn = root.querySelector('.tw-zoom-snap-objects');
+    if (snapObjBtn) snapObjBtn.hidden = !P.snapObjects;
     // 档位专属装饰层（贴纸属于便签档）：非便签档整层隐藏 ——
     // 从渲染树上保证不串档，而不是只靠「逐个摘除」（P1）。
     if (typeof ctrl._syncDecoLayer === 'function') ctrl._syncDecoLayer();
@@ -865,12 +836,12 @@ export const ModeController = {
     applyBtn('#twPaper', P.buttons.paper);
     applyBtn('#twFont', P.buttons.font);
     applyBtn('#twArrange', P.buttons.arrange);
-    // 文档组切换角控件：档位有文档种类才可见，浮于画布右上角（异步刷新组名，不阻塞 Chrome）
-    set('#twDocCorner', (el) => {
-      const kind = P.docKind;
-      el.hidden = !kind;
-      if (kind) ctrl._refreshDocBtnLabel();
-    });
+    // 文件组入口已移到工具栏（.tw-zoom-docgroups）+ 右侧抽屉；档位有文档种类才可用。
+    // 切档时若抽屉开着，按新档位种类重渲列表（三档组列表语义不同）；并异步刷新入口标题。
+    if (P.docKind) {
+      if (ctrl._docPanel && ctrl._docPanel.classList.contains('is-open') && typeof ctrl._renderDocPanel === 'function') ctrl._renderDocPanel();
+      if (typeof ctrl._refreshDocBtnLabel === 'function') ctrl._refreshDocBtnLabel();
+    }
     set('#twPrint', (el) => { el.title = P.buttons.print.title; });
     ctrl._refreshScreenMeta();
   

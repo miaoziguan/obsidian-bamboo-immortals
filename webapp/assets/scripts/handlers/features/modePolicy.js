@@ -36,6 +36,8 @@ export const MODE_POLICY = {
     usesCardInteractions: true,          // 卡片画布手势（平移 / 滚轮 / 空格抓手 / 框选）接管
     linksDefineOrder: false,             // 连线是否参与「文章顺序」推导
     manualCardSize: true,                 // 卡片尺寸可手动调（拖角缩放手柄）
+    snapGrid: true,                       // 磁吸网格：仅便签档提供（24px 世界格，默认关）
+    snapObjects: true,                    // 对齐物体：便签/写作两档共用卡片画布（默认关，独立开关）
     culling: { noCullMax: 0 },            // 0 = 不豁免：一律按视口剔除
     knobTitle: '拨动齿轮：便签画布 / MD可视化写作 / 思维子弹',
     msg: '已回到便签画布', msgMs: 1900,
@@ -63,6 +65,7 @@ export const MODE_POLICY = {
     usesCardInteractions: true,
     linksDefineOrder: true,              // 连线是文章顺序的输入之一
     manualCardSize: false,                // 写作档卡片尺寸由内容决定，不给拖角缩放手柄
+    snapObjects: true,                    // 对齐物体：与便签档同口径（默认关，独立开关）
     culling: { noCullMax: WRITE_NO_CULL_MAX },  // 小文档常驻挂载，避免剔除反复重建 → 闪烁
     knobTitle: 'MD可视化写作：给每张卡定级别，最后连成一篇 Markdown',
     msg: 'MD可视化写作：用卡片上的级别钮定 H1–H6 / 正文 / 引用', msgMs: 1900,
@@ -127,6 +130,10 @@ export const ModePolicy = {
   linksDefineOrder(mode) { return ModePolicy.of(mode).linksDefineOrder === true; },
   /** 卡片是否提供手动尺寸调节（拖角缩放手柄）：写作档尺寸由内容决定（原「_mode === \'write\'」） */
   manualCardSize(mode) { return ModePolicy.of(mode).manualCardSize === true; },
+  /** 是否提供磁吸网格（24px 世界格）：仅便签档，写作/导图不吸附 */
+  snapGrid(mode) { return ModePolicy.of(mode).snapGrid === true; },
+  /** 是否提供对齐物体（智能参考线）：便签/写作两档共用卡片画布，导图档不参与 */
+  snapObjects(mode) { return ModePolicy.of(mode).snapObjects === true; },
   /**
    * 视口剔除豁免：卡数不超过 noCullMax 时常驻挂载、不剔除。
    * 仅写作档开启 —— 文章是线性文档、规模有限，而剔除会随「新建卡自动归位」/画布平移

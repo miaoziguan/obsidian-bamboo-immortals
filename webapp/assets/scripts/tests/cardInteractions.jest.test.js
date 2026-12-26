@@ -7,10 +7,17 @@ const { loadModule } = require('./__helpers__/testUtils.js');
 const setPos = jest.fn(() => 'notes-after');
 const setText = jest.fn(() => []);
 const fitCardText = jest.fn();
+const cvOffset = { x: 0, y: 0, scale: 1 };
+const cvSet = jest.fn((ctx, x, y, s) => { cvOffset.x = x; cvOffset.y = y; cvOffset.scale = s; });
 const { CardInteractions } = loadModule('handlers/features/CardInteractions.js', ['CardInteractions'], {
   byId: (id) => document.getElementById(id),
   WritingDoc: { setPos, setText, setOrder: jest.fn(), orderIds: jest.fn(() => []) },
-  CanvasViewport: { getScale: () => 1, getOffset: () => ({ x: 0, y: 0, scale: 1 }) },
+  CanvasViewport: {
+    getScale: () => 1,
+    getOffset: () => ({ ...cvOffset }),
+    set: cvSet,
+    screenToCanvas: (c, cx, cy) => ({ x: cx, y: cy }),
+  },
   // cardMaxLen 与下面的 MAX_LEN 保持一致：这份测试只覆盖编辑输入/粘贴的挂钩点
   ModePolicy: { manualCardSize: (m) => m === 'notes', linksDefineOrder: () => false, cardMaxLen: () => 1000, usesCardInteractions: () => true },
   fitCardText,
@@ -24,6 +31,8 @@ let savedCAF = null;
 beforeEach(() => {
   savedRAF = global.requestAnimationFrame;
   savedCAF = global.cancelAnimationFrame;
+  cvOffset.x = 0; cvOffset.y = 0; cvOffset.scale = 1;
+  cvSet.mockClear();
   global.requestAnimationFrame = (cb) => { cb(0); return 0; };
   global.cancelAnimationFrame = () => {};
 });
@@ -449,6 +458,75 @@ describe('框选边缘自动平移：步长随深度渐变（防「画布跳走�
     expect(near).toBeGreaterThanOrEqual(1);
     expect(nearer).toBeGreaterThanOrEqual(near);
     expect(nearer).toBeLessThanOrEqual(14);
+  });
+});
+
+describe('框选贴边自动平移：按时间积分（防低帧率越卡越慢）', () => {
+  const vp = { left: 0, top: 0, width: 1000, height: 800 };
+  const MAX_SPEED = 900;   // px/s
+
+  test('传入 dtMs 时按速度×时间积分：帧时间翻倍则位移翻倍', () => {
+    const a = CardInteractions.marqueeEdgeStep(1000, 400, vp, 48, MAX_SPEED, 16.67);
+    const b = CardInteractions.marqueeEdgeStep(1000, 400, vp, 48, MAX_SPEED, 33.34);
+    expect(a.dx).toBe(-1);
+    expect(a.step).toBeCloseTo(15, 1);
+    expect(b.step).toBeCloseTo(a.step * 2, 1);
+  });
+
+  test('dtMs clamp 到 50ms：切后台回来不瞬移', () => {
+    const s = CardInteractions.marqueeEdgeStep(1000, 400, vp, 48, MAX_SPEED, 2000);
+    expect(s.step).toBeCloseTo(MAX_SPEED * 0.05, 4);
+  });
+
+  test('仍保持深度渐变：刚跨入边缘区速度远低于贴边', () => {
+    const near = CardInteractions.marqueeEdgeStep(953, 400, vp, 48, MAX_SPEED, 16.67).step;
+    const edge = CardInteractions.marqueeEdgeStep(1000, 400, vp, 48, MAX_SPEED, 16.67).step;
+    expect(near).toBeGreaterThan(0);
+    expect(near).toBeLessThan(edge * 0.1);
+  });
+
+  test('startMarquee 贴边平移用 rAF 时间戳 + silent 帧，松手补一次 UI 同步与保存', () => {
+    const canvas = document.createElement('div');
+    const root = document.createElement('div');
+    root.appendChild(canvas);
+    document.body.appendChild(root);
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 800 });
+    root.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 800 });
+
+    const setCanvasOffset = jest.fn();
+    const syncZoomUI = jest.fn(), scheduleSave = jest.fn(), selectInRect = jest.fn();
+    const ctrl = {
+      _canvas: canvas, _marquee: null, _marqueeRect: null, _marqueeCancelled: false,
+      _setCanvasOffset: setCanvasOffset, _syncZoomUI: syncZoomUI, _scheduleSave: scheduleSave,
+      _countInRect: () => 3, _selectInRect: selectInRect, _updateSelBox: jest.fn(),
+    };
+    const ctx = { state: {}, ctrl };
+    const rafQueue = [];
+    global.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length; };
+    global.cancelAnimationFrame = () => {};
+    const flush = (ts) => { const q = rafQueue.splice(0); q.forEach((cb) => cb(ts)); };
+
+    // 起点在右侧贴边：lx=1000（宽 1000）
+    CardInteractions.startMarquee(ctx, { clientX: 1000, clientY: 400 }, false);
+    // move 排一个 tick；第 1 帧 dt 默认 16.67
+    document.dispatchEvent(Object.assign(new Event('pointermove'), { clientX: 1000, clientY: 400 }));
+    flush(1000);
+    expect(setCanvasOffset).toHaveBeenCalledTimes(1);
+    expect(setCanvasOffset.mock.calls[0][2]).toEqual({ silent: true });
+    // 第 2 帧 dt=32ms → 位移约为第 1 帧的 2 倍
+    flush(1032);
+    expect(setCanvasOffset).toHaveBeenCalledTimes(2);
+    const d1 = setCanvasOffset.mock.calls[0][1] - 0;
+    const d2 = setCanvasOffset.mock.calls[1][1] - setCanvasOffset.mock.calls[0][1];
+    expect(d2).toBeCloseTo(d1 * 1.92, 1);
+    expect(syncZoomUI).not.toHaveBeenCalled();
+    expect(scheduleSave).not.toHaveBeenCalled();
+
+    document.dispatchEvent(Object.assign(new Event('pointerup'), { clientX: 1000, clientY: 400 }));
+    expect(syncZoomUI).toHaveBeenCalledTimes(1);
+    expect(scheduleSave).toHaveBeenCalledTimes(1);
+    expect(selectInRect).toHaveBeenCalledTimes(1);
+    root.remove();
   });
 });
 

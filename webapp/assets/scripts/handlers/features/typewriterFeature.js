@@ -35,6 +35,10 @@ import { CanvasZoomUI } from '../../services/CanvasZoomUI.js';
 // B1 解耦：从本巨型单例抽出的 4 个子系统（委托壳调用的目标），详见各模块头部注释
 import { CardViewManager } from './CardViewManager.js';
 import { CardInteractions } from './CardInteractions.js';
+// 多选整体缩放：选区包围盒四角手柄（几何/手势/全局限幅单一真源）
+import { SelectionScale } from './selectionScale.js';
+// 多选一键对齐：左对齐 / 右对齐 / 顶对齐 / 水平等距 / 垂直等距
+import { SelectionAlign } from './selectionAlign.js';
 import { ModeController } from './ModeController.js';
 import { PersistenceCoordinator } from './PersistenceCoordinator.js';
 // 单张便签 → PNG（零依赖 SVG foreignObject；落盘由 bridge app:exportPng 完成）
@@ -226,6 +230,11 @@ export const TypewriterFeature = {
     this._hand = null;                 // C3 空格/抓手状态对象
     this._selBarEl = null;             // 多选浮动操作条（≥2 张时浮出）
     this._selBarRAF = 0;               // 操作条跟随定位的 rAF 句柄
+    this._selAlignMenuEl = null;       // 选区条「对齐」弹出菜单
+    this._selAlignDocOff = null;       // 对齐菜单「点外部关闭」解绑函数
+    this._selAlignKeyOff = null;       // 对齐菜单 Escape 关闭解绑函数
+    this._selBoxEl = null;             // 多选包围盒 + 四角缩放手柄（便签档专属）
+    this._selScaling = false;          // 正在拖多选缩放角手柄：禁止 _tickSelBar 用旧 _geo 覆写选区框
     this._zTop = 10;
     this._spawnIdx = 0;
     // 默认字体 = 黑体（modern）；新卡从 _fontIdx 取字体，故初始即指向 modern。
@@ -253,6 +262,13 @@ export const TypewriterFeature = {
     // 画布底纹（三档共用）：none→dots→grid 三态，默认关（保持既有工作台渐变观感）。
     // 只切层根 .scroll-typewriter-feature 的 tw-bg-* class，纯呈现，不动任何卡片/导图数据。
     this._bgMode = 'none';
+    // 磁吸网格（便签档专属）：默认关，保持自由纸片摆放手感；用户点缩放条独立开关才生效。
+    // 只影响 CardInteractions.startGroupDrag 松手落位，不改模型以外的任何东西。
+    this._snapGrid = false;
+    // 对齐物体（便签/写作两档）：独立第二枚开关，默认关，保持既有自由拖拽手感不受影响。
+    // 开启后拖拽接近其它卡片时按 15 屏幕 px 吸附并显示 OB 同款主题色参考线。
+    this._snapObjects = false;
+    this._snapGuidesEl = null;
     this._switching = false;           // 切档重入锁
     this._pendingModeDir = 0;          // 切档期间连拨的累积净步数：切完后接续，避免快速拨动丢档
     this._levelMenu = null;            // 类型选择浮层（全画布共用一个，按需创建）
@@ -301,14 +317,12 @@ export const TypewriterFeature = {
     this._cullRaf = 0;
     this._CULL_MARGIN = 240;           // 视口外预取边距(px)
     this._flushHandler = null;         // 落盘兜底监听（visibilitychange/pagehide）
-    // 文档组（ModeController）运行期字段：unmount 必须归零，否则重挂载时 ensureDocCorner 的
-    // `if (ctrl._docCorner || !ctrl._el) return` 会早退 → 右上角组切换入口永久消失（须整页刷新）。
-    // 直接在此移除 document 捕获监听（_docDocHandler）并 null 字段，避免依赖 ModeController 全局
-    // （_resetState 在模块加载期即被顶层调用，那时 ModeController 未必就绪，调用其 hideDocPanel 会抛 ReferenceError）。
-    if (this._docDocHandler) document.removeEventListener('pointerdown', this._docDocHandler, true);
-    this._docDocHandler = null;
-    this._docCorner = null;
+    // 文档组抽屉（ModeController）运行期字段：unmount 必须归零，否则重挂载时 ensureDocPanel 的
+    // `if (ctrl._docPanel || !ctrl._el) return` 会早退 → 旧抽屉引用指向已卸载 DOM。
+    // 直接在对象侧 null 字段，不调用 ModeController 全局（_resetState 在模块加载期即被顶层调用，
+    // 那时 ModeController 未必就绪）。
     this._docPanel = null;
+    this._docGroupTitle = null;
   },
 
   /** 接入画中卷功能舞台 */
@@ -388,6 +402,7 @@ export const TypewriterFeature = {
     TypewriterStore.invalidateWritingIndex();   // 卸载后 settings 可能被外部改写，丢弃索引缓存
     if (this._el && this._el.parentNode) this._el.parentNode.removeChild(this._el);
     this._hideLevelMenu();                  // 先摘掉文档级监听，再移除浮层 DOM
+    this._hideSnapGuides();                 // 对齐物体参考线：卸载不残留
     if (this._levelMenu) { this._levelMenu.remove(); this._levelMenu = null; }
     MindmapFeature.teardown();   // 导图层的 DOM 引用一并清掉，下次 mount 重建
     if (this._audioCtx) { try { this._audioCtx.close(); } catch (_) { /* 忽略 */ } this._audioCtx = null; }
@@ -413,8 +428,13 @@ export const TypewriterFeature = {
     }
     if (this._cullRo) { this._cullRo.disconnect(); this._cullRo = null; }
     if (this._selKeyHandler) { document.removeEventListener('keydown', this._selKeyHandler); this._selKeyHandler = null; }
+    if (typeof SelectionScale.cancelActive === 'function') SelectionScale.cancelActive();
+    if (this._selBoxEl) { this._selBoxEl.remove(); this._selBoxEl = null; }
     this._cancelSelBarTick();
     this._selBarGestureOff();   // 选中 ≥2 时挂的 pointer 监听，卸载时对称摘除
+    this._closeSelAlignMenu();
+    if (this._selAlignDocOff) { this._selAlignDocOff(); this._selAlignDocOff = null; }
+    if (this._selAlignKeyOff) { this._selAlignKeyOff(); this._selAlignKeyOff = null; }
     // C2/C3 共享接线同样挂在 document 上，必须对称摘除：否则每开/关一次视图就多挂一份
     // （CanvasKeys 会因 stopImmediatePropagation 抢在新处理器之前，空格 keydown 亦会叠加）。
     if (this._canvasKeysDetach) { this._canvasKeysDetach(); this._canvasKeysDetach = null; }
@@ -472,7 +492,6 @@ export const TypewriterFeature = {
 
     stageEl.appendChild(wrap);
     this._el = wrap;
-    this._ensureDocCorner();
     this._canvas = wrap.querySelector('.tw-canvas');
     // 吸管的点选监听必须挂在 canvas 上（与卡片同一 shadowRoot，避免 document 侧 retarget 丢命中），
     // 因此要在 _canvas 赋值之后绑定 —— 放在 mount 早期会拿到 null 而退回 document，形同虚设。
@@ -531,6 +550,8 @@ export const TypewriterFeature = {
     // 数字徽章开关：异步读回用户上次的选择（默认显示）；放在 _mountZoomUI 之后以便点亮按钮。
     this._loadOrderBadges();
     this._loadBgMode();           // 画布底纹：三档共用，读回上次选择并点亮缩放条按钮
+    this._loadSnapGrid();         // 磁吸网格：便签档专属，读回上次选择并点亮缩放条按钮
+    this._loadSnapObjects();      // 对齐物体：读回上次选择并点亮缩放条按钮（默认关）
     this._loadLight();            // 光效：三档共用，读回上次参数并点亮缩放条按钮
     this._initMaterialMarket();   // 素材市场：挂抽屉 + 画布 drop 落卡 + 绑定缩放条市场按钮
   },
@@ -608,6 +629,9 @@ export const TypewriterFeature = {
       fit: () => ctrl._fitNotesToView(),
       // 素材市场入口：点击缩放条市场按钮即开/关右侧抽屉（由 CanvasZoomUI 统一分发，避免多 bar 选择器歧义）
       onMarket: () => MaterialMarket.toggle(),
+      // 文件组入口（三档共用）：点击开/关右侧文件组抽屉；与素材市场抽屉互斥（打开其一自动收起另一个）
+      onDocGroups: () => ctrl._toggleDocDrawer(),
+      isDocGroupsActive: () => !!(ctrl._docPanel && ctrl._docPanel.classList.contains('is-open')),
       // 抓手（对齐 Excalidraw 手工具）：便签/写作档也装了 space-hand，这里给缩放条一个 hand 键；
       // 开启后单指拖空白/拖卡片都=平移（CanvasGestures 的 panIntent），关闭恢复框选/拖卡。
       onHand: () => ctrl._toggleHand(),
@@ -627,6 +651,11 @@ export const TypewriterFeature = {
       // 画布底纹（三档共用）：无→点阵→网格循环；getBgMode 供按钮显当前态。
       onBg: () => ctrl._toggleBgMode(),
       getBgMode: () => ctrl._bgMode,
+      // 磁吸网格（便签档专属）：独立开关，默认关；isSnapGridActive 供 sync 高亮
+      onSnapGrid: () => ctrl._toggleSnapGrid(),
+      isSnapGridActive: () => !!ctrl._snapGrid,
+      onSnapObjects: () => ctrl._toggleSnapObjects(),
+      isSnapObjectsActive: () => !!ctrl._snapObjects,
       // 光效（三档共用）：打开顶光/底光参数浮层；isLightOn 供按钮高亮
       onLight: () => ctrl._toggleLightPanel(),
       isLightOn: () => ctrl._isLightOn(),
@@ -687,7 +716,31 @@ export const TypewriterFeature = {
       }, { passive: false });
     });
 
+    // 顶部工具栏与右上角组切换控件同排留位已随「角控件改抽屉」整体撤除 —— 顶部只剩工具栏一个浮层，
+    // 不再需要预留位计算/ResizeObserver 这一层。
+  },
 
+  /** 文件组入口（三档共用）：展开 / 收起右侧文件组抽屉；展开时与素材市场抽屉互斥。 */
+  _toggleDocDrawer() {
+    if (this._getDocKind() == null) return;
+    if (this._docPanel && this._docPanel.classList.contains('is-open')) {
+      this._hideDocPanel();
+      return;
+    }
+    this._showDocPanel();
+  },
+
+  /** 文件组抽屉开合 ↔ 工具栏组入口按钮的 .active/aria-pressed 同步（同素材市场入口的颜色语义）。 */
+  _syncDocGroupButton(open) {
+    const root = this._el;
+    if (root) {
+      const btns = root.querySelectorAll('.tw-zoom-docgroups');
+      for (let i = 0; i < btns.length; i += 1) {
+        btns[i].classList.toggle('active', !!open);
+        btns[i].setAttribute('aria-pressed', open ? 'true' : 'false');
+      }
+    }
+    if (this._zoomUI && typeof this._zoomUI.sync === 'function') this._zoomUI.sync();
   },
 
   /** 抓手开关（便签/写作档）：复用 space-hand 的 handTool；同步缩放条高亮。 */
@@ -807,6 +860,100 @@ export const TypewriterFeature = {
       this._bgMode = ['none', 'dots', 'grid'].indexOf(v) >= 0 ? v : 'none';
       this._applyBgMode();   // 内部已同步两条 bar
     } catch (_) { /* 忽略 */ }
+  },
+
+  // ===================== 磁吸网格（便签档专属，默认关） =====================
+
+  /** 独立开关：只改偏好 + 点亮缩放条按钮，不碰卡片数据；无临时禁用快捷键。 */
+  _toggleSnapGrid() {
+    this._snapGrid = !this._snapGrid;
+    if (this._zoomUI && typeof this._zoomUI.sync === 'function') this._zoomUI.sync();
+    this._persistSnapGrid();
+    this._showScreenMsg(this._snapGrid ? '磁吸网格已开启：拖拽吸附到 24px 网格' : '磁吸网格已关闭', 1200);
+  },
+
+  async _persistSnapGrid() {
+    const sm = (typeof window !== 'undefined') ? window.storageManager : null;
+    if (!sm || typeof sm.putSetting !== 'function') return;
+    try { await sm.putSetting('typewriter:snapGrid', !!this._snapGrid); } catch (_) { /* 忽略 */ }
+  },
+
+  /** mount 时读回（默认关）：非法值一律回落 false，读失败静默不影响本次会话。 */
+  async _loadSnapGrid() {
+    const sm = (typeof window !== 'undefined') ? window.storageManager : null;
+    if (!sm || typeof sm.getSetting !== 'function') return;
+    try {
+      const v = await sm.getSetting('typewriter:snapGrid');
+      this._snapGrid = v === true;
+      if (this._zoomUI && typeof this._zoomUI.sync === 'function') this._zoomUI.sync();
+    } catch (_) { /* 忽略 */ }
+  },
+
+  // ===================== 对齐物体（便签/写作两档，默认关） =====================
+
+  /** 独立第二枚开关：只改偏好 + 点亮缩放条按钮，不碰卡片数据；无临时禁用快捷键。 */
+  _toggleSnapObjects() {
+    this._snapObjects = !this._snapObjects;
+    if (!this._snapObjects) this._hideSnapGuides();
+    if (this._zoomUI && typeof this._zoomUI.sync === 'function') this._zoomUI.sync();
+    this._persistSnapObjects();
+    this._showScreenMsg(this._snapObjects ? '对齐物体已开启：拖拽靠近其它卡片时显示参考线' : '对齐物体已关闭', 1200);
+  },
+
+  async _persistSnapObjects() {
+    const sm = (typeof window !== 'undefined') ? window.storageManager : null;
+    if (!sm || typeof sm.putSetting !== 'function') return;
+    try { await sm.putSetting('typewriter:snapObjects', !!this._snapObjects); } catch (_) { /* 忽略 */ }
+  },
+
+  /** mount 时读回（默认关）：非法值一律回落 false，读失败静默不影响本次会话。 */
+  async _loadSnapObjects() {
+    const sm = (typeof window !== 'undefined') ? window.storageManager : null;
+    if (!sm || typeof sm.getSetting !== 'function') return;
+    try {
+      const v = await sm.getSetting('typewriter:snapObjects');
+      this._snapObjects = v === true;
+      if (this._zoomUI && typeof this._zoomUI.sync === 'function') this._zoomUI.sync();
+    } catch (_) { /* 忽略 */ }
+  },
+
+  /** 拖拽期逐帧重画对齐参考线（OB 同款：主题色细线 + 命中点圆点，只画命中点范围）。 */
+  _showSnapGuides(guides) {
+    if (!guides || !guides.length || !this._canvas) { this._hideSnapGuides(); return; }
+    const NS = 'http://www.w3.org/2000/svg';
+    let svg = this._snapGuidesEl;
+    if (!svg || !svg.parentNode) {
+      svg = document.createElementNS(NS, 'svg');
+      svg.setAttribute('class', 'tw-snap-guides');
+      svg.setAttribute('aria-hidden', 'true');
+      this._canvas.appendChild(svg);
+      this._snapGuidesEl = svg;
+    }
+    svg.style.zIndex = String(typeof this._selOverlayZ === 'function' ? this._selOverlayZ() : 9000);
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    guides.forEach((g) => {
+      const line = document.createElementNS(NS, 'line');
+      if (g.axis === 'x') {
+        line.setAttribute('x1', g.coord); line.setAttribute('x2', g.coord);
+        line.setAttribute('y1', g.from); line.setAttribute('y2', g.to);
+      } else {
+        line.setAttribute('x1', g.from); line.setAttribute('x2', g.to);
+        line.setAttribute('y1', g.coord); line.setAttribute('y2', g.coord);
+      }
+      svg.appendChild(line);
+      (g.points || []).forEach((p) => {
+        const dot = document.createElementNS(NS, 'circle');
+        dot.setAttribute('cx', p.x); dot.setAttribute('cy', p.y); dot.setAttribute('r', '4');
+        svg.appendChild(dot);
+      });
+    });
+  },
+
+  /** 松手 / 取消 / 卸载时清掉参考线，避免残留画布上。 */
+  _hideSnapGuides() {
+    if (!this._snapGuidesEl) return;
+    if (this._snapGuidesEl.parentNode) this._snapGuidesEl.parentNode.removeChild(this._snapGuidesEl);
+    this._snapGuidesEl = null;
   },
 
   // ===================== 画布光效（顶光 / 底光） =====================
@@ -1054,15 +1201,17 @@ export const TypewriterFeature = {
       : (Array.isArray(input) ? input : (input ? [input] : []));
     const list = raw.filter((el) => el &&
       (el.classList.contains('tw-card') || el.classList.contains('tw-mm-node')));
-    const isMulti = multi === true || (multi == null && list.length > 1);
+    const isMulti = multi === true || (multi == null && raw.length > 1);
 
     // is-multi-active 是「结构」标记：单选隐藏卡内工具条/连线锚点、多选显形轮廓。
-    // 它必须与辉光无关 —— 辉光分支以前把它删掉，导致 paper 模式下选中的每张卡
-    // 又漏出一排工具条。视觉差异（普通轮廓 vs 辉光）只由 is-paper-lit-* 表达。
+    // 贴纸同样纳入：多选时隐藏每张贴纸自己的旋转/缩放/⋯ 控件，统一交给选区角手柄，
+    // 避免两套手柄同屏打架。它必须与辉光无关 —— 辉光分支以前把它删掉，导致 paper 模式下
+    // 选中的每张卡又漏出一排工具条。视觉差异只由 is-paper-lit-* 表达。
     if (this._el) {
       this._el.querySelectorAll('.is-multi-active').forEach((el) => el.classList.remove('is-multi-active'));
     }
-    list.forEach((el) => el.classList.toggle('is-multi-active', isMulti));
+    list.concat(raw.filter((el) => el && el.classList && el.classList.contains('bm-sticker')))
+      .forEach((el) => el.classList.toggle('is-multi-active', isMulti));
     if (!this._paperGlowActive()) return;
 
     this._clearStalePaperGlow(new Set(list));
@@ -3757,7 +3906,7 @@ export const TypewriterFeature = {
     _makeCanvasDraggable() { return CardInteractions.makeCanvasDraggable({ state: this._state, ctrl: this }); },
 
   /** 把画布平移到指定偏移并持久化 */
-    _setCanvasOffset(x, y) { return CardInteractions.setCanvasOffset({ state: this._state, ctrl: this }, x, y); },
+    _setCanvasOffset(x, y, opts) { return CardInteractions.setCanvasOffset({ state: this._state, ctrl: this }, x, y, opts); },
 
   /** 画布 transform：仅平移（画布固定 100% 不缩放），transform-origin 固定 0,0（见 CSS） */
     _applyCanvasTransform() { return CardInteractions.applyCanvasTransform({ state: this._state, ctrl: this }); },
@@ -3908,12 +4057,12 @@ export const TypewriterFeature = {
 
 
   // ===== 文章连线批量操作（写作档）=========================================
-  // 写作档的连线是文章顺序的输入之一：CardInteractions 的 _addLink / _removeLink 会
-  // reseqByLinks 重算 seq。但「一键连线 / 一键删线 / 选中连线 / 选中删线」是整理连线的
-  // 批量动作，用户预期只是连线变了、文章顺序不动。故统一走 _commitLinks：
-  // 先固化操作前的 seq 顺序，直接替换 _links，绝不经过 reseqByLinks。
-  // 尤其「清空全部连线」—— orderIds 在无连线时会退化为按坐标 (y,x) 排序，
-  // 分幕多列布局下那会把整篇文章的顺序打乱，必须显式守住。
+  // 写作档的连线是文章顺序的输入之一：CardInteractions 的 addLink（增线）会
+  // reseqByLinks 重算 seq。但「删线」与「一键连线 / 一键删线 / 选中连线 / 选中删线」
+  // 是整理连线的动作，用户预期只是连线变了、文章顺序不动。故删线统一只刷徽标、
+  // 批量动作统一走 _commitLinks：先固化操作前的 seq 顺序，直接替换 _links，
+  // 绝不经过 orderIds。尤其「清空全部连线」—— orderIds 在无连线时会退化为按坐标
+  // (y,x) 排序，分幕多列布局下那会把整篇文章的顺序打乱，必须显式守住。
   _commitLinks(next, msg) {
     const ids = WritingDoc.idsBySeq(this._notes);
     if (this._undoStack) this._undoStack.push();      // 一次批量操作 = 一步撤销
@@ -4336,26 +4485,76 @@ export const TypewriterFeature = {
       '<button type="button" class="tw-sel-merge" aria-label="合并选中卡片"></button>' +
       // 连线 / 断开是同一个键的两态（选中集未成链=连线，已成链=断开），由 _updateSelBar 切文案
       '<button type="button" class="tw-sel-link" aria-label="按文章顺序连接选中卡片"></button>' +
-      '<button type="button" class="tw-sel-del" aria-label="删除选中卡片">删除</button>';
+      '<button type="button" class="tw-sel-align" aria-label="对齐选中卡片（展开对齐方式菜单）" title="对齐选中卡片：左对齐 / 右对齐 / 顶对齐 / 水平等距 / 垂直等距">对齐 ▾</button>' +
+      '<button type="button" class="tw-sel-del" aria-label="删除选中卡片">删除</button>' +
+      '<div class="tw-sel-align-menu" role="menu" aria-label="对齐方式">' +
+        '<button type="button" role="menuitem" data-align="left">左对齐</button>' +
+        '<button type="button" role="menuitem" data-align="right">右对齐</button>' +
+        '<button type="button" role="menuitem" data-align="top">顶对齐</button>' +
+        '<button type="button" role="menuitem" data-align="hdistribute">水平等距</button>' +
+        '<button type="button" role="menuitem" data-align="vdistribute">垂直等距</button>' +
+      '</div>';
     const mergeBtn = bar.querySelector('.tw-sel-merge');
     const delBtn = bar.querySelector('.tw-sel-del');
     const attachBtn = bar.querySelector('.tw-sel-attach');
     const detachBtn = bar.querySelector('.tw-sel-detach');
     const linkBtn = bar.querySelector('.tw-sel-link');
+    const alignBtn = bar.querySelector('.tw-sel-align');
+    const alignMenu = bar.querySelector('.tw-sel-align-menu');
+    this._selAlignMenuEl = alignMenu;
     // 鼠标点击后交还焦点：否则按钮持焦，之后按空格会再次触发（重合并 / 重删除选中）
     mergeBtn.addEventListener('click', (e) => { e.stopPropagation(); this._mergeSelected(); if (e.detail > 0) mergeBtn.blur(); });
     delBtn.addEventListener('click', (e) => { e.stopPropagation(); this._deleteSelected(); if (e.detail > 0) delBtn.blur(); });
     linkBtn.addEventListener('click', (e) => { e.stopPropagation(); this._linkToggleSelected(); if (e.detail > 0) linkBtn.blur(); });
     attachBtn.addEventListener('click', (e) => { e.stopPropagation(); this._attachSelected(); if (e.detail > 0) attachBtn.blur(); });
     detachBtn.addEventListener('click', (e) => { e.stopPropagation(); this._detachSelected(); if (e.detail > 0) detachBtn.blur(); });
+    alignBtn.addEventListener('click', (e) => { e.stopPropagation(); this._toggleSelAlignMenu(); if (e.detail > 0) alignBtn.blur(); });
+    alignMenu.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const item = e.target.closest('button[data-align]');
+      if (!item) return;
+      const kind = item.dataset.align;
+      this._closeSelAlignMenu();
+      SelectionAlign.apply({ state: this._state, ctrl: this }, kind);
+    });
+      // 点菜单/条外或按 Escape 即收起；与画布上其它弹出层（光效/导入浮层）同一惯例。
+      // 【Shadow DOM 必用 composedPath】画中卷整体挂在 shadow root 内，document 上收到的
+      // pointerdown 会被 retarget 成 #bamboo-shadow-host，bar.contains(e.target) 恒为 false
+      // → 点菜单项时菜单在 capture 阶段先关闭，click 到不了菜单项（表现为「点了没反应」）。
+      if (typeof document !== 'undefined') {
+        const onDown = (e) => {
+          if (!alignMenu.classList.contains('is-on')) return;
+          const path = (e && typeof e.composedPath === 'function') ? e.composedPath() : null;
+          const inside = path ? path.indexOf(bar) >= 0 : !!(e && bar.contains(e.target));
+          if (!inside) this._closeSelAlignMenu();
+        };
+      const onKey = (e) => { if (e.key === 'Escape') this._closeSelAlignMenu(); };
+      document.addEventListener('pointerdown', onDown, true);
+      document.addEventListener('keydown', onKey);
+      this._selAlignDocOff = () => document.removeEventListener('pointerdown', onDown, true);
+      this._selAlignKeyOff = () => document.removeEventListener('keydown', onKey);
+    }
     bar.addEventListener('pointerdown', (e) => e.stopPropagation());   // 条内操作不触发画布平移/取消选择
+    bar.style.zIndex = String((typeof this._selOverlayZ === 'function' ? this._selOverlayZ() : 9000) + 1);
     this._canvas.appendChild(bar);
     this._selBarEl = bar;
     return bar;
   },
 
+  _toggleSelAlignMenu() {
+    const menu = this._selAlignMenuEl;
+    if (!menu) return;
+    menu.classList.toggle('is-on');
+  },
+
+  _closeSelAlignMenu() {
+    const menu = this._selAlignMenuEl;
+    if (menu && menu.classList.contains('is-on')) menu.classList.remove('is-on');
+  },
+
   /** 选中集变化时刷新：≥2 张浮出并显示实时数量，<2 张收起 */
   _updateSelBar() {
+    if (typeof this._updateSelBox === 'function') this._updateSelBox();
     const bar = this._ensureSelBar();
     if (!bar) return;
     const sel = (this._selected && this._selected.size) ? Array.from(this._selected) : [];
@@ -4369,6 +4568,7 @@ export const TypewriterFeature = {
     const attachBtn = bar.querySelector('.tw-sel-attach');
     const detachBtn = bar.querySelector('.tw-sel-detach');
     const linkBtn = bar.querySelector('.tw-sel-link');
+    const alignBtn = bar.querySelector('.tw-sel-align');
     // 连线是写作档语义（linksDefineOrder）：便签档的连线不定义文章顺序，一律不给入口。
     const canLink = this._mode === 'write' && cardCount >= 2;
     const selIds = new Set(cards.map((c) => c.dataset && c.dataset.id).filter(Boolean));
@@ -4400,6 +4600,10 @@ export const TypewriterFeature = {
           : '连线：按文章顺序把选中的卡片连成一条链（只增不删，可撤销）';
       }
     }
+    // 一键对齐：便签档 + 写作档均开放（两档共用卡片画布与 WritingDoc 模型）；只作用于 ≥2 张卡片。
+    const canAlign = cardCount >= 2 && ModePolicy.usesCardInteractions(this._mode);
+    if (alignBtn) alignBtn.style.display = canAlign ? '' : 'none';
+    if (!canAlign && typeof this._closeSelAlignMenu === 'function') this._closeSelAlignMenu();
     if (n >= 2) {
       if (mergeBtn) {
         if (cardCount >= 2) {
@@ -4426,6 +4630,7 @@ export const TypewriterFeature = {
         else { detachBtn.style.display = 'none'; }
       }
       bar.classList.add('is-on');
+      if (bar.style) bar.style.zIndex = String((typeof this._selOverlayZ === 'function' ? this._selOverlayZ() : 9000) + 1);
       // 开一个「收尾窗口」：选择/合并/删除等边沿事件之后可能还有布局 settling
       // （重新排布、卡片重绘），这段时间仍需逐帧跟随；到点后自动停止轮询。
       this._selBarUntil = Date.now() + 800;
@@ -4439,6 +4644,78 @@ export const TypewriterFeature = {
       this._selBarGestureOff();
     }
   },
+
+  /**
+   * 多选整体缩放的选区包围盒 + 四角手柄（便签档专属，行业主流形态）。
+   * 挂在 _canvas 内，与卡片同一内容坐标系：平移/画布缩放由 transform 天然带动，
+   * 手柄屏幕尺寸靠 --tw-sel-hairline（CanvasViewport.apply 写 1/scale）保持恒定。
+   */
+  _ensureSelBox() {
+    if (this._selBoxEl) {
+      if (this._selBoxEl.parentNode !== this._canvas) this._canvas.appendChild(this._selBoxEl);
+      return this._selBoxEl;
+    }
+    if (!this._canvas) return null;
+    const box = document.createElement('div');
+    box.className = 'tw-sel-box';
+    box.setAttribute('aria-label', '多选整体缩放');
+    ['nw', 'ne', 'sw', 'se'].forEach((corner) => {
+      const h = document.createElement('div');
+      h.className = 'tw-sel-handle';
+      h.dataset.corner = corner;
+      h.setAttribute('role', 'slider');
+      h.setAttribute('aria-label', '等比缩放选中内容（拖角·对角固定，Alt 绕中心）');
+      h.title = '拖动等比缩放 · 对角固定 · 按住 Alt 绕中心';
+      h.addEventListener('pointerdown', (e) => {
+        SelectionScale.startCornerScale({ state: this._state, ctrl: this }, e, corner);
+      });
+      box.appendChild(h);
+    });
+    box.style.zIndex = String(typeof this._selOverlayZ === 'function' ? this._selOverlayZ() : 8990);
+    this._canvas.appendChild(box);
+    this._selBoxEl = box;
+    return box;
+  },
+
+  /** 把选区框画到给定内容坐标矩形（手势期每帧解析更新，零 DOM 测量） */
+  _updateSelBoxAt(b) {
+    const box = this._selBoxEl;
+    if (!box || !b) return;
+    box.style.left = b.minX + 'px';
+    box.style.top = b.minY + 'px';
+    box.style.width = Math.max(0, b.maxX - b.minX) + 'px';
+    box.style.height = Math.max(0, b.maxY - b.minY) + 'px';
+  },
+
+  /** 覆盖层（选区框 / 选区条）层级：与单调递增的 _zTop 联动，
+   *  避免长会话反复重建卡片后卡片 z-index 反超、盖住四角手柄。
+   *  只取 max，不归一化 _zTop —— 重排所有卡片/贴纸层级风险远高于收益。 */
+  _selOverlayZ() { return Math.max(9000, (Number(this._zTop) || 0) + 100); },
+
+  /** 按当前选区刷新手柄显隐与包围盒；仅便签档、≥2 项且存在合法缩放空间时显示 */
+  _updateSelBox() {
+    const box = this._ensureSelBox();
+    if (!box) return;
+    if (this._selScaling && box.classList.contains('is-on')) return;   // 手势期由 SelectionScale 独占选区框
+    const ok = ModePolicy.manualCardSize(this._mode)
+      && this._selected && this._selected.size >= 2
+      && !this._switching && !this._editingId && !this._marquee;
+    if (ok) {
+      const snap = SelectionScale.collect({ state: this._state, ctrl: this });
+      if (snap.canScale) {
+        this._updateSelBoxAt(snap.bounds);
+        box.style.zIndex = String(typeof this._selOverlayZ === 'function' ? this._selOverlayZ() : 8990);
+        box.classList.add('is-on');
+        return;
+      }
+    }
+    box.classList.remove('is-on');
+  },
+
+  /** 单卡 DOM 缩放（不写模型）：供多选整体缩放批量提交，单趟写回由 WritingDoc.setTransforms 负责 */
+  _applyZoomDom(card, zoom) { return CardViewManager.applyZoomDom({ state: this._state, ctrl: this }, card, zoom); },
+  /** 批量 DOM 缩放：集中写样式后统一 fitCardText，避免 N 次强制回流 */
+  _applyZoomDomBatch(entries) { return CardViewManager.applyZoomDomBatch({ state: this._state, ctrl: this }, entries); },
 
   /**
    * 选中 ≥2 张期间挂上 document 级 pointer 监听，用来判断是否需要逐帧跟随。
@@ -4504,7 +4781,9 @@ export const TypewriterFeature = {
     // 回退到原逻辑（行为完全不变）。
     const s = (typeof CanvasViewport !== 'undefined' && CanvasViewport.getScale)
       ? (CanvasViewport.getScale(this) || 1) : 1;
-    let allGeo = !!this._geo && Math.abs(s - 1) < 0.01;
+    // 拖拽期位移在 --tw-drag-* 上，_geo 仍停在起手坐标 → 必须走 BCR 路径，
+    // 否则选区条与缩放手柄会钉在原位不跟手（s≈1 时缓存分支同样会中招）。
+    let allGeo = !!this._geo && Math.abs(s - 1) < 0.01 && !this._draggingSet;
     if (allGeo) {
       this._selected.forEach((c) => {
         const id = c.dataset && c.dataset.id;
@@ -4552,6 +4831,12 @@ export const TypewriterFeature = {
     }
     bar.style.left = cx + 'px';
     bar.style.top = topY + 'px';
+    // 多选缩放手势自己按解析 bounds 逐帧更新选区框，_tickSelBar 不得用旧 _geo 覆写；
+    // 普通整体拖拽用刚算出的屏幕包围盒；静止态走 _updateSelBox 的旋转感知 AABB。
+    if (!this._selScaling && this._selBoxEl && this._selBoxEl.classList.contains('is-on')) {
+      if (this._draggingSet) this._updateSelBoxAt({ minX, minY, maxX, maxY });
+      else this._updateSelBox();
+    }
     if (once) return;
     // 只有「手势进行中」或「收尾窗口内」才继续排帧；其余时间停止轮询。
     // 平移/缩放不需要 JS 介入（浮动条随画布 transform 走），静态多选也不该持续开销。
@@ -4664,7 +4949,6 @@ export const TypewriterFeature = {
   // （Shadow DOM 事件重定向，closest 会失效，见 _isInLevelMenu 的坑）。
   // kind = 'write'（写作卡片组）| 'mindmap'（思维导图组）| 'notes'（便签组）；便签现已支持多组切换
     _getDocKind() { return ModeController.getDocKind({ state: this._state, ctrl: this }); },
-    _ensureDocCorner() { return ModeController.ensureDocCorner({ state: this._state, ctrl: this }); },
     _ensureDocPanel() { return ModeController.ensureDocPanel({ state: this._state, ctrl: this }); },
     async _renderDocPanel() { return ModeController.renderDocPanel({ state: this._state, ctrl: this }); },
     async _showDocPanel() { return ModeController.showDocPanel({ state: this._state, ctrl: this }); },

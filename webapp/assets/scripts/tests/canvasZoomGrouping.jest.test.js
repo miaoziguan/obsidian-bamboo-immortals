@@ -158,10 +158,11 @@ describe('缩放条呼吸感 CSS 契约', () => {
     expect(line.body).toMatch(/margin-right:\s*var\(--space-6\)/);
   });
 
-  test('整组全隐藏时分隔线随组消失，不留孤立竖线', () => {
-    const hide = ruleOf('.tw-zoom-group:not(:has(button:not([hidden])))');
+  test('整组全隐藏时分隔线随组消失：用 group[hidden] 兜底，不用 :has（Obsidian lint 告警）', () => {
+    const hide = ruleOf('.tw-zoom-group[hidden]');
     expect(hide).toBeDefined();
     expect(hide.body).toMatch(/display:\s*none/);
+    expect(cssRules.some((r) => /:has\(/.test(r.selector))).toBe(false);
     // 分隔线必须定义在组容器伪元素上，而非挂在某个按钮上
     expect(cssRules.some((r) => /button::before/.test(r.selector))).toBe(false);
   });

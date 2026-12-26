@@ -843,6 +843,13 @@ export const ModeController = {
       if (typeof ctrl._refreshDocBtnLabel === 'function') ctrl._refreshDocBtnLabel();
     }
     set('#twPrint', (el) => { el.title = P.buttons.print.title; });
+    // 整组按钮全被 hidden 时隐藏整组（连带分隔线）：原用 CSS :has() 实现，Obsidian 官方
+    // CSS lint 对 :has 报性能告警 → 改为此处按实际可见按钮同步 group.hidden（CSS 有 [hidden] 兜底）。
+    const zoomGroups = root.querySelectorAll('.tw-zoom-group');
+    for (let i = 0; i < zoomGroups.length; i += 1) {
+      const g = zoomGroups[i];
+      g.hidden = !g.querySelector('button:not([hidden])');
+    }
     ctrl._refreshScreenMeta();
   
   },

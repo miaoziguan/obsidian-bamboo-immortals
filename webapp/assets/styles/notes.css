@@ -2679,7 +2679,6 @@
   z-index: 40;
   display: flex;
   flex-wrap: nowrap;                     /* 恒为单行：极窄面板宁可横向滑动，也不长成遮挡机身的多行大椭圆 */
-  justify-content: center;
   justify-content: safe center;          /* 未溢出时居中；溢出时回退起点对齐，避免左侧按钮被居中裁掉且滚不到 */
   align-items: center;
   gap: 0;                        /* 组间留白由 .tw-zoom-group + .tw-zoom-group 控制，避免按钮贴成一团 */
@@ -2713,7 +2712,9 @@
   gap: var(--space-4);
   flex: 0 0 auto;                /* 组不被压缩：溢出时是整组滑出，按钮不变形 */
 }
-.tw-zoom-group:not(:has(button:not([hidden]))) { display: none; }
+/* 整组按钮全被 hidden 时隐藏整组（连带分隔线），由 ModeController.applyModeChrome 写 group.hidden。
+   刻意不用 `:has` 伪类：Obsidian 官方 CSS lint 对其报性能风险告警，改为 JS 同步 + 本条兜底规则。 */
+.tw-zoom-group[hidden] { display: none; }
 .tw-zoom-group + .tw-zoom-group { margin-left: var(--space-6); }
 .tw-zoom-group + .tw-zoom-group::before {
   content: '';

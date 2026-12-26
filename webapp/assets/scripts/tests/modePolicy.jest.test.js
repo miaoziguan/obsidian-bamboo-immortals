@@ -145,3 +145,32 @@ test('导图档输入框上限足够装下中等规模 Mermaid（不会被 maxle
   expect(mmCap).toBeGreaterThanOrEqual(sample.length);
   expect(MODE_POLICY.notes.input.maxLen).toBe(500);   // 便签档单卡上限不变
 });
+
+test('applyModeChrome：整组按钮全 hidden 时同步隐藏整组（替代 :has，连带分隔线不残留）', () => {
+  const root = document.createElement('div');
+  root.innerHTML =
+    '<div class="tw-zoom-bar">' +
+      '<div class="tw-zoom-group tw-zoom-group--tools"><button class="tw-zoom-goalplan"></button><button class="tw-zoom-tint"></button></div>' +
+      '<div class="tw-zoom-group tw-zoom-group--zoom"><button class="tw-zoom-val"></button><button class="tw-zoom-btn"></button></div>' +
+    '</div>';
+  document.body.appendChild(root);
+  try {
+    // write 档：goalplan 隐藏、tint 可见 → tools 组保持显示
+    const ctrl = Object.assign(fakeCtrl('write'), { _el: root });
+    ModeController.applyModeChrome({ state: {}, ctrl });
+    const groups = root.querySelectorAll('.tw-zoom-group');
+    expect(root.querySelector('.tw-zoom-goalplan').hidden).toBe(true);
+    expect(root.querySelector('.tw-zoom-tint').hidden).toBe(false);
+    expect(groups[0].hidden).toBe(false);
+    expect(groups[1].hidden).toBe(false);
+
+    // mindmap 档：goalplan 与 tint 都隐藏 → tools 组两枚按钮全隐藏 → 整组 hidden
+    const ctrl2 = Object.assign(fakeCtrl('mindmap'), { _el: root });
+    ModeController.applyModeChrome({ state: {}, ctrl: ctrl2 });
+    expect(root.querySelector('.tw-zoom-goalplan').hidden).toBe(true);
+    expect(root.querySelector('.tw-zoom-tint').hidden).toBe(true);
+    expect(groups[0].hidden).toBe(true);
+    // zoom 组按钮永不按档位隐藏 → 连续切档后仍可见
+    expect(groups[1].hidden).toBe(false);
+  } finally { root.remove(); }
+});

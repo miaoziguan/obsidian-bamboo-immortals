@@ -53,6 +53,11 @@ export const EJECT_SINK = 2;      // 便签档吐纸：纸的下沿沉到机身(
                                   // 值尽量小（2px）：让新纸更完整地露在机身上方，出纸更利落精致；
                                   // 保留极轻微探入感即可，过大（旧值 12）会让纸"埋"进机身、露出太少。
 export const SAVE_DEBOUNCE = 350; // 写盘防抖(ms)，合并拖拽/删除等连续操作
+// 【最迟落盘闸】防抖会被连续输入不断重置——持续打字期间若进程被硬杀（无 pagehide /
+// visibilitychange / beforeDetach），自上次停顿以来的全部输入都会丢。故在防抖之外设
+// 一道「最迟 N ms 必须落盘」的第二道闸：deadline 只在无待触发 deadline 时置位、
+// 绝不被连续输入重置；触发走同一条串行保存队列，不绕过原子写/哨兵/读失败暂停任何一环。
+export const SAVE_MAX_WAIT = 3000;
 
 // LOD 分级渲染阈值（带滞回，见 LOD_DENSITY_EXIT）
 export const LOD_DENSITY = 120;       // 在屏卡数超过此值 → 进入 dense 降级
@@ -66,6 +71,14 @@ export const LOD_DENSITY_EXIT = 100;  // 已降级时，低于此值才退出（
 // 卡片画布（便签 + 超阈值的写作档）仍按此模式逐卡重建 DOM；若日后观测到可感知抖动，
 // 可复用同一手法给 ViewportCuller.mountCard/unmountCard 上回收池，而无需放宽本阈值。
 export const WRITE_NO_CULL_MAX = 300;
+// 【预筛建卡】大文档恢复/撤销/切档时只建视口内(+剔除边距)的卡，视口外交给剔除按需挂载。
+// CULL_PRESCREEN_MIN：文档不超过该张数时全量建（成本可忽略，行为与旧版一致）。
+// CULL_SEED_W/H：未测量卡在空间索引里的保守估算尺寸（≥ 任何真实卡：宽 = 340 × paperW 上限 2.4 ≈ 816，
+// 高 = 纸样定框纵横比最极端的小票/凭据卡 ≈ 1700）。估算必须 ≥ 真实尺寸——预筛与剔除共用同一份
+// 空间索引入格，「宁多挂、不漏挂」；卡建成并测量后 setGeom 自动精确化。
+export const CULL_PRESCREEN_MIN = 80;
+export const CULL_SEED_W = 900;
+export const CULL_SEED_H = 1800;
 // 手动缩放范围
 export const ZOOM_MIN = 0.6;
 export const ZOOM_MAX = 2.4;
@@ -173,6 +186,10 @@ if (typeof globalThis !== 'undefined') {
   globalThis.WRITE_FLOW_GAP = WRITE_FLOW_GAP;
   globalThis.EJECT_SINK = EJECT_SINK;
   globalThis.SAVE_DEBOUNCE = SAVE_DEBOUNCE;
+  globalThis.SAVE_MAX_WAIT = SAVE_MAX_WAIT;
+  globalThis.CULL_PRESCREEN_MIN = CULL_PRESCREEN_MIN;
+  globalThis.CULL_SEED_W = CULL_SEED_W;
+  globalThis.CULL_SEED_H = CULL_SEED_H;
   globalThis.LOD_DENSITY = LOD_DENSITY;
   globalThis.LOD_DENSITY_EXIT = LOD_DENSITY_EXIT;
   globalThis.WRITE_NO_CULL_MAX = WRITE_NO_CULL_MAX;

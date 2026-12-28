@@ -287,6 +287,7 @@ export const TypewriterFeature = {
     this._draft = { notes: '', write: '', mindmap: '' }; // 输入框草稿按模式各存一份
     this._msgTimer = null;
     this._saveTimer = null;            // 写盘防抖计时器
+    this._saveDeadlineTimer = null;    // 最迟落盘闸计时器（SAVE_MAX_WAIT，不被连续输入重置）
     this._mounted = false;             // mount 跑完为真（外部指令如「从笔记导入」必须等它）
     this._mountWaiters = null;         // 等 mount 的 resolver；unmount 以 false 兑现，避免永久挂起
     this._restored = false;            // 防重复加载：mount 一次只读盘一次
@@ -406,7 +407,7 @@ export const TypewriterFeature = {
     // 【P0】退出前无条件落盘一次；Promise 返回给宿主，等它写完再销毁 iframe。
     // 原先只在 _saveTimer 存在时才写，若用户恰好在打字动画途中关闭/切走视图，
     // 这张便签可能从未排过保存 → 静默丢失。此处统一兜底（打字卡已先回填模型）。
-    if (this._saveTimer) { clearTimeout(this._saveTimer); this._saveTimer = null; }
+    this._clearSaveTimers();
     this._unbindFlushGuards();   // 解绑落盘兜底监听（避免重复绑定/泄漏）
     this._unbindFileDropGuards();   // 解绑拖入图片监听（画布委托 + 整页兜底）
     this._unbindBoardClipboard();   // 解绑剪贴板监听（对称摘除，避免重挂载后多重触发）
@@ -5076,8 +5077,18 @@ export const TypewriterFeature = {
   _selBarGestureOn() {
     if (this._selBarGestureBound || typeof document === 'undefined') return;
     this._selBarGestureBound = true;
-    const onDown = () => { this._selBarGesture = true; };
-    const onUp = () => {
+    let gesturePointerId = null;
+    const onDown = (e) => {
+      if (this._selBarGesture) return;   // 手势进行中：第二指不接管
+      gesturePointerId = (e && e.pointerId != null) ? e.pointerId : null;
+      this._selBarGesture = true;
+    };
+    const onUp = (e) => {
+      // 与 CardInteractions.startDrag 的 dragPointerId 守卫同口径：
+      // 任意次指抬手（触控板/多指误触）都曾把 _selBarGesture 置 false，
+      // 300ms 收尾窗口过后跟随循环停摆 → 主指还在拖，浮动条与选区框同时钉在原地。
+      if (gesturePointerId != null && e && e.pointerId != null && e.pointerId !== gesturePointerId) return;
+      gesturePointerId = null;
       this._selBarGesture = false;
       // 抬手后留一小段收尾窗口，让卡片落位后的最终位置被采到
       this._selBarUntil = Date.now() + 300;
@@ -5186,7 +5197,7 @@ export const TypewriterFeature = {
     if (once) return;
     // 只有「手势进行中」或「收尾窗口内」才继续排帧；其余时间停止轮询。
     // 平移/缩放不需要 JS 介入（浮动条随画布 transform 走），静态多选也不该持续开销。
-    if (this._selBarGesture || Date.now() < (this._selBarUntil || 0)) this._scheduleSelBarTick();
+    if (this._selBarGesture || this._draggingSet || Date.now() < (this._selBarUntil || 0)) this._scheduleSelBarTick();
   },
 
   /** 在画布上拉出框选矩形（Shift+空白拖拽触发） */
@@ -5464,6 +5475,12 @@ export const TypewriterFeature = {
    *  ratioCoords=true 时 x/y 是「相对画布比例」，需按画布尺寸换算成绝对 px（v1 迁移）。 */
     _buildCards(notes, ratioCoords, w, h) { return PersistenceCoordinator.buildCards({ state: this._state, ctrl: this }, notes, ratioCoords, w, h); },
 
+  /** 【最迟落盘闸】清掉防抖 + deadline 双 timer（立即落盘 / 切档 / 卸载的统一清理入口）。 */
+    _clearSaveTimers() { return PersistenceCoordinator.clearSaveTimers({ state: this._state, ctrl: this }); },
+
+  /** 【预筛建卡】恢复/撤销/切档时返回视口内(+边距)应建卡的 id 集合；null = 全量建（口径见 ViewportCuller.prescreenBuildPlan）。 */
+    _prescreenBuildPlan() { return ViewportCuller.prescreenBuildPlan({ state: this._state, ctrl: this }); },
+
   /** 收集画布上所有卡片为落盘数据（坐标存绝对 px，与画布偏移量纲一致；可超出画布以支持无限画布） */
     _collectNotes() { return PersistenceCoordinator.collectNotes({ state: this._state, ctrl: this }); },
 
@@ -5671,7 +5688,7 @@ export const TypewriterFeature = {
       // 旧档已由 setMode 的 _persistDoc(prev) 完整落盘、新档尚未载入，跳过本次兜底是安全的
       // （与 PersistenceCoordinator.scheduleSave 的 _switching 守卫同一口径）。
       if (this._switching) return;
-      if (this._saveTimer) { clearTimeout(this._saveTimer); this._saveTimer = null; }
+      PersistenceCoordinator.clearSaveTimers({ ctrl: this });
       Promise.resolve(this._saveNow()).catch(() => { /* 落盘失败不阻断卸载 */ });
     };
     this._flushHandler = handler;

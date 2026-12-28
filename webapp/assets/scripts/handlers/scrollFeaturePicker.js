@@ -1,24 +1,20 @@
 /**
  * scrollFeaturePicker.js — 画中卷功能选择浮层（悬浮菜单侧）
  *
- * 悬浮菜单（FAB）的「画中卷」项点击后，不直接打开画中卷视图，而是先弹出本浮层
- * 让用户选择功能（香道 / 更多意境·敬请期待）。选定香道后才请求宿主打开画中卷视图
- * （宿主以左侧边栏形态打开，默认进入香道）。功能列表在此集中维护，新增功能只需追加。
+ * 悬浮菜单（FAB）的「画中卷」项点击后，弹出本浮层选择意境功能（当前仅打字机），
+ * 选定后再请求宿主打开画中卷视图。香道已拆为 FAB 独立按钮，经 choose('incense') 直达，
+ * 不再经过本浮层（宿主以左侧边栏形态打开，与打字机可并存）。
  *
  * 这样「功能选择」发生在悬浮菜单点击之后、打开视图之前，画中卷视图本身只承载单一功能。
  */
 
 import { getDomRoot } from '../utils/domRef.js';
 
-// 画中卷内的功能清单（香道为首个可用功能，更多意境为禁用占位）
+// 画中卷内的功能清单（香道已独立为 FAB 按钮；「更多意境」占位已移除，新增意境功能时在此追加）
 // 统一使用 SVG 小图标，避免 emoji 被误读为情绪表达。
-const INCENSE_ICON = `<svg class="scroll-pick-icon-svg" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 26h12a3 3 0 0 0-3-5H13a3 3 0 0 0-3 5z"/><line x1="16" y1="21" x2="16" y2="9"/><path d="M16 9c0-2 1.5-3 1.5-5"/></svg>`;
-const MORE_ICON = `<svg class="scroll-pick-icon-svg" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M16 2l3.7 8.3L28 12l-7 6.8 1.7 9.2L16 22.8l-6.7 5.2 1.7-9.2L4 12l8.3-1.7L16 2z"/></svg>`;
 const TYPEWRITER_ICON = `<svg class="scroll-pick-icon-svg" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="14" width="22" height="11" rx="2"/><path d="M11 14V9h10v5"/><line x1="16" y1="9" x2="16" y2="7"/><line x1="8" y1="19" x2="24" y2="19"/><circle cx="9" cy="22.5" r="1.1"/><circle cx="16" cy="22.5" r="1.1"/><circle cx="23" cy="22.5" r="1.1"/></svg>`;
 const FEATURES = [
-  { key: 'incense', title: '香道', icon: INCENSE_ICON, desc: '', placeholder: false },
-  { key: 'typewriter', title: '打字机', icon: TYPEWRITER_ICON, desc: '', placeholder: false },
-  { key: 'more', title: '更多意境', icon: MORE_ICON, desc: '', placeholder: true },
+  { key: 'typewriter', title: '打字机', icon: TYPEWRITER_ICON, desc: '' },
 ];
 
 export const ScrollFeaturePicker = {
@@ -41,7 +37,7 @@ export const ScrollFeaturePicker = {
           <span class="scroll-pick-title">画中卷</span>
           <button type="button" class="scroll-pick-close" aria-label="关闭">×</button>
         </div>
-        <p class="scroll-pick-sub">选择一个意境功能</p>
+        <p class="scroll-pick-sub">选择一个意境功能（香道已移至悬浮菜单独立按钮）</p>
         <div class="scroll-pick-list" role="list"></div>
       </div>`;
 
@@ -58,19 +54,10 @@ export const ScrollFeaturePicker = {
           `<span class="scroll-pick-name">${f.title}</span>` +
           (f.desc ? `<span class="scroll-pick-desc">${f.desc}</span>` : '') +
         `</span>`;
-      if (f.placeholder) {
-        card.classList.add('is-placeholder');
-        card.disabled = true;
-        card.innerHTML =
-          `<span class="scroll-pick-icon">${f.icon}</span>` +
-          textHtml +
-          `<span class="scroll-pick-lock">敬请期待</span>`;
-      } else {
-        card.innerHTML =
-          `<span class="scroll-pick-icon">${f.icon}</span>` +
-          textHtml;
-        card.addEventListener('click', () => this._choose(f.key));
-      }
+      card.innerHTML =
+        `<span class="scroll-pick-icon">${f.icon}</span>` +
+        textHtml;
+      card.addEventListener('click', () => this._choose(f.key));
       list.appendChild(card);
     });
 
@@ -84,6 +71,11 @@ export const ScrollFeaturePicker = {
     root.appendChild(overlay);
     this._el = overlay;
     if (typeof PrivacyMode !== 'undefined') PrivacyMode.markText();
+  },
+
+  /** 公开入口：独立按钮（如香道）直接选定功能，不经浮层 */
+  choose(key) {
+    this._choose(key);
   },
 
   /** 选定功能：关闭浮层并请求宿主打开画中卷视图 */

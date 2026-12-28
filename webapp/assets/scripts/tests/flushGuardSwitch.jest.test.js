@@ -6,7 +6,9 @@
 const { loadModule } = require('./__helpers__/testUtils');
 
 global.MindmapFeature = { isActive: () => false, stats: () => ({ count: 0, depth: 0 }) };
-const { TypewriterFeature: feature } = loadModule('handlers/features/typewriterFeature.js', ['TypewriterFeature']);
+// flush guard 现经 PersistenceCoordinator.clearSaveTimers 清双 timer，需注入供 eval 环境解析
+const { PersistenceCoordinator } = loadModule('handlers/features/PersistenceCoordinator.js', ['PersistenceCoordinator']);
+const { TypewriterFeature: feature } = loadModule('handlers/features/typewriterFeature.js', ['TypewriterFeature'], { PersistenceCoordinator });
 
 function fireHidden() {
   Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });

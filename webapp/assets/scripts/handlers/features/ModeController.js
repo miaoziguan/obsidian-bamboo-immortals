@@ -159,7 +159,8 @@ export const ModeController = {
     try {
       // ① 取消挂起的防抖落盘：它会在切档「之后」才触发，届时档位已变，
       //    就会拿新档的 key 去写旧档的卡片 —— 文档串味最隐蔽的一条路径。
-      if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
+      if (typeof ctrl._clearSaveTimers === 'function') ctrl._clearSaveTimers();   // 防抖 + 最迟落盘闸双清（测试桩缺委托时回退）
+      else if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
       // 吸管是便签档的临时态：切档即退出，避免 tw-eyedrop-on / target 高亮残留到新档
       if (ctrl._exitEyedropper) ctrl._exitEyedropper();
 
@@ -431,7 +432,8 @@ export const ModeController = {
     ctrl._switching = true;   // 切组窗口挡防抖落盘/剔除重挂载（同 setMode 语义），防旧组内容写进新组文件
     try {
       ctrl._exitAllEdits();
-      if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
+      if (typeof ctrl._clearSaveTimers === 'function') ctrl._clearSaveTimers();   // 防抖 + 最迟落盘闸双清（测试桩缺委托时回退）
+      else if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
       await ctrl._persistDoc('write');          // 当前组落盘到它自己的独立文件
       await TypewriterStore.setWritingCurrent(id);
       await ctrl._loadDoc('write');             // 清空当前画布并载入目标组
@@ -462,7 +464,8 @@ export const ModeController = {
     ctrl._switching = true;   // 新建组窗口挡防抖落盘（同 setMode 语义），防旧组内容写进新组文件
     try {
       ctrl._exitAllEdits();
-      if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
+      if (typeof ctrl._clearSaveTimers === 'function') ctrl._clearSaveTimers();   // 防抖 + 最迟落盘闸双清（测试桩缺委托时回退）
+      else if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
       await ctrl._persistDoc('write');          // 先存好当前组
       await TypewriterStore.createWritingGroup(o.title || '未命名草稿', o.notePath || null);
       await ctrl._loadDoc('write');             // 新组为空，画布清空
@@ -540,7 +543,8 @@ export const ModeController = {
     ctrl._switching = true;   // 删组窗口挡防抖落盘（同 setMode 语义）
     try {
       ctrl._exitAllEdits();
-      if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
+      if (typeof ctrl._clearSaveTimers === 'function') ctrl._clearSaveTimers();   // 防抖 + 最迟落盘闸双清（测试桩缺委托时回退）
+      else if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
       const wasCurrent = (await TypewriterStore.getCurrentWritingGroup()).id === id;
       await TypewriterStore.deleteWritingGroup(id);
       if (wasCurrent) await ctrl._loadDoc('write');   // 删的是当前组 → 载入新的当前组
@@ -568,7 +572,8 @@ export const ModeController = {
     ctrl._switching = true;   // 切便签组窗口挡防抖落盘（同 setMode 语义）
     try {
       ctrl._exitAllEdits();
-      if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
+      if (typeof ctrl._clearSaveTimers === 'function') ctrl._clearSaveTimers();   // 防抖 + 最迟落盘闸双清（测试桩缺委托时回退）
+      else if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
       await ctrl._persistDoc('notes');
       await TypewriterStore.setNotesCurrent(id);
       await ctrl._loadDoc('notes');
@@ -597,7 +602,8 @@ export const ModeController = {
     ctrl._switching = true;   // 新建便签组窗口挡防抖落盘（同 setMode 语义）
     try {
       ctrl._exitAllEdits();
-      if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
+      if (typeof ctrl._clearSaveTimers === 'function') ctrl._clearSaveTimers();   // 防抖 + 最迟落盘闸双清（测试桩缺委托时回退）
+      else if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
       await ctrl._persistDoc('notes');
       await TypewriterStore.createNotesGroup('未命名便签');
       await ctrl._loadDoc('notes');
@@ -630,7 +636,8 @@ export const ModeController = {
     ctrl._switching = true;   // 删便签组窗口挡防抖落盘（同 setMode 语义）
     try {
       ctrl._exitAllEdits();
-      if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
+      if (typeof ctrl._clearSaveTimers === 'function') ctrl._clearSaveTimers();   // 防抖 + 最迟落盘闸双清（测试桩缺委托时回退）
+      else if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
       const wasCurrent = (await TypewriterStore.getCurrentNotesGroup()).id === id;
       await TypewriterStore.deleteNotesGroup(id);
       if (wasCurrent) await ctrl._loadDoc('notes');

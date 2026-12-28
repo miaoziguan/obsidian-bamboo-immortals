@@ -59,10 +59,13 @@ export const CardViewManager = {
     // 旋转 / 纸样切换这些源于便签、与文章语义无关的维度一律禁用。
     // 只关呈现、不动模型（rot / paper 仍存原值），故切回便签档会各自恢复，绝不丢数据。
     const isWrite = ctrl._mode === 'write';
-    // 手动缩放：读落盘值（旧数据无 zoom → 默认 1，观感与历史便签一致）
-    ctrl._applyZoom(card, note.zoom);
+    // 手动缩放：读落盘值（旧数据无 zoom → 默认 1，观感与历史便签一致）。
+    // 【O(1) 规范化】createCardEl 只写 DOM 呈现并夹取（clamp），规范化值回写 note 由
+    // mountCard/调用方同步——建卡路径绝不逐卡走 WritingDoc.set* 的 O(N) 不可变重建
+    // （N 张卡 = O(N²) 模型拷贝，恢复/撤销/切档的一次性长任务根源，见 2026-12-28 复盘 P1-1）。
+    note.zoom = this.applyZoomDom(ctx, card, note.zoom);
     // 凭据卡独立宽度：读落盘值（旧数据无 paperW → 默认 1）；非凭据卡该变量不生效
-    ctrl._applyPaperW(card, note.paperW);
+    note.paperW = this.applyPaperWDom(ctx, card, note.paperW);
     if (isWrite) {
       // 文章里没有「斜放的段落」：呈现上归零。
       // 注意不能走 _applyRot —— 它会把角度回写进模型（WritingDoc.setRot），
@@ -70,7 +73,7 @@ export const CardViewManager = {
       card.dataset.rot = '0';
       card.style.setProperty('--tw-card-rot', '0deg');
     } else {
-      ctrl._applyRot(card, note.rot);
+      note.rot = this.applyRotDom(ctx, card, note.rot);
     }
     card.innerHTML = `
       <div class="tw-card-edge tw-card-edge-top" aria-hidden="true"></div>
@@ -130,8 +133,8 @@ export const CardViewManager = {
       });
     }
 
-    // 纸样：写入抬头与按钮提示（显示当前纸样名）
-    ctrl._applyPaper(card, paper);
+    // 纸样：写入抬头与按钮提示（显示当前纸样名）。O(1) 规范化回写 note（同 zoom/rot/paperW）。
+    note.paper = this.applyPaperDom(ctx, card, note.paper);
     // 结构级别：写入 dataset 与按钮文字（仅MD可视化写作模式下该钮可见）
     ctrl._applyLevel(card, level);
     // 字级档位：旧数据无 fontScale → 落到默认档（1.0）
@@ -262,17 +265,23 @@ export const CardViewManager = {
     return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, n));
   
   },
-  // (was _applyPaperW) — 凭据卡独立宽度：只写外框变量 --tw-paper-w，不碰字号(--rz)
-  applyPaperW(ctx, card, paperW) {
-    const { state, ctrl } = ctx;
+  /** 只写 DOM 呈现（不碰模型）：建卡路径逐卡调用，避免 N 卡 × setPaperW 的 O(N²)。 */
+  applyPaperWDom(ctx, card, paperW) {
+    const { ctrl } = ctx;
     const w = ctrl._clampPaperW(paperW);
     card.dataset.paperW = w.toFixed(3);
     if (w === 1) card.style.removeProperty('--tw-paper-w');
     else card.style.setProperty('--tw-paper-w', w.toFixed(3));
     if (typeof card._twSyncWidth === 'function') card._twSyncWidth(w);
-    ctrl._notes = WritingDoc.setPaperW(ctrl._notes, card.dataset.id, w);
     ctrl._invalidateGeo(card.dataset.id);   // 宽度变了 → 几何失效
     ctrl._scheduleRenderLinks();            // 端点随宽度移动
+    return w;
+  },
+  // (was _applyPaperW) — 凭据卡独立宽度：只写外框变量 --tw-paper-w，不碰字号(--rz)
+  applyPaperW(ctx, card, paperW) {
+    const { state, ctrl } = ctx;
+    const w = this.applyPaperWDom(ctx, card, paperW);
+    ctrl._notes = WritingDoc.setPaperW(ctrl._notes, card.dataset.id, w);
     return w;
   },
   // (was _clampPaperW)
@@ -282,9 +291,11 @@ export const CardViewManager = {
     if (!isFinite(n) || n <= 0) return 1;
     return Math.min(PAPER_W_MAX, Math.max(PAPER_W_MIN, n));
   },
-  // (was _applyPaper)
-  applyPaper(ctx, card, paper) {
-    const { state, ctrl } = ctx;
+  /** 只写 DOM 呈现（不碰模型）：建卡路径逐卡调用（同 applyZoomDom，避免 O(N²)）。
+   *  市场纸样启动竞态的「保留原值不回落」语义与本函数一致：无效纸样呈现原 key，
+   *  模型回写由调用方决定（建卡路径 O(1) 同步原值；用户换纸样走 applyPaper 整表写）。 */
+  applyPaperDom(ctx, card, paper) {
+    const { ctrl } = ctx;
     // 旧内置六款（shuyan 等）已拆分到素材市场：读档/渲染时把遗留英文 id 迁移为同名中文素材，
     // 用户下载对应皮肤后卡片即自动命中其 CSS；未下载时按默认纸样呈现，不丢数据。
     const key = (typeof paper === 'string' && LEGACY_PAPER_ALIAS[paper]) || paper;
@@ -305,19 +316,20 @@ export const CardViewManager = {
     const btn = card.querySelector('.tw-card-paper');
     if (btn) btn._tipText = `切换便签样式（当前：${PAPER_LABELS[p] || p}）`;
     ctrl._refreshTip();
-    // 【市场纸样持久化·修正】原先只在 valid（素材已注册进 MARKET_PAPERS）时才写模型，
-    // 否则「保留旧值不写回」。但素材注册 registerMarketPaper 是异步的（_restoreAll 不阻塞挂载），
-    // 用户在恢复完成前用按钮切市场纸样 → valid 为 false → 不写回 → 重启丢失。改为：始终直接写回
-    // 原值（非破坏性，不再经 setPaper 回落 plain）。CSS 是 shadow 内全局样式表，素材注册后
-    // 已渲染卡片自动套上，无需卡注册时机。
-    ctrl._notes = ctrl._notes.map(n => n.id === card.dataset.id ? { ...n, paper: p } : n);
     ctrl._invalidateGeo(card.dataset.id);   // 纸样改了 padding/比例 → 尺寸变，几何失效
     // 只有“用户主动换纸样”（旧值 != 新值）才走降级重渲染；建卡初始化不触发。
     if (oldPaper && oldPaper !== p && typeof ctrl._rerenderCardText === 'function') {
       ctrl._rerenderCardText(card);  // 小票/专属便签换普通纸样时降级为纯文本
     }
     return p;
-    
+  },
+  // (was _applyPaper)
+  applyPaper(ctx, card, paper) {
+    const { state, ctrl } = ctx;
+    const p = this.applyPaperDom(ctx, card, paper);
+    ctrl._notes = ctrl._notes.map(n => n.id === card.dataset.id ? { ...n, paper: p } : n);
+    return p;
+
   },
   // (was _bindPaperSwitch)
   bindPaperSwitch(ctx, card) {
@@ -801,17 +813,23 @@ export const CardViewManager = {
     card.addEventListener('focusin', placeTools);
   },
 
-  // (was _applyRot)
-  applyRot(ctx, card, deg) {
-    const { state, ctrl } = ctx;
+  /** 只写 DOM 呈现（不碰模型）：建卡路径逐卡调用（同 applyZoomDom，避免 O(N²)）。 */
+  applyRotDom(ctx, card, deg) {
+    const { ctrl } = ctx;
     let d = Number(deg);
     if (!isFinite(d)) d = 0;
     d = ((d % 360) + 540) % 360 - 180;   // 归一到 (-180, 180]
     card.dataset.rot = d.toFixed(2);
     card.style.setProperty('--tw-card-rot', d + 'deg');
+    return d;
+  },
+  // (was _applyRot)
+  applyRot(ctx, card, deg) {
+    const { state, ctrl } = ctx;
+    const d = this.applyRotDom(ctx, card, deg);
     ctrl._notes = WritingDoc.setRot(ctrl._notes, card.dataset.id, d);
     return d;
-  
+
   },
   // (was _applyKnobSize)
   applyKnobSize(ctx, el) {

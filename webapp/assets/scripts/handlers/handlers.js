@@ -315,8 +315,13 @@ ActionDispatcher.registerMany({
         if (typeof openArchivePage === 'function') openArchivePage();
         if (typeof FABManager !== 'undefined') FABManager.close();
     },
+    'fab-incense': () => {
+        // 香道已独立为 FAB 按钮：不经功能选择浮层，直接打开香道视图（左栏）
+        if (typeof FABManager !== 'undefined') FABManager.close();
+        if (typeof ScrollFeaturePicker !== 'undefined') ScrollFeaturePicker.choose('incense');
+    },
     'fab-scroll': () => {
-        // 悬浮菜单点击「画中卷」后，先弹出功能选择浮层（香道/更多意境），选定后再打开视图。
+        // 悬浮菜单点击「画中卷」后，先弹出功能选择浮层（打字机），选定后再打开视图。
         if (typeof FABManager !== 'undefined') FABManager.close();
         ScrollFeaturePicker.open();
     },

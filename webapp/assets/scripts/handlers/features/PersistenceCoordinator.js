@@ -2,7 +2,7 @@
 // 方法体逐字搬运，所有内部调用经 ctrl._xxx 由 feature 委托壳自动解析回原对象。
 // 共享常量（裸名引用由本 import 提供；测试 harness 剥离 import 时由 twConfig 挂 globalThis 兜底）
 import { ICON_LAYERS, ICON_FONT, ICON_GRID, ICON_PRINT, ICON_X, ICON_FONT_DOWN, ICON_FONT_UP, ICON_ZOOM_OUT, ICON_ZOOM_IN, ICON_PAPER, ICON_EXPORT, ICON_PREVIEW, ICON_MOVE_UP, ICON_MOVE_DOWN, ICON_LV_UP, ICON_LV_DOWN, ICON_ROTATE } from './twConfig.js';
-import { STACK_STEP, STACK_LEVELS, TYPE_SPEED, MAX_LEN, NOTE_CAP, WRITE_FLOW_GAP, SAVE_DEBOUNCE, LOD_DENSITY, ZOOM_MIN, ZOOM_MAX, ZOOM_STEP } from './twConfig.js';
+import { STACK_STEP, STACK_LEVELS, TYPE_SPEED, MAX_LEN, NOTE_CAP, WRITE_FLOW_GAP, SAVE_DEBOUNCE, SAVE_MAX_WAIT, LOD_DENSITY, ZOOM_MIN, ZOOM_MAX, ZOOM_STEP } from './twConfig.js';
 import { FONT_SCALES, FONT_SCALE_DEFAULT_IDX, FONT_SCALE_LABELS, CARD_SCALES, CARD_SCALE_LABELS, CARD_SCALE_DEFAULT_IDX } from './twConfig.js';
 import { FONTS, FONT_LABELS, FONT_FEEDBACK } from './twConfig.js';
 import { PAPERS, PAPER_LABELS, PAPER_FEEDBACK, PAPER_TITLES } from './twConfig.js';
@@ -56,11 +56,41 @@ export const PersistenceCoordinator = {
     if (ctrl._saveTimer) clearTimeout(ctrl._saveTimer);
     ctrl._saveTimer = setTimeout(() => {
       ctrl._saveTimer = null;
+      // 【切档窗口守卫】切档前已武装的防抖 timer 可能在窗口中途到点：此刻 _mode 已翻新档、
+      // _notes 还是旧档，照常落盘会用「新档 key + 旧档数据」盖写新档（档位串味）。
+      // 与 scheduleSave / flushSave / 卸载 flush guard 同一口径：窗口内丢弃——
+      // 旧档已由 _persistDoc(prev) 完整落盘；顺带清掉 deadline，窗口内不再有任何延迟写。
+      if (ctrl._switching) { PersistenceCoordinator.clearSaveTimers(ctx); return; }
+      // 防抖先到先落盘：撤掉最迟落盘闸，同一次变更不落盘两次（deadline 只兜「防抖永远到不了」的场）
+      if (ctrl._saveDeadlineTimer) { clearTimeout(ctrl._saveDeadlineTimer); ctrl._saveDeadlineTimer = null; }
       // 【防丢数据】防抖回调同样要有错误面：saveNow 内部的 catch 只覆盖落盘本身，
       // 这里的 .catch 兜住 _collectNotes 等前置步骤抛错的情况，避免 unhandled rejection。
       PersistenceCoordinator._enqueueSave(ctx);
     }, SAVE_DEBOUNCE);
+    // 【最迟落盘闸·第二道防线】上面的防抖会被连续输入不断重置——持续打字期间若进程被
+    // 硬杀（无 pagehide / visibilitychange / beforeDetach 兜底机会），自上次停顿以来的
+    // 全部输入都会丢（复盘 P1，2026-12-28）。故在防抖之外补一道「最迟 SAVE_MAX_WAIT
+    // 必须落盘」的兜底闸，与数据安全体系的耦合点：
+    // · deadline 只在「无待触发 deadline」时置位，绝不被连续输入重置（这正是它的意义）；
+    // · 触发后走同一条串行保存队列 _enqueueSave——不绕过原子写 / 哨兵 / 读失败暂停任何一环；
+    // · 切档丢弃窗口内触发直接丢弃（旧档已由 _persistDoc 完整落盘，同 scheduleSave 口径）；
+    // · flushSave / 各切档与卸载清理点统一走 clearSaveTimers，不会留下延迟写。
+    if (ctrl._saveDeadlineTimer == null) {
+      ctrl._saveDeadlineTimer = setTimeout(() => {
+        ctrl._saveDeadlineTimer = null;
+        if (ctrl._switching) return;
+        if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
+        PersistenceCoordinator._enqueueSave(ctx);
+      }, SAVE_MAX_WAIT);
+    }
 
+  },
+  /** 清掉防抖与最迟落盘两个 timer：立即落盘 / 切档 / 卸载前统一调用，防止遗留延迟写
+   *  （旧的 7 处「只清 _saveTimer」清理点对 deadline 漏网，会变成脱离口径的孤儿写）。 */
+  clearSaveTimers(ctx) {
+    const { ctrl } = ctx;
+    if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
+    if (ctrl._saveDeadlineTimer) { clearTimeout(ctrl._saveDeadlineTimer); ctrl._saveDeadlineTimer = null; }
   },
   /** 结构性变更立即落盘（跳过防抖）。
    *  新增/删除卡片、拖拽落位这类「一次操作就改变数据集合」的改动，若压在 350ms 防抖窗口里，
@@ -69,7 +99,7 @@ export const PersistenceCoordinator = {
   flushSave(ctx) {
     const { ctrl } = ctx;
     if (ctrl._switching) return Promise.resolve();   // 切档窗口内仍丢弃（旧档已由 persistDoc 落盘）
-    if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
+    PersistenceCoordinator.clearSaveTimers(ctx);
     return PersistenceCoordinator._enqueueSave(ctx);
   },
   // (was _saveNow)
@@ -199,10 +229,12 @@ export const PersistenceCoordinator = {
     ctrl._links = (s.links || []).map((l) => Object.assign({}, l));
     ctrl._canvasOffset = Object.assign({}, s.offset || { x: 0, y: 0 });
     ctrl._applyCanvasTransform();
+    // 【预筛前提】先回填规范模型 + 重建空间索引，再 buildCards——预筛建卡依赖
+    // 「state.notes 已是新文档 + spatial 已按模型播种」，否则会按撤销前的陈旧索引筛卡。
+    ctrl._notes = (s.notes || []).slice();   // 撤销恢复后回填规范模型，使保存/计数与 DOM 一致
+    ctrl._seedSpatial();
     const cr = ctrl._canvas.getBoundingClientRect();
     ctrl._buildCards(s.notes || [], false, cr.width || 1, cr.height || 1);
-    ctrl._notes = (s.notes || []).slice();   // 撤销恢复后回填规范模型，使保存/计数与 DOM 一致
-    ctrl._seedSpatial(); // 【P8 空间索引】撤销恢复后重建索引
     // 贴纸必须在 _buildCards 之后恢复（依附贴纸要找宿便签）。
     // 仅当快照确实带了 stickers 字段才恢复：旧快照/无素材市场上下文不得清空现存贴纸。
     if (Array.isArray(s.stickers) && ctrl._materialMarket && typeof ctrl._materialMarket.restoreState === 'function') {
@@ -291,6 +323,12 @@ export const PersistenceCoordinator = {
     ctrl._mountedCards.clear();
     ctrl._geo.clear();
     Array.from(canvas.querySelectorAll('.tw-card')).forEach((c) => c.remove());
+    // 【预筛建卡】大文档恢复/撤销/切档只建视口内(+剔除边距)的卡：视口外交给剔除
+    // 按空间索引进屏挂载（updateCulling），消除「先建满 N 张再全拆」的一次性长任务
+    // （复盘 P1-1：建卡本身含逐卡 O(N) 模型写回 → 全量建是 O(N²)）。plan 为 null
+    // （文档不大 / 本档不剔除 / 画布不可测）时回退全量建，行为与旧版一致。
+    const plan = (typeof ctrl._prescreenBuildPlan === 'function') ? ctrl._prescreenBuildPlan() : null;
+    let skipped = 0;
     notes.forEach((n) => {
       const nn = Object.assign({}, n);
       // v1 比例坐标 → 绝对 px（坐标已是 px 后由 _mountCard 直接落位）
@@ -298,10 +336,18 @@ export const PersistenceCoordinator = {
         nn.x = (typeof n.x === 'number') ? n.x * w : (w - 340) / 2;
         nn.y = (typeof n.y === 'number') ? n.y * h : 24;
       }
+      if (plan && !plan.has(nn.id)) { skipped++; return; }
       ctrl._mountCard(nn, { defer: true });   // 批量测量：先全挂完再统一测，避免「挂 N 卡 = N 次强制重排」
+      // mountCard 已把夹取后的 zoom/rot/paper/paperW O(1) 同步进 nn；同步回真源模型，
+      // 保证落盘值与 DOM 呈现一致（旧行为经 set* 整表写回同值，语义不变、复杂度 O(N²)→O(N)）。
+      if (nn.zoom !== n.zoom) n.zoom = nn.zoom;
+      if (nn.rot !== n.rot) n.rot = nn.rot;
+      if (nn.paper !== n.paper) n.paper = nn.paper;
+      if (nn.paperW !== n.paperW) n.paperW = nn.paperW;
     });
     ctrl._flushMountMeasure();               // 统一补做本批几何测量（一次 reflow 摊销，恢复/切档/撤销更顺滑）
     ctrl._applyLod();
+    if (skipped && typeof ctrl._scheduleCull === 'function') ctrl._scheduleCull();   // 预筛兜底：漏网进屏卡由剔除补挂
     // 【顺序徽标】DOM 全量重建后必须重建徽标：.tw-card-order 不是卡片模板的一部分，
     // 而是 refreshWriteOrder 事后动态贴的；_mountCard（ViewportCuller）只建 DOM / 测量，不刷徽标。
     // 原本只有 _spawn（打印新卡）与 updateCulling 的 changed 分支会刷，于是冷启动

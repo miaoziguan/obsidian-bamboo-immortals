@@ -205,4 +205,29 @@ describe('机身浮动模式', () => {
             f.cleanup();
         }
     });
+
+    test('三档通用：思维子弹缩放条有机身浮动键，开合与高亮态转发宿主 ctrl', () => {
+        global.CanvasZoomUI = CanvasZoomUI;
+        const { MindmapFeature } = loadModule('handlers/features/mindmapFeature.js', ['MindmapFeature']);
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        try {
+            const ctrl = {
+                _floatMode: false,
+                _toggleFloatMode: jest.fn(() => { ctrl._floatMode = !ctrl._floatMode; }),
+            };
+            const mm = Object.assign(Object.create(MindmapFeature), { _el: host, _ctrl: ctrl });
+            mm._mountZoomUI();
+            const btn = host.querySelector('.tw-zoom-float');
+            expect(btn).not.toBeNull();
+            expect(btn.classList.contains('active')).toBe(false);
+            btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+            expect(ctrl._toggleFloatMode).toHaveBeenCalledTimes(1);
+            mm._zoomUI.sync();
+            expect(btn.classList.contains('active')).toBe(true);
+            expect(btn.getAttribute('aria-label')).toContain('开启');
+        } finally {
+            host.remove();
+        }
+    });
 });

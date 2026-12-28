@@ -62,7 +62,7 @@
     padding: var(--space-10) var(--space-12);
     transition: transform var(--duration-fast) ease, box-shadow var(--duration-fast) ease, background var(--duration-fast) ease, border-color var(--duration-fast) ease;
 }
-.scroll-pick-card:hover:not(.is-placeholder) {
+.scroll-pick-card:hover {
     transform: translateY(-1px);
     background: rgba(107, 143, 113, 0.18);
     border-color: #4f7355;
@@ -74,22 +74,6 @@
 .scroll-pick-text { display: flex; flex-direction: column; gap: var(--space-2); flex: 1; min-width: 0; }
 .scroll-pick-name { font-size: var(--type-md); font-weight: 600; }
 .scroll-pick-desc { font-size: var(--type-sm); opacity: 0.7; }
-.scroll-pick-lock {
-    margin-left: auto;
-    font-size: var(--type-caption);
-    opacity: 0.85;
-    padding: var(--space-2) var(--space-7);
-    border: 1px solid currentColor;
-    border-radius: var(--radius-pill);
-    white-space: nowrap;
-}
-.scroll-pick-card.is-placeholder {
-    cursor: not-allowed;
-    opacity: 0.6;
-    border-style: dashed;
-    background: transparent;
-    color: #8a8f82;
-}
 
 /* 功能舞台：承载当前功能的根 DOM，撑满外壳剩余空间 */
 .scroll-feature-stage {

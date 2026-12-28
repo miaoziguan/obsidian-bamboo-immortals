@@ -257,6 +257,9 @@ export const MindmapFeature = {
       // 光效：与便签/写作共用同一个浮层与参数（状态挂在宿主 ctrl 上）
       onLight: () => { if (mm._ctrl && typeof mm._ctrl._toggleLightPanel === 'function') mm._ctrl._toggleLightPanel(); },
       isLightOn: () => !!(mm._ctrl && typeof mm._ctrl._isLightOn === 'function' && mm._ctrl._isLightOn()),
+      // 机身浮动（三档共用）：机身 DOM 与开关状态都在宿主 ctrl 上，导图 bar 只转发开合与高亮态
+      onFloat: () => { if (mm._ctrl && typeof mm._ctrl._toggleFloatMode === 'function') mm._ctrl._toggleFloatMode(); },
+      isFloatActive: () => !!(mm._ctrl && mm._ctrl._floatMode),
       // 文件组入口（导图档）：原右上角角控件已撤，改为缩放条入口 + 右侧文件组抽屉；
       // 抽屉归宿主 ctrl（TypewriterFeature）统一管理，导图这条 bar 只转发开合与开合态。
       onDocGroups: () => { if (mm._ctrl && typeof mm._ctrl._toggleDocDrawer === 'function') mm._ctrl._toggleDocDrawer(); },

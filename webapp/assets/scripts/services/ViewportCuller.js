@@ -21,6 +21,7 @@
 import { GeoCache } from './GeoCache.js';
 import { SpatialIndex } from './SpatialIndex.js';
 import { ModePolicy } from '../handlers/features/modePolicy.js';
+import { CULL_PRESCREEN_MIN, CULL_SEED_W, CULL_SEED_H } from '../handlers/features/twConfig.js';
 import { fitCardText } from '../utils/cardTextFit.js';
 import { paintCode } from '../utils/codeHighlight.js';
 // 日期键唯一实现：本地日历日，避免 toISOString 在东八区凌晨串位
@@ -1411,11 +1412,20 @@ export const ViewportCuller = {
   mountCard(ctx, note, opts = {}) {
     const { state, ctrl } = ctx;
     const _t0 = ctrl._perfBegin();
-    const card = ctrl._createCardEl({
+    const el = {
       id: note.id, font: note.font, paper: note.paper, date: note.date,
       zoom: note.zoom, fontScale: note.fontScale, paperW: note.paperW, rot: note.rot, level: note.level,
       text: note.text,
-    });
+    };
+    const card = ctrl._createCardEl(el);
+    // 【O(1) 规范化回写】createCardEl 只写 DOM 呈现并夹取（clamp），不再逐卡走
+    // WritingDoc.set* 的 O(N) 不可变重建（N 卡 = O(N²)，恢复/撤销/切档长任务根源）。
+    // 夹取后的 zoom/rot/paper/paperW 在这里同步回模型（写作档 rot 分支不动 el.rot，
+    // 「只关呈现、不动模型」语义保持不变）。
+    if (el.zoom !== note.zoom) note.zoom = el.zoom;
+    if (el.paperW !== note.paperW) note.paperW = el.paperW;
+    if (el.rot !== note.rot) note.rot = el.rot;
+    if (el.paper !== note.paper) note.paper = el.paper;
     card.style.zIndex = String(++ctrl._zTop);
     card.style.left = (typeof note.x === 'number' ? note.x : 0) + 'px';
     card.style.top = (typeof note.y === 'number' ? note.y : 0) + 'px';
@@ -1496,7 +1506,9 @@ export const ViewportCuller = {
     return ctrl._noteById;
   },
 
-  /** 用模型坐标重建整张空间索引（默认尺寸占位；_buildCards 测量后精确入格）。 */
+  /** 用模型坐标重建整张空间索引（保守估算尺寸占位；_buildCards/_mountCard 测量后 setGeom 精确化）。
+   *  估算必须 ≥ 任何真实卡（CULL_SEED_W/H，见 twConfig）：预筛建卡与剔除共用同一份入格，
+   *  「宁多挂、不漏挂」——估算小于真实卡会让部分可见卡永远等不到挂载（画面空白）。 */
   seedSpatial(ctx) {
     const { state } = ctx;
     if (!state.spatial) state.spatial = new SpatialIndex(512);
@@ -1505,7 +1517,7 @@ export const ViewportCuller = {
     for (const n of state.notes) {
       const x = typeof n.x === 'number' ? n.x : 0;
       const y = typeof n.y === 'number' ? n.y : 0;
-      state.spatial.insert(n.id, x, y, 340, 200, Number(n.rot) || 0);
+      state.spatial.insert(n.id, x, y, CULL_SEED_W, CULL_SEED_H, Number(n.rot) || 0);
     }
   },
 
@@ -1585,6 +1597,48 @@ export const ViewportCuller = {
     });
   },
 
+  /** 当前视口对应的世界坐标矩形（含剔除边距 M）。画布不可测（jsdom / 隐藏）时返回 null
+   *  —— 与 updateCulling 的「剔除整体失效」同一口径，预筛建卡据此回退全量建。 */
+  visibleWorldRect(ctx) {
+    const { state, ctrl } = ctx;
+    if (!ctrl._canvas) return null;
+    if (ctrl._CULL_MARGIN == null) ctrl._CULL_MARGIN = 240;
+    const s = (typeof CanvasViewport !== 'undefined') ? CanvasViewport.getScale(ctrl) : 1;
+    const cr = ctrl._canvas.getBoundingClientRect();
+    // rect 已含缩放（rect.width = 布局宽 * s），除以 s 还原成「布局宽」——
+    // 即未缩放前的可见宽度。不能直接用 cr.width 当可见宽度，否则缩放会让可见区失真。
+    // 注：不用 offsetWidth —— jsdom 无布局时恒为 0，会让剔除整体失效（压测回归）。
+    const LW = cr.width / s, LH = cr.height / s;
+    if (LW < 2 || LH < 2) return null;
+    const off = state.canvasOffset || { x: 0, y: 0 };
+    const M = ctrl._CULL_MARGIN;
+    // 缩放感知：卡片在「内容空间」的位置是 off + s * 画布坐标，
+    // 故屏幕可见区 [0, LW] 反解回画布坐标要除以 s —— 否则缩小后大片卡片被误剔除（画面空白）。
+    return {
+      x0: (-off.x - M) / s, y0: (-off.y - M) / s,
+      x1: (LW + M - off.x) / s, y1: (LH + M - off.y) / s,
+    };
+  },
+
+  /** 【预筛建卡】大文档恢复/撤销/切档时只建视口内(+剔除边距)的卡，视口外交给剔除按需挂载。
+   *  返回应建卡的 id 集合；不适用时返回 null（调用方回退全量建，行为同旧版）：
+   *  · 文档不大（≤ CULL_PRESCREEN_MIN）—— 全建成本可忽略；
+   *  · 本档不参与剔除（写作档 ≤ WRITE_NO_CULL_MAX 常驻挂载）—— 预筛会留白；
+   *  · 空间索引未就绪 / 画布不可测。
+   *  前提：调用前 state.spatial 已按模型重建（loadDoc / restore / restoreSnapshot 均先 _seedSpatial），
+   *  未测量卡用保守估算尺寸入格（CULL_SEED_W/H ≥ 任何真实卡），测量后 setGeom 自动精确化。 */
+  prescreenBuildPlan(ctx) {
+    const { state } = ctx;
+    if (!state.notes || state.notes.length <= CULL_PRESCREEN_MIN) return null;
+    if (ModePolicy.skipCull(state.mode, state.notes.length)) return null;
+    if (!state.spatial) return null;
+    const rect = this.visibleWorldRect(ctx);
+    if (!rect) return null;
+    const out = state.spatial.queryRect(rect.x0, rect.y0, rect.x1, rect.y1);
+    this.pinnedIds(ctx).forEach((id) => out.add(id));   // 钉屏卡（选中/编辑/拖拽中）必建
+    return out;
+  },
+
   /** 重算挂载：离屏卸载、进屏重建。 */
   updateCulling(ctx) {
     const { state, ctrl } = ctx;
@@ -1600,24 +1654,12 @@ export const ViewportCuller = {
     if (!state.mountedCards) state.mountedCards = new Map();
     if (!state.geo) state.geo = new GeoCache();
     if (!state.spatial) state.spatial = new SpatialIndex(512);
-    if (ctrl._CULL_MARGIN == null) ctrl._CULL_MARGIN = 240;
-    const s = (typeof CanvasViewport !== 'undefined') ? CanvasViewport.getScale(ctrl) : 1;
-    const cr = ctrl._canvas.getBoundingClientRect();
-    // rect 已含缩放（rect.width = 布局宽 * s），除以 s 还原成「布局宽」——
-    // 即未缩放前的可见宽度。不能直接用 cr.width 当可见宽度，否则缩放会让可见区失真。
-    // 注：不用 offsetWidth —— jsdom 无布局时恒为 0，会让剔除整体失效（压测回归）。
-    const LW = cr.width / s, LH = cr.height / s;
-    if (LW < 2 || LH < 2) return;
+    const rect = this.visibleWorldRect(ctx);
+    if (!rect) return;
     const _t0 = ctrl._perfBegin();
-    const off = state.canvasOffset || { x: 0, y: 0 };
-    const M = ctrl._CULL_MARGIN;
-    // 缩放感知：卡片在「内容空间」的位置是 off + s * 画布坐标，
-    // 故屏幕可见区 [0, LW] 反解回画布坐标要除以 s —— 否则缩小后大片卡片被误剔除（画面空白）。
-    const vx0 = (-off.x - M) / s, vy0 = (-off.y - M) / s;
-    const vx1 = (LW + M - off.x) / s, vy1 = (LH + M - off.y) / s;
     const pinned = ctrl._pinnedIds();
     const noteIdx = ctrl._noteIndex();
-    const visible = state.spatial.queryRect(vx0, vy0, vx1, vy1);
+    const visible = state.spatial.queryRect(rect.x0, rect.y0, rect.x1, rect.y1);
     let changed = false;
     visible.forEach((id) => {
       if (pinned.has(id) || state.mountedCards.has(id)) return;
@@ -1638,7 +1680,10 @@ export const ViewportCuller = {
     if (changed) {
       if (ctrl._linkLayer) ctrl._linkLayer.clearControls();
       ctrl._scheduleRenderLinks();
-      if (ModePolicy.linksDefineOrder(state.mode)) ctrl._refreshWriteOrder();
+      // 无条件刷顺序徽标：预筛建卡后，便签档（linksDefineOrder=false）新挂载的卡也要补徽标，
+      // 否则「重启打开千卡文档 → 平移」后进屏卡没有数字徽章（徽标只在 buildCards 收口刷过一次）。
+      // refreshWriteOrder 全幂等（按值变化才写 DOM），高频调用安全。
+      ctrl._refreshWriteOrder();
     }
     ctrl._applyLod();
     ctrl._perfEnd('cull', _t0);

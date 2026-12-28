@@ -1307,6 +1307,56 @@ export const CardInteractions = {
     document.addEventListener('pointercancel', onUp);
   },
 
+  /** 方向键微调：选中集（卡片 + 自由贴纸）整体位移 dx/dy 世界 px。
+   *  卡片走 setPositions 单趟 O(N) 提交（避免逐卡 setPos 的 O(K·N)）；贴纸直接改 rec
+   *  （只动自由态——依附态随父卡 left/top 走，覆写 %/em 会复现「松手弹飞」事故）。
+   *  连按合并为一步撤销：距上次微调 ≤750ms 视为同一次连续微调，只在窗口起点前 push。
+   *  落位即 flushSave（与拖拽松手同一口径：位置即数据，不压防抖窗口）。 */
+  nudgeSelection(ctx, dx, dy) {
+    const { state, ctrl } = ctx;
+    const sel = ctrl._selected;
+    if (!sel || !sel.size) return false;
+    const now = Date.now();
+    if (!ctrl._nudgeAt || (now - ctrl._nudgeAt) > 750) {
+      if (ctrl._undoStack) ctrl._undoStack.push();
+    }
+    ctrl._nudgeAt = now;
+    const moves = new Map();
+    let stickerMoved = false;
+    const mm = ctrl._materialMarket;
+    sel.forEach((el) => {
+      if (!el || !el.classList) return;
+      if (el.classList.contains('bm-sticker')) {
+        const rec = (mm && typeof mm.recForEl === 'function') ? mm.recForEl(el) : null;
+        if (rec && !rec.parentId) {
+          rec.x = (Number(rec.x) || 0) + dx;
+          rec.y = (Number(rec.y) || 0) + dy;
+          el.style.left = rec.x + 'px';
+          el.style.top = rec.y + 'px';
+          stickerMoved = true;
+        }
+        return;
+      }
+      const id = el.dataset && el.dataset.id;
+      if (!id) return;
+      const lx = parseFloat(el.style.left) || 0;
+      const ly = parseFloat(el.style.top) || 0;
+      el.style.left = (lx + dx) + 'px';
+      el.style.top = (ly + dy) + 'px';
+      moves.set(id, { x: lx + dx, y: ly + dy });
+      if (typeof ctrl._invalidateGeo === 'function') ctrl._invalidateGeo(id);   // 几何失效 → 合帧重测
+    });
+    if (moves.size) {
+      ctrl._notes = WritingDoc.setPositions(ctrl._notes, moves);
+      ctrl._scheduleRenderLinks();   // 连线端点跟随
+    }
+    if (mm && stickerMoved && typeof mm._saveStickers === 'function') mm._saveStickers();
+    if (typeof ctrl._updateSelBar === 'function') ctrl._updateSelBar();
+    if (typeof ctrl._flushSave === 'function') ctrl._flushSave();
+    else if (typeof ctrl._scheduleSave === 'function') ctrl._scheduleSave();
+    return true;
+  },
+
   /** 画布内容坐标 (x,y) 落在哪张便签内（取 z 最高、即最上层的那张）；无则 null。
    *  用卡片的 left/top/offsetWidth/offsetHeight —— 与贴纸自由态坐标同属画布内容坐标系。 */
   _cardUnderPoint(ctrl, x, y) {
@@ -1893,6 +1943,21 @@ export const CardInteractions = {
       // 删除选中（仅当选中非空）
       if (e.key === 'Delete' || e.key === 'Backspace') {
         if (ctrl._selected && ctrl._selected.size) { e.preventDefault(); ctrl._deleteSelected(); }
+        return;
+      }
+      // 方向键微调选中集（行业标配：tldraw / Excalidraw / Figma 同款）：1 世界 px，Shift=10px。
+      // 带 ⌘/Ctrl/Alt 的组合键不放行给系统/宿主；拖拽中、抓手平移中不劫持。
+      if (e.key.length > 5 && e.key.lastIndexOf('Arrow', 0) === 0 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (!ModePolicy.usesCardInteractions(ctrl._mode)) return;
+        if (ctrl._draggingSet || ctrl._cardGestureCancel) return;
+        const sel = ctrl._selected;
+        if (!sel || !sel.size) return;
+        const step = e.shiftKey ? 10 : 1;
+        const dx = (e.key === 'ArrowLeft') ? -step : (e.key === 'ArrowRight') ? step : 0;
+        const dy = (e.key === 'ArrowUp') ? -step : (e.key === 'ArrowDown') ? step : 0;
+        if (!dx && !dy) return;
+        e.preventDefault();
+        CardInteractions.nudgeSelection(ctx, dx, dy);
         return;
       }
       // F：便签被拖出视野后，重新归位到视野中心（Cmd/Ctrl+F 是宿主查找快捷键，必须放行，不在此拦截）

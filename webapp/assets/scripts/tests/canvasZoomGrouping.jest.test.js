@@ -50,6 +50,7 @@ function fullAdapter() {
     onBg: jest.fn(),
     onSnapGrid: jest.fn(),
     onSnapObjects: jest.fn(),
+    onFloat: jest.fn(),
     onLight: jest.fn(),
     onSearch: jest.fn(),
     isHandActive: () => false,
@@ -60,6 +61,7 @@ function fullAdapter() {
     getBgMode: () => 'none',
     isSnapGridActive: () => true,
     isSnapObjectsActive: () => true,
+    isFloatActive: () => true,
     isLightOn: () => true,
     isDocGroupsActive: () => false,
   };
@@ -90,7 +92,7 @@ describe('缩放条语义分组 DOM', () => {
     expect(acts).toEqual([
       'goalplan', 'import', 'share-png', 'notes', 'tint', 'hand',
       'out', 'reset', 'in', 'fit',
-      'doc-groups', 'market', 'link-toggle', 'order-badges', 'bg', 'snap-grid', 'snap-objects', 'light', 'search',
+      'doc-groups', 'market', 'link-toggle', 'order-badges', 'bg', 'snap-grid', 'snap-objects', 'float', 'light', 'search',
     ]);
     expect(new Set(acts).size).toBe(acts.length);
   });

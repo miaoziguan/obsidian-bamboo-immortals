@@ -24,6 +24,7 @@ describe('导入的原子性（先写后清）', () => {
     // 从那里抛错会变成"未处理拒绝"而 importData 实际已 resolve，测不到想测的语义。
     const realProcess = mock.app.vault.process;
     const realCreate = mock.app.vault.create;
+    mock.adapter.rename = async () => { throw new Error('rename disabled'); }; // 强制走 process/create 故障注入点
     let calls = 0;
     mock.app.vault.process = async (file: unknown, fn: (d: string) => string) => {
       calls++;
@@ -93,6 +94,7 @@ describe('导入的原子性（先写后清）', () => {
     await storage.putTypewriterWritingDoc('old', { version: 1, notes: [{ id: 'old' }], links: [], canvasOffset: null } as any);
 
     const realCreate = mock.app.vault.create;
+    mock.adapter.rename = async () => { throw new Error('rename disabled'); }; // 强制走 create 故障注入点
     let calls = 0;
     mock.app.vault.create = async (p: string, c: string) => {
       calls++;

@@ -12,8 +12,8 @@ import { AppAPI } from '../AppAPI';
  * 已知盲区（受测试环境限制，迁移时需逐行比对而非依赖测试）：
  *   · module:renderMarkdown —— 依赖 activeDocument / MarkdownRenderer / Component，
  *     vitest 为 node 环境且 obsidian mock 不提供这些，无法在单测中执行；
- *   · module:listFiles 的递归分支 —— 内存 mock 的 adapter.list() 返回的 folders 是
- *     目录名而非完整路径，与真实 Obsidian 不同，故只测非递归与上限/过滤/排序。
+ *   · module:listFiles 的递归分支 —— 尚未纳入单测（内存 mock 的 adapter.list() 现已对齐
+ *     真实 Obsidian：folders 返回完整 vault 相对路径，后续可补递归用例）。
  */
 
 const MOD_DIR = '.obsidian/bamboo-review/modules';

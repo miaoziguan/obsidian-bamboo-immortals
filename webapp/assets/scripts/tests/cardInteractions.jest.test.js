@@ -19,7 +19,8 @@ const { CardInteractions } = loadModule('handlers/features/CardInteractions.js',
     screenToCanvas: (c, cx, cy) => ({ x: cx, y: cy }),
   },
   // cardMaxLen 与下面的 MAX_LEN 保持一致：这份测试只覆盖编辑输入/粘贴的挂钩点
-  ModePolicy: { manualCardSize: (m) => m === 'notes', linksDefineOrder: () => false, cardMaxLen: () => 1000, usesCardInteractions: () => true },
+  ModePolicy: { manualCardSize: (m) => m === 'notes', linksDefineOrder: () => false, cardMaxLen: () => 1000, usesCardInteractions: () => true, snapObjects: () => true },
+  ObjectSnap: loadModule('handlers/features/objectSnap.js', ['ObjectSnap']).ObjectSnap,
   fitCardText,
   isFromTextEntry: () => false,
   deepActiveElement: () => document.activeElement,
@@ -1202,6 +1203,28 @@ describe('缩放复位：双击圆点 + 常驻百分比胶囊', () => {
     expect(pct.getAttribute('aria-hidden')).toBe('true');
     expect(pct.tabIndex).toBe(-1);
   });
+
+  it('单卡缩放接入对齐物体参考线，命中显示、松手清空', () => {
+    const card = document.createElement('div');
+    card.className = 'tw-card'; card.dataset.id = 'a'; card.dataset.zoom = '1';
+    document.body.appendChild(card);
+    const target = document.createElement('div');
+    target.className = 'tw-card'; target.dataset.id = 'b';
+    const ctrl = makeZoomCtrl([]);
+    ctrl._state = { mountedCards: new Map([['b', target]]) };
+    ctrl._geo = { get: (id) => id === 'a' ? { x: 0, y: 0, w: 180, h: 100 } : { x: 200, y: 0, w: 100, h: 100 } };
+    ctrl._snapObjects = true;
+    ctrl._showSnapGuides = jest.fn();
+    ctrl._hideSnapGuides = jest.fn();
+    CardInteractions.makeResizable({ state: {}, ctrl }, card);
+    const handle = card.querySelector('.tw-card-resize');
+    fireDown(handle, 40, 40);
+    fireMove(70, 70);
+    expect(ctrl._showSnapGuides).toHaveBeenCalled();
+    expect(ctrl._showSnapGuides.mock.calls[ctrl._showSnapGuides.mock.calls.length - 1][0][0].axis).toBe('x');
+    fireUp(70, 70);
+    expect(ctrl._hideSnapGuides).toHaveBeenCalled();
+  });
 });
 
 describe('选择出口：Cmd/Ctrl+A 与 Esc', () => {
@@ -1684,4 +1707,22 @@ describe('目标专属便签：与凭据卡同交互（默认整卡可拖；双�
     drag2.mockRestore();
     document.body.innerHTML = '';
   });
+});
+
+test('recenterNotes 以窗口几何中心为基准（扣除画布在层根内的布局原点）', () => {
+  const root = { clientWidth: 1000, clientHeight: 900 };
+  const canvas = { clientWidth: 900, clientHeight: 600, offsetLeft: 50, offsetTop: 0 };
+  let off = null;
+  const ctrl = {
+    _canvas: canvas,
+    _el: root,
+    _notes: [{ id: 'a', x: 100, y: 100 }],
+    _geo: new Map([['a', { x: 100, y: 100, w: 200, h: 100 }]]),
+    _setCanvasOffset: (x, y) => { off = { x, y }; },
+  };
+  CardInteractions.recenterNotes({ state: {}, ctrl });
+  expect(off).toEqual({ x: 250, y: 300 });
+  // 内容包围盒中心 (200,150) 映射到层根坐标 = 窗口几何中心 (500,450)
+  expect(canvas.offsetLeft + off.x + 200).toBe(root.clientWidth / 2);
+  expect(canvas.offsetTop + off.y + 150).toBe(root.clientHeight / 2);
 });

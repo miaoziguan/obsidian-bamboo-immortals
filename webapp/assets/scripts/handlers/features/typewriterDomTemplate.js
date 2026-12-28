@@ -22,7 +22,7 @@ export function buildTypewriterDomHtml() {
       <div class="tw-beeper">
         <div class="tw-case">
           <div class="tw-case-label">
-            <span class="tw-dot"></span><span class="tw-brand">竹林中国</span>
+            <span class="tw-dot"></span><button type="button" class="tw-brand" id="twBrandCollapse" title="切换为方形机身" aria-label="切换为方形机身" aria-pressed="false">竹林中国</button>
             <button type="button" class="tw-theme-switch" id="twThemeSwitch" role="switch" aria-checked="false" aria-label="切换 Obsidian 明暗" title="切换 Obsidian 明暗"><span class="tw-theme-switch-knob" aria-hidden="true"></span></button>
             <button type="button" class="tw-theme-switch" id="twZenSwitch" role="switch" aria-checked="false" aria-label="一键全屏：收起左右侧栏" title="一键全屏：收起左右侧栏"><span class="tw-theme-switch-knob" aria-hidden="true"></span></button>
             <span class="tw-case-right">BAMBOO IMMORTALS</span>
@@ -54,7 +54,6 @@ export function buildTypewriterDomHtml() {
               <button type="button" class="tw-rbtn" id="twFont" title="切换字体" aria-label="切换字体">${ICON_FONT}</button>
               <button type="button" class="tw-rbtn" id="twArrange" title="一键排版：便签排网格 / 写作顺流重排 / 导图自动布局（选中≥2张时只排选中组，否则排全部）" aria-label="一键排版画布">${ICON_GRID}</button>
             </div>
-            <div class="tw-grill" aria-hidden="true"><i></i><i></i><i></i></div>
             <button type="button" class="tw-print" id="twPrint" title="打印" aria-label="打印">${ICON_PRINT}</button>
           </div>
 
@@ -63,9 +62,31 @@ export function buildTypewriterDomHtml() {
               <i class="tw-knob-rim"></i>
               <i class="tw-knob-mark"></i>
             </span>
+            <span class="tw-knob-ticks" aria-hidden="true"><i></i><i></i><i></i></span>
           </button>
+          <!-- 四边+四角自由塑形把手：贴在机壳外侧 8px，不遮挡铭牌/按键；
+               靠近边缘拖动即可自由改宽高，松手落盘到 typewriter:formSize。 -->
+          <div class="tw-resize-handles" aria-hidden="true">
+            <i class="tw-rh tw-rh-n" data-dir="n"></i>
+            <i class="tw-rh tw-rh-s" data-dir="s"></i>
+            <i class="tw-rh tw-rh-w" data-dir="w"></i>
+            <i class="tw-rh tw-rh-e" data-dir="e"></i>
+            <i class="tw-rh tw-rh-nw" data-dir="nw"></i>
+            <i class="tw-rh tw-rh-ne" data-dir="ne"></i>
+            <i class="tw-rh tw-rh-sw" data-dir="sw"></i>
+            <i class="tw-rh tw-rh-se" data-dir="se"></i>
+          </div>
         </div>
-        <div class="tw-desk-shadow" aria-hidden="true"></div>
+        <!-- 点机壳空白处收敛为底部中心的玉质太极印；再点太极印展开回当前形态（长条/方形）。
+             点「竹林中国」铭牌则是切换方形机身，两条入口互不干扰。 -->
+        <button type="button" class="tw-taiji-orb" id="twTaijiOrb" title="展开打字机" aria-label="展开打字机" aria-hidden="true" tabindex="-1">
+          <svg viewBox="0 0 64 64" aria-hidden="true">
+            <circle class="tw-taiji-field" cx="32" cy="32" r="30"></circle>
+            <path class="tw-taiji-yin" d="M32 2 A30 30 0 0 0 32 62 A15 15 0 0 1 32 32 A15 15 0 0 0 32 2 Z"></path>
+            <circle class="tw-taiji-eye-light" cx="32" cy="17" r="4"></circle>
+            <circle class="tw-taiji-eye-dark" cx="32" cy="47" r="4"></circle>
+          </svg>
+        </button>
       </div>
 
       <!-- MD可视化写作模式：第一个机身键（#twPaper）打开的「整篇预览」弹窗。

@@ -5,7 +5,7 @@ import { ICON_FONT, ICON_GRID, ICON_PRINT, ICON_X, ICON_FONT_DOWN, ICON_FONT_UP,
 import { STACK_STEP, STACK_LEVELS, TYPE_SPEED, MAX_LEN, NOTE_CAP, WRITE_FLOW_GAP, SAVE_DEBOUNCE, LOD_DENSITY, ZOOM_MIN, ZOOM_MAX, ZOOM_STEP, PAPER_W_MIN, PAPER_W_MAX } from './twConfig.js';
 import { FONT_SCALES, FONT_SCALE_DEFAULT_IDX, FONT_SCALE_LABELS } from './twConfig.js';
 import { FONTS, FONT_LABELS, FONT_FEEDBACK, DEFAULT_FONT } from './twConfig.js';
-import { PAPERS, PAPER_LABELS, PAPER_FEEDBACK, PAPER_TITLES, MARKET_PAPERS } from './twConfig.js';
+import { PAPERS, PAPER_LABELS, PAPER_FEEDBACK, PAPER_TITLES, MARKET_PAPERS, LEGACY_PAPER_ALIAS } from './twConfig.js';
 import { LEVELS, LEVEL_LABELS, LEVEL_FEEDBACK, LEVEL_GROUPS, LEVEL_LADDER } from './twConfig.js';
 import { TypewriterStore } from '../../services/TypewriterStore.js';
 import { SpatialIndex } from '../../services/SpatialIndex.js';
@@ -285,16 +285,20 @@ export const CardViewManager = {
   // (was _applyPaper)
   applyPaper(ctx, card, paper) {
     const { state, ctrl } = ctx;
-    const valid = PAPERS.indexOf(paper) >= 0 || MARKET_PAPERS.indexOf(paper) >= 0;
+    // 旧内置六款（shuyan 等）已拆分到素材市场：读档/渲染时把遗留英文 id 迁移为同名中文素材，
+    // 用户下载对应皮肤后卡片即自动命中其 CSS；未下载时按默认纸样呈现，不丢数据。
+    const key = (typeof paper === 'string' && LEGACY_PAPER_ALIAS[paper]) || paper;
+    const valid = PAPERS.indexOf(key) >= 0 || MARKET_PAPERS.indexOf(key) >= 0;
     // 【市场纸样持久化】未知纸样多见于「启动竞态」：素材注册 registerMarketPaper() 是异步的
     // （_restoreAll 不阻塞挂载），卡片往往先重建完。此时若回落 'plain' 并写回模型，
     // 会把已持久化的市场纸样覆盖掉 —— 这正是「梦珑皮肤重启后变默认」的根因。
     // 故：无效时保留原值（让其命中稍后注入的 CSS），且【不】写回模型，保住持久化值。
-    const p = valid ? paper : (paper || 'plain');
+    const p = valid ? key : (key || 'plain');
     // createCardEl 在调本方法前已把 dataset.paper 设成目标纸样；此时只是初始化，
     // 不是用户换纸样。只有旧值确实不同才允许触发 rerenderCardText 的降级逻辑，
     // 否则每次重开 Obsidian 都会把 graduated 专属便签降级成纯文本普通便签。
-    const oldPaper = card.dataset.paper;
+    // 旧 id 迁移（shuyan→书燕）不是「用户换纸样」，归一后再比较，避免读档时误触发正文降级重渲染
+    const oldPaper = (typeof card.dataset.paper === 'string' && LEGACY_PAPER_ALIAS[card.dataset.paper]) || card.dataset.paper;
     card.dataset.paper = p;
     const title = card.querySelector('.tw-card-title');
     if (title) title.textContent = PAPER_TITLES[p] || PAPER_TITLES.plain;
@@ -322,7 +326,8 @@ export const CardViewManager = {
     if (!btn) return;
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const cur = card.dataset.paper || 'plain';
+      const rawCur = card.dataset.paper || 'plain';
+      const cur = LEGACY_PAPER_ALIAS[rawCur] || rawCur;
       const all = PAPERS.concat(MARKET_PAPERS);
       const next = all[(all.indexOf(cur) + 1) % all.length];
       ctrl._applyPaper(card, next);
@@ -701,7 +706,7 @@ export const CardViewManager = {
   // (was _maxFontIdx)
   maxFontIdx(ctx, paper) {
     const { state, ctrl } = ctx;
-    // 定版纸样（书燕等）：文本区按比例预留、纸高固定，字放太大撑出留白区会破坏版式，故封顶 FONT_MAX_IDX_FIXED 档；
+    // 定版纸样（市场插画皮肤）：文本区按比例预留、纸高固定，字放太大撑出留白区会破坏版式，故封顶 FONT_MAX_IDX_FIXED 档；
     // 流式纸样（素笺/夜光）字变大纸自然变长，可一路到最大档。固定集由 PAPERS 派生，新增定版纸样无需改这里。
     return (FLOWING_PAPER_SET.has(paper)) ? FONT_SCALES.length - 1 : FONT_MAX_IDX_FIXED;
 

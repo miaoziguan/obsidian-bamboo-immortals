@@ -1,4 +1,10 @@
-import { App, normalizePath, TFile, Notice, parseYaml, stringifyYaml } from 'obsidian';
+import { App, normalizePath, TFile, Notice, parseYaml, stringifyYaml, type DataAdapter } from 'obsidian';
+import { SNAPSHOTS_FOLDER, TRASH_FOLDER } from './storageConstants';
+
+/** 自动恢复器结构契约（避免 VaultStorage 反向依赖 AutoRecovery 造成模块环） */
+export interface RecoveryProvider {
+  recoverFromCandidates(path: string, silent?: boolean): Promise<boolean>;
+}
 import { ImportValidator } from './ImportValidator';
 import { assertSafeAssetId } from '../utils/assetId';
 import type {
@@ -73,9 +79,6 @@ interface GoalCompMap {
 
 /** 滚动备份文件后缀：`<原文件名>.bak`，与主文件同目录，便于用户自己找到。 */
 const BAK_SUFFIX = '.bak';
-/** 参与滚动备份的文件大小上限（字符数）。超过则不备份：大文件翻倍代价高，
- *  且它们（如便签大档）不是「写坏一次就全丢」的形态。64 KB 足够覆盖写作档/导图档/设置。 */
-const BAK_MAX_BYTES = 64 * 1024;
 
 /**
  * VaultStorage - 封装 Obsidian Vault adapter 的文件操作
@@ -102,9 +105,195 @@ export class VaultStorage {
    * adapter.read 抛错而 exists 为 true 时置位，读成功自动解除（不会永久锁死保存）。
    * 置位期间禁止写入该文件 —— 读不出内容就无法留档，此时写入即不可逆覆盖。
    */
-  private _ioFailedPaths = new Set<string>();
-  /** 上一条的 Notice 去重：状态未变时不重复打扰（守卫仍生效，只是不再弹） */
-  private _ioNoticed = new Set<string>();
+  /** 同一 vault 的所有 VaultStorage 实例共享 sentinel 集合与设置写队列：
+   *  sentinel 文件在磁盘上是全局单份，实例级集合会互相覆写（A 解除标记时用自己内存里的集合
+   *  覆盖 B 刚写进 sentinel 的标记）；以 adapter 为 WeakMap 键，测试中每个 createMockApp()
+   *  新建 adapter 天然隔离，不污染跨用例状态。 */
+  private static readonly _sentinelSets = new WeakMap<object, Map<string, Set<string>>>();
+  private static readonly _sentinelChains = new WeakMap<object, Map<string, Promise<void>>>();
+  private static readonly _sentinelCorrupt = new WeakMap<object, Set<string>>();
+  private static _settingsChain: Promise<unknown> = Promise.resolve();
+
+  private get _ioFailedPaths(): Set<string> {
+    const adapter = this.app.vault.adapter;
+    let byPath = VaultStorage._sentinelSets.get(adapter);
+    if (!byPath) { byPath = new Map(); VaultStorage._sentinelSets.set(adapter, byPath); }
+    const key = this._ioFailedSentinelPath();
+    let set = byPath.get(key);
+    if (!set) { set = new Set(); byPath.set(key, set); }
+    return set;
+  }
+  private static readonly _noticedSets = new WeakMap<object, Set<string>>();
+  private get _ioNoticed(): Set<string> {
+    const adapter = this.app.vault.adapter;
+    let set = VaultStorage._noticedSets.get(adapter);
+    if (!set) { set = new Set(); VaultStorage._noticedSets.set(adapter, set); }
+    return set;
+  }
+  private _recovery: RecoveryProvider | null = null;
+  private _onWritten: (() => void) | null = null;
+  /** 全局自动恢复器：覆盖各 View 自建的 VaultStorage 实例（插件启动后注册一次） */
+  private static _globalRecovery: RecoveryProvider | null = null;
+  private static _globalOnWritten: ((path: string) => void) | null = null;
+
+  static setGlobalRecovery(provider: RecoveryProvider | null): void {
+    VaultStorage._globalRecovery = provider;
+  }
+
+  static setGlobalOnWritten(fn: ((path: string) => void) | null): void {
+    VaultStorage._globalOnWritten = fn;
+  }
+
+  /** 关键写盘后回调（VaultBackup 据此秒级生成快照，缩短「写入→可回退」窗口） */
+  setOnWritten(fn: (() => void) | null): void {
+    this._onWritten = fn;
+  }
+
+  private notifyWritten(path: string): void {
+    if (path.includes(`/${SNAPSHOTS_FOLDER}/`) || path.includes(`/${TRASH_FOLDER}/`)) return;
+    this._onWritten?.();
+    VaultStorage._globalOnWritten?.(path);
+  }
+
+  /** 自动恢复器（插件启动后由 main.ts 注入，type-only 契约避免模块环） */
+  get recovery(): RecoveryProvider {
+    return this._recovery || VaultStorage._globalRecovery || {
+      recoverFromCandidates: async () => false,
+    };
+  }
+
+  /** 读失败标记持久化 sentinel：重启插件后仍禁止覆盖读失败的坏档，直到用户修复或删除 */
+  private _ioFailedSentinelPath(): string {
+    return normalizePath(`${this.basePath}/_io_failed.json`);
+  }
+
+  /** 写前区分「文件不存在」与「文件存在但读不出来」：后者内容无法确认，任何写入都是不可逆覆盖
+   *  （原始事故链即 settings.json 读失败后被 putSettings 抹成单键）。返回 true 表示应中止写入。 */
+  private async _guardUnreadableExisting(path: string, content: string | null): Promise<boolean> {
+    if (content !== null) return false;
+    const exists = await this.app.vault.adapter.exists(path).catch(() => true);
+    if (!exists) return false;
+    await this._markIoFailed(path);
+    if (!this._ioNoticed.has(path)) {
+      this._ioNoticed.add(path);
+      new Notice(`⚠️ 无法读取「${path.slice(path.lastIndexOf('/') + 1)}」，已暂停写入以防覆盖真实内容。`);
+    }
+    return true;
+  }
+
+  /** 同一 (adapter, sentinel 路径) 的写/重载串行队列：杜绝多实例并发落盘乱序与重载丢失标记 */
+  private _enqueueSentinel(fn: () => Promise<void>): Promise<void> {
+    const adapter = this.app.vault.adapter;
+    const key = this._ioFailedSentinelPath();
+    let byPath = VaultStorage._sentinelChains.get(adapter);
+    if (!byPath) { byPath = new Map(); VaultStorage._sentinelChains.set(adapter, byPath); }
+    const prev = byPath.get(key) || Promise.resolve();
+    const next = prev.then(fn, fn).catch(() => {});
+    byPath.set(key, next);
+    return next;
+  }
+
+  private _isSentinelCorrupt(): boolean {
+    const adapter = this.app.vault.adapter;
+    return VaultStorage._sentinelCorrupt.get(adapter)?.has(this._ioFailedSentinelPath()) ?? false;
+  }
+
+  /** sentinel 损坏时从最近快照找回上一份合法标记（_snapshots 快照包含 _io_failed.json） */
+  private async _readSentinelFromSnapshots(): Promise<string[] | null> {
+    const root = normalizePath(`${this.basePath}/${SNAPSHOTS_FOLDER}`);
+    const adapter = this.app.vault.adapter;
+    try {
+      const { folders } = await adapter.list(root);
+      const names = (folders || []).map((f) => f.slice(f.lastIndexOf('/') + 1)).sort().reverse();
+      for (const d of names) {
+        const raw = await adapter.read(normalizePath(`${root}/${d}/_io_failed.json`)).catch(() => null);
+        if (!raw || !raw.trim()) continue;
+        let arr: unknown = null;
+        try { arr = JSON.parse(raw); } catch { continue; }
+        if (Array.isArray(arr) && arr.every((p) => typeof p === 'string')) return arr;
+      }
+    } catch { /* 无快照目录 */ }
+    return null;
+  }
+
+  /** 每次进入写路径都从磁盘重读 sentinel（入队保证不覆盖在飞写）：
+   *  磁盘是 sentinel 的唯一真源，兼容 Obsidian Sync 合并或外部写入新增的标记。 */
+  private _hydrateIoFailed(): Promise<void> {
+    return this._enqueueSentinel(async () => {
+      const adapter = this.app.vault.adapter;
+      const key = this._ioFailedSentinelPath();
+      const raw = await adapter.read(key).catch(() => null);
+      this._ioFailedPaths.clear();
+      const corruptSet = VaultStorage._sentinelCorrupt.get(adapter);
+      if (!raw) { corruptSet?.delete(key); return; }
+      let arr: unknown = null;
+      try { arr = JSON.parse(raw); } catch { /* 损坏分支见下 */ }
+      if (Array.isArray(arr) && arr.every((p) => typeof p === 'string')) {
+        corruptSet?.delete(key);
+        this._ioNoticed.delete(key); // 修复后允许未来再损坏时重新提示
+        arr.forEach((p) => this._ioFailedPaths.add(p));
+        return;
+      }
+      // sentinel 损坏 = 全部读失败保护同时失效：先尝试从快照自愈，否则归档现场并暂停全部写入
+      const recovered = await this._readSentinelFromSnapshots();
+      if (recovered) {
+        recovered.forEach((p) => this._ioFailedPaths.add(p));
+        if (!(await this._atomicWrite(key, JSON.stringify(recovered, null, 2)))) {
+          await adapter.write(key, JSON.stringify(recovered, null, 2)).catch(() => {});
+        }
+        corruptSet?.delete(key);
+        new Notice('已自动恢复上次保存的读失败保护标记');
+        return;
+      }
+      let set = corruptSet;
+      if (!set) { set = new Set(); VaultStorage._sentinelCorrupt.set(adapter, set); }
+      set.add(key);
+      if (!this._ioNoticed.has(key)) {
+        this._ioNoticed.add(key);
+        new Notice(`⚠️ 读失败保护标记「${key}」损坏且无可用快照，已暂停写入以防覆盖受保护的文件；` +
+          '修复或删除该文件后会自动恢复保存。');
+      }
+      await this.archiveCorrupt(key, raw).catch(() => {});
+    });
+  }
+
+  /** 自动恢复后从磁盘重读 sentinel（同上，磁盘即真源） */
+  private _reloadIoFailedSentinel(): Promise<void> {
+    return this._hydrateIoFailed();
+  }
+
+  private async _persistIoFailedNow(): Promise<void> {
+    // sentinel 损坏期间绝不覆写：保留现场，等用户修复或快照自愈
+    if (this._isSentinelCorrupt()) return;
+    const key = this._ioFailedSentinelPath();
+    const payload = JSON.stringify(Array.from(this._ioFailedPaths), null, 2);
+    // 原子替换：sentinel 一旦写成半截，读侧会静默忽略，全部读失败保护随之失效
+    if (!(await this._atomicWrite(key, payload))) {
+      await this.app.vault.adapter.write(key, payload).catch(() => {});
+    }
+  }
+
+  private _persistIoFailed(): Promise<void> {
+    return this._enqueueSentinel(() => this._persistIoFailedNow());
+  }
+
+  /** 供 AutoRecovery 等待 sentinel 落盘（避免异步竞态导致重启仍读到旧标记） */
+  async flushIoFailedSentinel(): Promise<void> {
+    await this._persistIoFailed();
+  }
+
+  private _markIoFailed(path: string): Promise<void> {
+    const p = normalizePath(path);
+    this._ioFailedPaths.add(p);
+    return this._persistIoFailed();
+  }
+
+  private _unmarkIoFailed(path: string): Promise<void> {
+    const p = normalizePath(path);
+    this._ioFailedPaths.delete(p);
+    // 总是刷新 sentinel：全局恢复器可能绑定另一个实例、那里标记了 p
+    return this._persistIoFailed();
+  }
 
   constructor(
     app: App,
@@ -152,6 +341,7 @@ export class VaultStorage {
     await this.mkdirP(this.basePath);
     await this.ensureDir('data');
     await this.ensureDir('templates');
+    await this._hydrateIoFailed();
   }
 
   /**
@@ -160,6 +350,34 @@ export class VaultStorage {
    * - 新文件 → vault.create（同时写入磁盘和 Obsidian 缓存）
    * - 历史遗留（磁盘有但缓存无）→ adapter.remove + vault.create（迁移进缓存）
    */
+  /** 供 VaultBackup 等协作者只读访问适配器与数据根目录（避免 any 穿透） */
+  get vaultAdapter(): DataAdapter {
+    return this.app.vault.adapter;
+  }
+
+  get dataBasePath(): string {
+    return this.basePath;
+  }
+
+  /** 原子写：同目录临时文件 → 读回校验 → rename 覆盖（POSIX/Electron 原子替换）；
+   *  失败清理临时文件并返回 false，由调用方回退兼容路径。 */
+  private async _atomicWrite(path: string, content: string): Promise<boolean> {
+    const normalized = normalizePath(path);
+    const adapter = this.app.vault.adapter;
+    if (typeof adapter.rename !== 'function') return false;
+    const tmp = normalizePath(`${normalized}.tmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    try {
+      await adapter.write(tmp, content);
+      if ((await adapter.read(tmp)) !== content) throw new Error('临时文件读回校验失败');
+      await adapter.rename(tmp, normalized);
+      if ((await adapter.read(normalized)) !== content) throw new Error('替换后读回校验失败');
+      return true;
+    } catch {
+      await adapter.remove(tmp).catch(() => {});
+      return false;
+    }
+  }
+
   /**
    * 唯一的写入汇聚点。返回 false = 本次写入被守卫拦截（未落盘）。
    *
@@ -182,12 +400,24 @@ export class VaultStorage {
       throw new Error('拒绝写入空内容：' + normalized);
     }
 
+    await this._hydrateIoFailed();
+    if (this._isSentinelCorrupt()) {
+      console.error('[VaultStorage] 读失败保护标记损坏，拒绝写入以防覆盖受保护文件：', normalized);
+      return false;
+    }
+
+    if (this._ioFailedPaths.has(normalized)) {
+      // 【自动重试】sentinel 路径先尝试从 .bak / 快照自动恢复；成功则解除暂停继续写入
+      await this.recovery.recoverFromCandidates(normalized);
+      // 恢复器可能是全局实例（绑定另一个 VaultStorage）：从磁盘重读 sentinel 同步解除共享状态
+      await this._reloadIoFailedSentinel();
+    }
     if (this._ioFailedPaths.has(normalized)) {
       // 【可解除】文件已被用户按提示删掉（或读失败后消失）→ 解除暂停，本次按「新建」处理。
       // 少了这一步，用户删掉 0 字节空文件后仍会被内存里的标记永久挡住，只能重启插件才恢复保存。
       const stillThere = await this.app.vault.adapter.exists(normalized).catch(() => true);
       if (!stillThere) {
-        this._ioFailedPaths.delete(normalized);
+        await this._unmarkIoFailed(normalized);
         this._ioNoticed.delete(normalized);
       } else {
         if (!this._ioNoticed.has(normalized)) {
@@ -201,25 +431,27 @@ export class VaultStorage {
       }
     }
 
+    const parentPath = normalized.substring(0, normalized.lastIndexOf('/'));
+    if (parentPath) await this.mkdirP(parentPath);
     const abstract = this.app.vault.getAbstractFileByPath(normalized);
 
-    /* 【写前滚动备份】vault.process 底层是「截断 → 重写」，不是原子操作：插件重载 / 进程崩溃 /
-       磁盘异常停在两步之间，文件就留在 0 字节（真实事故：typewriter-writing/doc-mwg8w48jw1yu.json
-       在重载插件的一瞬被清空，两天内容全丢，且此后每次保存都被守卫拦下）。
-       这里在覆盖前把**当前非空内容**留一份 `.bak`：
-         · 只在当前内容非空时备份 —— 否则 0 字节会反过来把唯一的好备份覆盖掉；
-         · 超过 BAK_MAX_BYTES 不备份（大文件翻倍代价高，且它们不是「写坏=全丢」的形态）；
-         · 备份失败绝不阻断主写入 —— 主路径正确性优先于兜底。
-       读侧见 readJsonFile：读到空文件时自动用 .bak 恢复（自愈，用户无需手工干预）。 */
-    if (BAK_MAX_BYTES > 0) {
-      const prevContent = await this.app.vault.adapter.read(normalized).catch(() => null);
-      if (prevContent && prevContent.trim() && prevContent.length <= BAK_MAX_BYTES) {
-        try {
-          await this.app.vault.adapter.write(normalized + BAK_SUFFIX, prevContent);
-        } catch { /* 备份失败不阻断主写入 */ }
+    /* 【写前原子滚动备份】取消 64KB 跳过阈值：任何非空旧内容都用 tmp→校验→rename 留一份 .bak，
+       避免备份写一半把唯一恢复点一起毁掉。备份失败不阻断主写入。 */
+    const prevContent = await this.app.vault.adapter.read(normalized).catch(() => null);
+    if (await this._guardUnreadableExisting(normalized, prevContent)) return false;
+    if (prevContent && prevContent.trim()) {
+      if (!(await this._atomicWrite(normalized + BAK_SUFFIX, prevContent))) {
+        try { await this.app.vault.adapter.write(normalized + BAK_SUFFIX, prevContent); } catch { /* 不阻断 */ }
       }
     }
 
+    // 主路径：原子替换（tmp → 校验 → rename），彻底消除 vault.process 的截断重写窗口
+    if (await this._atomicWrite(normalized, content)) {
+      this.notifyWritten(normalized);
+      return true;
+    }
+
+    // 兼容回退（移动端 / 不支持 rename 覆盖的适配器）：保留写后校验与 .bak
     if (abstract instanceof TFile) {
       await this.app.vault.process(abstract, () => content);
       // 【写后校验】process 内部是「读 → 回调 → 截断重写」，进程在重写阶段被杀会留下
@@ -236,11 +468,9 @@ export class VaultStorage {
       if (back !== content) {
         throw new Error('写入校验失败（内容与预期不一致）：' + normalized);
       }
+      this.notifyWritten(normalized);
       return true;
     }
-
-    const parentPath = normalized.substring(0, normalized.lastIndexOf('/'));
-    if (parentPath) await this.mkdirP(parentPath);
 
     // 历史遗留分支（磁盘有文件但 Obsidian 缓存没有）：vault.create 要求目标不存在，故先 remove。
     // 但「先删后建」一旦 create 失败（磁盘满 / 权限），原内容就没了 —— 先读出兜底，
@@ -271,7 +501,45 @@ export class VaultStorage {
       await this.removeIfEmpty(normalized);
       throw new Error('写入校验失败（内容与预期不一致）：' + normalized);
     }
+    this.notifyWritten(normalized);
     return true;
+  }
+
+  /** 公共原子写文本入口（供 VaultBackup、AppAPI file:write 等旁路复用同一条安全写路径） */
+  async atomicWriteText(path: string, content: string): Promise<void> {
+    this.assertWritten(await this.vaultWrite(path, content), '文本文件', path);
+  }
+
+  /** 供 AutoRecovery 等直接写回主档的协作者通知全局写盘回调，使增量快照立即标脏 */
+  notifyExternalWrite(path: string): void {
+    this.notifyWritten(path);
+  }
+
+  /** 供 AutoRecovery 查询/解除读失败 sentinel */
+  hasIoFailed(path: string): boolean {
+    return this._ioFailedPaths.has(normalizePath(path));
+  }
+
+  async unmarkIoFailed(path: string): Promise<void> {
+    await this._unmarkIoFailed(path);
+  }
+
+  /** 损坏主文件自动留档为 .corrupt-*（在 AutoRecovery 写回前调用）；同样走原子写 */
+  async archiveCorrupt(path: string, content: string): Promise<void> {
+    const normalized = normalizePath(path);
+    const dir = normalized.slice(0, normalized.lastIndexOf('/'));
+    const originalName = normalized.slice(normalized.lastIndexOf('/') + 1);
+    // 同一原文件只留一份现场：同秒多次损坏时避免后一次覆盖前一次的留档
+    let already = false;
+    try {
+      const listed = await this.app.vault.adapter.list(dir);
+      already = (listed.files || []).some((f) => f.includes(originalName + '.corrupt-'));
+    } catch { /* 列目录失败：宁可多写一份，绝不丢现场 */ }
+    if (already) return;
+    const backup = normalizePath(`${normalized}.corrupt-${this.corruptStamp(new Date())}`);
+    if (!(await this._atomicWrite(backup, content))) {
+      await this.app.vault.adapter.write(backup, content).catch(() => {});
+    }
   }
 
   /** 删除「存在但内容为空」的残件 —— 写入失败留下的占位文件。
@@ -539,7 +807,7 @@ export class VaultStorage {
       finalData = this.mergeDayData(dayData, existing);
     }
 
-    await this.vaultWrite(path, JSON.stringify(finalData, null, 2));
+    this.assertWritten(await this.vaultWrite(path, JSON.stringify(finalData, null, 2)), '日数据', path);
   }
 
   /**
@@ -637,6 +905,17 @@ export class VaultStorage {
     }
   }
 
+  /** 数组档（goals / typewriter-notes）损坏或空档时的无感自愈：
+   *  先尝试 .bak / _snapshots 恢复，成功返回恢复后的数组；失败返回 null 交调用方走原兜底。 */
+  private async reviveArrayDoc(path: string): Promise<unknown[] | null> {
+    if (!(await this.recovery.recoverFromCandidates(path, true))) return null;
+    const raw = await this.app.vault.adapter.read(path).catch(() => null);
+    if (!raw || !raw.trim()) return null;
+    let parsed: unknown = null;
+    try { parsed = JSON.parse(raw); } catch { /* 写回仍不可解析：交调用方走原兜底 */ }
+    return Array.isArray(parsed) ? parsed : null;
+  }
+
   // ---- 全局目标 (goals) ----
 
   private goalsPath(): string {
@@ -653,12 +932,22 @@ export class VaultStorage {
     try {
       content = await this.app.vault.adapter.read(path);
     } catch {
-      // 读盘失败（权限 / 并发删除）：按空返回以免拖垮上层，但**必须标记该文件不可写入** ——
+      // 读盘失败（权限 / 并发删除）：先尝试 .bak / 快照自愈，仍失败才按空返回并标记不可写入 ——
       // 调用方（runDiagnosis 的合并写入就会）拿空数组做基底后回写，等于覆盖读不出来的真实数据。
-      this._ioFailedPaths.add(normalizePath(path));
+      const revived = await this.reviveArrayDoc(path);
+      if (revived) return revived as GoalItem[];
+      await this._markIoFailed(path);
       return [];
     }
-    this._ioFailedPaths.delete(normalizePath(path));
+    await this._unmarkIoFailed(path);
+    if (!content.trim()) {
+      // 空文件 ≠ 损坏：它是「上次写入被中断」留下的占位，与 readJsonFile 口径一致 ——
+      // 先自愈，仍失败则保留原文件、只标记暂停写入，不隔离、不删原文件、不误报「已损坏」。
+      const revived = await this.reviveArrayDoc(path);
+      if (revived) return revived as GoalItem[];
+      await this._markIoFailed(path);
+      return [];
+    }
 
     let parsed: unknown;
     try {
@@ -666,7 +955,9 @@ export class VaultStorage {
     } catch {
       // 截断/语法损坏：绝不抛错——exportAllData / importData / runDiagnosis 都直接 await 本方法，
       // 一处 SyntaxError 会连锁拖垮「导出备份 / 导入 / AI 诊断」（H11 只兜住了「非数组」）。
-      // 原文件一字不改地隔离留档后返回空，既不丢数据也不中断调用方。
+      // 先无感自愈；仍失败才把原文件一字不改地隔离留档后返回空，既不丢数据也不中断调用方。
+      const revived = await this.reviveArrayDoc(path);
+      if (revived) return revived as GoalItem[];
       await this.quarantineCorruptGoals(path, content);
       return [];
     }
@@ -707,7 +998,7 @@ export class VaultStorage {
       }
     }
 
-    await this.vaultWrite(path, JSON.stringify(goals, null, 2));
+    this.assertWritten(await this.vaultWrite(path, JSON.stringify(goals, null, 2)), '目标数据', path);
   }
 
   /** 读取既有 goals.json 原文；不存在/读取失败/空白内容返回 null（空白视为无数据，可安全写入） */
@@ -715,13 +1006,18 @@ export class VaultStorage {
     try {
       if (!(await this.app.vault.adapter.exists(path))) return null;
       const raw = await this.app.vault.adapter.read(path);
-      // 读成功：解除标记（不会永久锁死保存）
-      this._ioFailedPaths.delete(normalizePath(path));
-      return raw.trim() === '' ? null : raw;
+      // 空文件是「上次写入被中断」的占位，不是可读的合法内容：保持/置位 sentinel，
+      // 否则 putGoals 会先解除保护再覆盖掉空占位（与 readJsonFile 空文件口径一致）
+      if (!raw.trim()) {
+        await this._markIoFailed(path);
+        return null;
+      }
+      await this._unmarkIoFailed(path);
+      return raw;
     } catch {
       // 与「不存在 / 空白」区分开：那两种可以安全写入，读失败不行 ——
       // 内容无法确认，且读不出来所以连隔离留档都做不了，写入即不可逆覆盖。
-      this._ioFailedPaths.add(normalizePath(path));
+      await this._markIoFailed(path);
       return null;
     }
   }
@@ -757,7 +1053,7 @@ export class VaultStorage {
    */
   private async quarantineCorruptFile(
     path: string, content: string, label: string, keepOriginal = false,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const normalized = normalizePath(path);
     const backup = normalizePath(`${normalized}.corrupt-${this.corruptStamp(new Date())}`);
     const name = backup.slice(backup.lastIndexOf('/') + 1);
@@ -771,14 +1067,24 @@ export class VaultStorage {
         const list = await this.app.vault.adapter.list(dir);
         already = list.files.some((f) => f.includes(originalName + '.corrupt-'));
       } catch { /* 列目录失败：按「没有备份」处理，宁可多写一份 */ }
-      if (!already) await this.app.vault.adapter.write(backup, content);
+      if (!already) {
+        // 损坏现场是唯一留档，必须原子落盘（tmp → 读回校验 → rename），
+        // 绝不能裸写 backup：写一半失败会把现场也毁掉。
+        if (!(await this._atomicWrite(backup, content))) {
+          await this.app.vault.adapter.write(backup, content);
+        }
+      }
       if (!keepOriginal) await this.app.vault.adapter.remove(normalized);
       new Notice(keepOriginal
         ? `⚠️ ${label}「${originalName}」无法解析，已留档备份为 ${name}。` +
           '\n原文件**保留在原处**（未做任何改动），该档写入已暂停以免覆盖，请核对后再处理。'
         : `⚠️ ${label}文件已损坏（无法解析），原文件已备份为 ${name}。`);
+      return true;
     } catch {
-      new Notice(`⚠️ ${label}文件已损坏（无法解析），且自动备份失败，请手动检查 ${originalName}。`);
+      // 隔离失败：绝不按空对象继续写，标记该路径暂停写入（且持久化到 sentinel）
+      await this._markIoFailed(normalized);
+      new Notice(`⚠️ ${label}文件已损坏（无法解析），且自动备份失败；已暂停写入以防覆盖，请手动检查 ${originalName}。`);
+      return false;
     }
   }
 
@@ -798,7 +1104,7 @@ export class VaultStorage {
       // exists，无条件标记就会让「首次写入」被守卫⓪ 静默拦下（用户第一次保存凭空消失）。
       // 该防御分支因此无法被测试覆盖（不可达），不要误以为它有回归保护。
       const stillExists = await this.app.vault.adapter.exists(path).catch(() => false);
-      if (stillExists) this._ioFailedPaths.add(normalizePath(path));
+      if (stillExists) await this._markIoFailed(path);
       return null;
     }
     // 空文件 ≠ 损坏：它是「上次写入没写完」留下的占位（写入失败 / 进程中断 / 磁盘异常）。
@@ -816,63 +1122,50 @@ export class VaultStorage {
       const rv = await this.tryReviveFromBackup(normalized, label);
       if (rv.ok) return rv.data;
 
-      this._ioFailedPaths.add(normalized);
+      await this._markIoFailed(normalized);
       if (!this._ioNoticed.has(normalized)) {
         this._ioNoticed.add(normalized);
         const name = path.slice(path.lastIndexOf('/') + 1);
         new Notice(
           `⚠️ ${label}「${name}」内容为空（上次保存可能被中断），已暂停写入以防覆盖。` +
-            '\n可在 Obsidian「设置 → 文件恢复」里找回历史版本；或确认后删除该空文件再重新保存。',
+            `\n未找到可用的 .bak / ${SNAPSHOTS_FOLDER} 恢复版本；可检查 ${SNAPSHOTS_FOLDER} 目录，或确认后删除该空文件再重新保存。`,
         );
       }
       return null;
     }
-    this._ioFailedPaths.delete(normalizePath(path));
+    await this._unmarkIoFailed(path);
     try {
       return JSON.parse(content) as unknown;
     } catch {
+      // 【自动恢复】非空损坏先静默尝试 .bak / 最近快照，成功则直接返回恢复后的内容，用户无感
+      if (await this.recovery.recoverFromCandidates(normalizePath(path), true)) {
+        const restored = await this.app.vault.adapter.read(normalizePath(path)).catch(() => null);
+        if (restored && restored.trim()) {
+          try { return JSON.parse(restored) as unknown; } catch { /* 落入下方隔离 */ }
+        }
+      }
       await this.quarantineCorruptFile(path, content, label, pauseOnCorrupt);
       // 文档档：保留原文件的同时必须暂停写入 —— 否则「加载成空档」的模型会在下一次自动保存时
       // 把刚保留下来的那份损坏内容覆盖掉，等于换了种方式丢数据（只是死得更安静）。
-      if (pauseOnCorrupt) this._ioFailedPaths.add(normalizePath(path));
+      if (pauseOnCorrupt) await this._markIoFailed(path);
       return null;
     }
   }
 
-  /** 空文件自愈：从 `.bak` 恢复上一版并写回主文件。
-   *
-   *  返回 `{ ok: true, data }` 表示已恢复（data 为解析后的内容）；
-   *  `{ ok: false }` 表示无备份 / 备份也坏 / 写回失败 —— 调用方应继续走「暂停写入」的守卫。
-   *
-   *  设计取舍：
-   *   · 只有主文件为**空**时才尝试恢复。内容非空但解析失败走的是 quarantine 隔离，
-   *     那条路保留原文件、不能自作主张用备份顶替（可能丢的是更新的一版）。
-   *   · 写回失败绝不能谎报成功：否则内存里拿到恢复后的模型，下次保存又写不进去。
-   *   · 恢复后主动通知，让用户知道「这一档回退过」，并提示还有更早版本可查。 */
+  /** 空文件自愈：委托 AutoRecovery 从 `.bak` → 最近快照恢复上一版并原子写回主文件。
+   *  返回 `{ ok: true, data }` 表示已恢复；`{ ok: false }` 时调用方继续走「暂停写入」守卫。
+   *  写回失败绝不能谎报成功：否则内存里拿到恢复后的模型，下次保存又写不进去。 */
   private async tryReviveFromBackup(
     normalized: string,
     label: string,
   ): Promise<{ ok: boolean; data?: unknown }> {
-    const raw = await this.app.vault.adapter.read(normalized + BAK_SUFFIX).catch(() => null);
+    if (!(await this.recovery.recoverFromCandidates(normalized))) return { ok: false };
+    const raw = await this.app.vault.adapter.read(normalized).catch(() => null);
     if (!raw || !raw.trim()) return { ok: false };
     let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      return { ok: false };          // 备份也坏了：不拿它覆盖主文件
-    }
-    try {
-      await this.app.vault.adapter.write(normalized, raw);
-    } catch {
-      return { ok: false };          // 写回失败：保持「暂停写入」状态，别让用户以为已恢复
-    }
-    this._ioFailedPaths.delete(normalized);
+    try { parsed = JSON.parse(raw); } catch { return { ok: false }; }
     this._ioNoticed.delete(normalized);
-    const name = normalized.slice(normalized.lastIndexOf('/') + 1);
-    new Notice(
-      `⚠️ ${label}「${name}」上次保存被中断（文件为空），已自动从备份恢复上一版。` +
-        '\n请核对内容是否完整；若需更早版本，可在 Obsidian「设置 → 文件恢复」里查找。',
-    );
+    void label;
     return { ok: true, data: parsed };
   }
 
@@ -899,16 +1192,33 @@ export class VaultStorage {
   async getTypewriterNotes(): Promise<Record<string, unknown>[]> {
     const path = this.typewriterNotesPath();
     if (!(await this.app.vault.adapter.exists(path))) return [];
+    let content: string;
     try {
-      const content = await this.app.vault.adapter.read(path);
-      const parsed: unknown = content ? JSON.parse(content) : [];
-      this._ioFailedPaths.delete(normalizePath(path));
-      return Array.isArray(parsed) ? (parsed as Record<string, unknown>[]) : [];
+      content = await this.app.vault.adapter.read(path);
     } catch {
-      // exists 已确认（上面有短路），所以这里是「存在但读/解析失败」：标记不可写入
-      this._ioFailedPaths.add(normalizePath(path));
+      const revived = await this.reviveArrayDoc(path);
+      if (revived) return revived as Record<string, unknown>[];
+      await this._markIoFailed(path);
       return [];
     }
+    if (!content.trim()) {
+      // 空文件几乎总是「上次写入被中断」：先自愈，绝不当成正常空档并解除 sentinel
+      const revived = await this.reviveArrayDoc(path);
+      if (revived) return revived as Record<string, unknown>[];
+      await this._markIoFailed(path);
+      return [];
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(content);
+    } catch {
+      const revived = await this.reviveArrayDoc(path);
+      if (revived) return revived as Record<string, unknown>[];
+      await this._markIoFailed(path);
+      return [];
+    }
+    await this._unmarkIoFailed(path);
+    return Array.isArray(parsed) ? (parsed as Record<string, unknown>[]) : [];
   }
 
   async putTypewriterNotes(notes: unknown): Promise<void> {
@@ -917,7 +1227,7 @@ export class VaultStorage {
     if (!Array.isArray(notes)) {
       throw new Error(`putTypewriterNotes: payload must be an array, got ${notes == null ? 'null' : typeof notes}`);
     }
-    await this.vaultWrite(this.typewriterNotesPath(), JSON.stringify(notes, null, 2));
+    this.assertWritten(await this.vaultWrite(this.typewriterNotesPath(), JSON.stringify(notes, null, 2)), '便签总档', this.typewriterNotesPath());
   }
 
   // ---- 画中卷·写作档（多组卡片：每组独立文件 + 轻量索引）----
@@ -1014,11 +1324,31 @@ export class VaultStorage {
     this.assertWritten(await this.vaultWrite(path, JSON.stringify(doc, null, 2)), '写作档', path);
   }
 
+  private async softRemove(path: string): Promise<void> {
+    const adapter = this.app.vault.adapter;
+    if (!(await adapter.exists(path))) return;
+    const name = path.slice(path.lastIndexOf('/') + 1);
+    const trash = normalizePath(`${this.basePath}/${TRASH_FOLDER}`);
+    await this.mkdirP(trash);
+    const dest = normalizePath(`${trash}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${name}`);
+    try {
+      if (typeof adapter.rename === 'function') {
+        await adapter.rename(path, dest);
+        return;
+      }
+    } catch { /* 回退到「先复制再删」 */ }
+    const content = await adapter.read(path).catch(() => null);
+    if (content !== null && content.trim()) await this.atomicWriteText(dest, content);
+    await adapter.remove(path);
+  }
+
+  /** 公共软删除入口（供 AppAPI file:delete 复用）：移入 _trash 而非永久删除 */
+  async softDelete(path: string): Promise<void> {
+    await this.softRemove(normalizePath(path));
+  }
+
   async deleteTypewriterWritingDoc(id: string): Promise<void> {
-    const path = await this.typewriterWritingDocPath(id);
-    if (await this.app.vault.adapter.exists(path)) {
-      await this.app.vault.adapter.remove(path);
-    }
+    await this.softRemove(await this.typewriterWritingDocPath(id));
   }
 
   // ---- 画中卷·思维子弹（多组导图：每组独立文件 + 轻量索引）----
@@ -1046,10 +1376,7 @@ export class VaultStorage {
   }
 
   async deleteTypewriterMindmapDoc(id: string): Promise<void> {
-    const path = this.typewriterMindmapDocPath(id);
-    if (await this.app.vault.adapter.exists(path)) {
-      await this.app.vault.adapter.remove(path);
-    }
+    await this.softRemove(this.typewriterMindmapDocPath(id));
   }
 
   // 便签组文档：每组独立文件，索引(轻量)放 settings.json（与写作/导图同构）
@@ -1071,10 +1398,7 @@ export class VaultStorage {
     this.assertWritten(await this.vaultWrite(path, JSON.stringify(doc, null, 2)), '便签档', path);
   }
   async deleteTypewriterNotesDoc(id: string): Promise<void> {
-    const path = this.typewriterNotesDocPath(id);
-    if (await this.app.vault.adapter.exists(path)) {
-      await this.app.vault.adapter.remove(path);
-    }
+    await this.softRemove(this.typewriterNotesDocPath(id));
   }
 
   async getPlansIndex(): Promise<Record<string, string[]>> {
@@ -1091,7 +1415,7 @@ export class VaultStorage {
   }
 
   async putPlansIndex(map: Record<string, string[]>): Promise<void> {
-    await this.vaultWrite(this.plansIndexPath(), JSON.stringify(map, null, 2));
+    this.assertWritten(await this.vaultWrite(this.plansIndexPath(), JSON.stringify(map, null, 2)), '规划索引', this.plansIndexPath());
   }
 
   // ---- 设置 (settings) ----
@@ -1100,124 +1424,106 @@ export class VaultStorage {
     return normalizePath(`${this.basePath}/settings.json`);
   }
 
+  /**
+   * 三档组索引从全局 settings.json 拆为独立文件：任一索引损坏/写入中断
+   * 只影响该档，不会像 2026-12-28 那样一次设置竞态连坐三档。
+   */
+  private indexPathOf(key: string): string | null {
+    const map: Record<string, string> = {
+      'typewriter:notes-index': 'typewriter-notes-index.json',
+      'typewriter:writing-index': 'typewriter-writing-index.json',
+      'typewriter:mindmap-index': 'typewriter-mindmap-index.json',
+    };
+    const name = map[key];
+    return name ? normalizePath(`${this.basePath}/${name}`) : null;
+  }
+
+  /** 串行执行 settings/index 的读-改-写（含读），全实例共享一条队列，杜绝跨实例并发覆盖 */
+  private _enqueueSettings<T>(fn: () => Promise<T>): Promise<T> {
+    const next = VaultStorage._settingsChain.then(fn, fn);
+    VaultStorage._settingsChain = next.catch(() => {});
+    return next;
+  }
+
+  /** 读独立索引；首次自动从 settings.json 旧键迁移并清掉旧键 */
+  private async _readIndex(key: string, indexPath: string): Promise<unknown> {
+    const parsed = await this.readJsonFile(indexPath, '组索引');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    const legacy = await this.getAllSettings();
+    const val = legacy[key];
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      this.assertWritten(await this.vaultWrite(indexPath, JSON.stringify(val, null, 2)), '组索引', indexPath);
+      // 迁移成功后清掉 settings.json 里的旧键，避免双写分歧
+      const path = this.settingsPath();
+      const cur = await this.app.vault.adapter.read(path).catch(() => null);
+      if (cur && cur.trim()) {
+        try {
+          const obj: unknown = JSON.parse(cur);
+          if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+            const base = obj as Record<string, unknown>;
+            if (key in base) {
+              delete base[key];
+              this.assertWritten(await this.vaultWrite(path, JSON.stringify(base, null, 2)), '设置', path);
+            }
+          }
+        } catch { /* 损坏已由 getAllSettings 隔离，不动 */ }
+      }
+      return val;
+    }
+    return null;
+  }
+
   async getSetting(key: string): Promise<unknown> {
+    const idxPath = this.indexPathOf(key);
+    if (idxPath) return this._enqueueSettings(() => this._readIndex(key, idxPath));
     const settings = await this.getAllSettings();
     return settings[key] ?? null;
   }
 
+  /**
+   * 统一设置写入：全部收口到 vaultWrite（空内容拒写 / 读失败暂停 / .bak 滚动备份 / 写后校验），
+   * 并在内存队列里串行化「读盘 → 合并 → 整体写」，不再使用 app.vault.process 的
+   * 截断回调（历史上多次在此处把整份 settings.json 抹成单键）。
+   * 三档组索引另存独立文件，写索引时完全不碰 settings.json。
+   */
   async putSetting(key: string, value: unknown): Promise<void> {
-    const path = normalizePath(this.settingsPath());
-
-    // 盘上内容损坏时绝不能照旧写入 —— 两个分支都算：
-    //   · TFile 分支：旧实现在 process 回调里把损坏当空对象 → 写入 {key: value}，
-    //     把「其它所有设置键」一起抹掉（主题 / 音源 / 市场安装记录全没）；
-    //   · 非 TFile 分支：走 vaultWrite 整体替换 → 同样抹掉。
-    // 统一先隔离留档，再按全新文件重建这一个键。
-    const cur = await this.app.vault.adapter.read(path).catch(() => null);
-    if (cur !== null && cur.trim()) {
-      let ok = false;
-      try {
-        const p: unknown = JSON.parse(cur);
-        ok = !!p && typeof p === 'object' && !Array.isArray(p);
-      } catch { ok = false; }
-      if (!ok) {
-        await this.quarantineCorruptFile(path, cur, '设置');
-        await this.vaultWrite(path, JSON.stringify({ [key]: value }, null, 2));
-        return;
-      }
-    }
-
-    const abstract = this.app.vault.getAbstractFileByPath(path);
-    if (abstract instanceof TFile) {
-      // vault.process 原子 read-modify-write，杜绝竞态丢数据
-      await this.app.vault.process(abstract, (data) => {
-        let settings: Record<string, unknown> = {};
-        if (data && data.trim()) {
-          try {
-            settings = JSON.parse(data) as Record<string, unknown>;
-          } catch {
-            // 损坏的 settings.json：以空对象为基准继续，避免抛错中断且不丢旧盘（process 失败不写）
-            settings = {};
-          }
-        }
-        settings[key] = value;
-        return JSON.stringify(settings, null, 2);
-      });
-    } else {
-      // 非 TFile（缓存未命中：同步工具刚替换文件 / 冷启动索引未完成 / 外部覆盖）：
-      // 盘上内容其实已经读在 cur 里，必须基于它合并，而不是只写这一个键 ——
-      // 否则整个 settings.json（主题动效、显示调色、市场安装记录、年度目标…）
-      // 会被这一条覆盖成一个键，且此处没有隔离留档可捞。
-      // 与 putSettings 的非 TFile 分支保持一致（59572ba 修了那一处，漏了这一处）。
-      let base: Record<string, unknown> = {};
-      if (cur && cur.trim()) {
-        try {
-          const parsed: unknown = JSON.parse(cur);
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            base = parsed as Record<string, unknown>;
-          }
-        } catch { base = {}; }
-      }
-      base[key] = value;
-      await this.vaultWrite(path, JSON.stringify(base, null, 2));
-    }
+    return this.putSettings({ [key]: value });
   }
 
-  /**
-   * 批量写设置：**一次读 + 一次原子写**。
-   *
-   * 用途：切换布局时 layoutMode 与 displayWidth 成对写入；若各自调用 putSetting，
-   * 就是 2×(读整份 settings.json + 解析 + 原子写回)。批量接口把这类"成对写入"压到 1 次全量读写。
-   * 损坏文件沿用与 putSetting 相同的隔离重建策略。
-   */
   async putSettings(values: Record<string, unknown>): Promise<void> {
     const entries = Object.entries(values || {});
     if (entries.length === 0) return;
-    const path = normalizePath(this.settingsPath());
-
-    const cur = await this.app.vault.adapter.read(path).catch(() => null);
-    if (cur !== null && cur.trim()) {
-      let ok = false;
-      try {
-        const p: unknown = JSON.parse(cur);
-        ok = !!p && typeof p === 'object' && !Array.isArray(p);
-      } catch { ok = false; }
-      if (!ok) {
-        await this.quarantineCorruptFile(path, cur, '设置');
-        await this.vaultWrite(path, JSON.stringify(Object.fromEntries(entries), null, 2));
-        return;
+    await this._enqueueSettings(async () => {
+      const settingsFile = this.settingsPath();
+      const indexEntries = entries.filter(([k]) => !!this.indexPathOf(k));
+      const normalEntries = entries.filter(([k]) => !this.indexPathOf(k));
+      for (const [k, v] of indexEntries) {
+        const p = this.indexPathOf(k)!;
+        this.assertWritten(await this.vaultWrite(p, JSON.stringify(v, null, 2)), '组索引', p);
       }
-    }
-
-    const abstract = this.app.vault.getAbstractFileByPath(path);
-    if (abstract instanceof TFile) {
-      await this.app.vault.process(abstract, (data) => {
-        let settings: Record<string, unknown> = {};
-        if (data && data.trim()) {
-          try {
-            settings = JSON.parse(data) as Record<string, unknown>;
-          } catch {
-            settings = {};
+      if (!normalEntries.length) return;
+      const cur = await this.app.vault.adapter.read(settingsFile).catch(() => null);
+      if (await this._guardUnreadableExisting(settingsFile, cur)) {
+        throw new Error('设置文件读取失败，已暂停写入以防覆盖其它设置');
+      }
+      let base: Record<string, unknown> = {};
+      if (cur !== null && cur.trim()) {
+        try {
+          const p: unknown = JSON.parse(cur);
+          if (p && typeof p === 'object' && !Array.isArray(p)) {
+            base = p as Record<string, unknown>;
+          } else {
+            throw new Error('settings not plain object');
           }
+        } catch {
+          const quarantined = await this.quarantineCorruptFile(settingsFile, cur, '设置');
+          if (!quarantined) throw new Error('设置文件损坏且隔离备份失败，已暂停写入以防覆盖');
+          base = {};
         }
-        for (const [k, v] of entries) settings[k] = v;
-        return JSON.stringify(settings, null, 2);
-      });
-      return;
-    }
-
-    // 非 TFile：保留盘上已有内容后整体写入
-    let base: Record<string, unknown> = {};
-    if (cur && cur.trim()) {
-      try {
-        const parsed: unknown = JSON.parse(cur);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          base = parsed as Record<string, unknown>;
-        }
-      } catch { base = {}; }
-    }
-    for (const [k, v] of entries) base[k] = v;
-    await this.vaultWrite(path, JSON.stringify(base, null, 2));
+      }
+      for (const [k, v] of normalEntries) base[k] = v;
+      this.assertWritten(await this.vaultWrite(settingsFile, JSON.stringify(base, null, 2)), '设置', settingsFile);
+    });
   }
 
   async getAllSettings(): Promise<AppSettings> {
@@ -1262,7 +1568,7 @@ export class VaultStorage {
 
   async putPurchaseHistory(data: PurchaseHistory): Promise<void> {
     const path = this.purchaseHistoryPath();
-    await this.vaultWrite(path, JSON.stringify(data, null, 2));
+    this.assertWritten(await this.vaultWrite(path, JSON.stringify(data, null, 2)), '购买历史', path);
   }
 
   // ---- 收入历史 (income-history.json) ----
@@ -1282,7 +1588,7 @@ export class VaultStorage {
 
   async putIncomeHistory(data: IncomeHistory): Promise<void> {
     const path = this.incomeHistoryPath();
-    await this.vaultWrite(path, JSON.stringify(data, null, 2));
+    this.assertWritten(await this.vaultWrite(path, JSON.stringify(data, null, 2)), '收入历史', path);
   }
 
   // ---- 导出/导入 ----
@@ -1410,7 +1716,7 @@ export class VaultStorage {
       } else {
         toWrite = incoming;
       }
-      await this.vaultWrite(this.settingsPath(), JSON.stringify(toWrite, null, 2));
+      this.assertWritten(await this.vaultWrite(this.settingsPath(), JSON.stringify(toWrite, null, 2)), '设置', this.settingsPath());
     }
 
     if (record.purchaseHistory !== undefined) {
@@ -1533,7 +1839,7 @@ export class VaultStorage {
   async putCustomTemplate(t: CustomTemplate): Promise<void> {
     await this.ensureDir('templates');
     const front = ['---', stringifyYaml(t), '---', '', `# ${t.name}`, '', t.desc || '', ''].join('\n');
-    await this.vaultWrite(this.templatePath(t.id), front);
+    this.assertWritten(await this.vaultWrite(this.templatePath(t.id), front), '自定义模板', this.templatePath(t.id));
   }
 
   /** 删除一个自定义模板 */

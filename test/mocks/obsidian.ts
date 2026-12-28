@@ -90,6 +90,13 @@ export class MemoryAdapter {
     this.store.set(normalizePath(p), content);
   }
 
+  async rename(from: string, to: string): Promise<void> {
+    const src = normalizePath(from), dst = normalizePath(to);
+    if (!this.store.has(src)) throw new Error('File not found: ' + src);
+    this.store.set(dst, this.store.get(src)!);
+    this.store.delete(src);
+  }
+
   async remove(p: string): Promise<void> {
     const n = normalizePath(p);
     this.store.delete(n);
@@ -120,14 +127,23 @@ export class MemoryAdapter {
     const n = normalizePath(p);
     const files: string[] = [];
     const folders: string[] = [];
-    for (const k of this.store.keys()) {
-      if (k === n) continue;
-      if (k.startsWith(n + '/')) {
-        const rest = k.slice(n.length + 1);
-        if (rest.includes('/')) folders.push(rest.split('/')[0]);
-        else files.push(k);
+      for (const k of this.store.keys()) {
+        if (k === n) continue;
+        const v = this.store.get(k);
+        if (v === '__dir__') {
+          if (!k.startsWith(n + '/')) continue;
+          const rest = k.slice(n.length + 1);
+          // 对齐真实 Obsidian DataAdapter.list()：folders 返回完整 vault 相对路径（与 files 同形态），
+          // 而不是目录名；这样测试才能暴露「把 folders 当目录名拼接」的路径 bug。
+          if (!rest.includes('/')) folders.push(k);
+          continue;
+        }
+        if (k.startsWith(n + '/')) {
+          const rest = k.slice(n.length + 1);
+          if (rest.includes('/')) folders.push(normalizePath(`${n}/${rest.split('/')[0]}`));
+          else files.push(k);
+        }
       }
-    }
     return { files, folders: [...new Set(folders)] };
   }
 
@@ -135,6 +151,16 @@ export class MemoryAdapter {
   snapshot(): Record<string, string> {
     return Object.fromEntries(this.store.entries());
   }
+}
+
+export class Plugin {
+  app: any;
+  manifest: any;
+  constructor(app?: any, manifest?: any) { this.app = app; this.manifest = manifest; }
+  async loadData(): Promise<unknown> { return null; }
+  async saveData(_data: unknown): Promise<void> {}
+  registerInterval(id: number): number { return id; }
+  registerEvent(_ref: unknown): void {}
 }
 
 /** 最小 Modal 桩：仅保存 app，contentEl 提供无副作用的 DOM 方法 */
@@ -161,7 +187,10 @@ export class Modal {
 
 /** 最小 Notice 桩 */
 export class Notice {
-  constructor(_message?: string) {}
+  /** 测试辅助：记录弹窗文案，便于断言去重与提示内容 */
+  static messages: string[] = [];
+  constructor(message?: string) { Notice.messages.push(message || ''); }
+  static reset(): void { Notice.messages = []; }
 }
 
 /** App 类型桩（值导入场景下仅占位） */

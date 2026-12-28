@@ -76,6 +76,7 @@ import { PAPERS, PAPER_LABELS, PAPER_FEEDBACK, PAPER_TITLES } from './twConfig.j
 import { LEVELS, LEVEL_LABELS, LEVEL_FEEDBACK, LEVEL_GROUPS, LEVEL_LADDER } from './twConfig.js';
 import { rankNotes, excerpt } from '../../utils/cardSearch.js';
 import { prepareImport } from '../../utils/noteImport.js';
+import { DragKernel } from '../../services/DragKernel.js';
 
 // 剪贴板自定义类型（与 mindmapFeature 同字面量）：同类型组间保真；跨档只用 text/plain
 const BOARD_MIME = 'application/x-bamboo-outline';
@@ -162,6 +163,15 @@ const TW_LIGHT_LAMP_DEFAULT = {
   reach: 100,
   softness: 30,
 };
+
+/** 灯体有效宽度与发光口：按视口 72vw 收敛，保证宽灯在窄面板不与光锥倒挂。 */
+function twLampGeom(p) {
+  const vw = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1200;
+  const lampW = Math.min(p.width, vw * 0.72);
+  const mouth = Math.max(0, lampW - 44);
+  return { lampW, mouth, topHalf: mouth / 2 };
+}
+
 const TW_PAPER_MULTI_LIMIT = 24;
 const TW_LIGHT_PAPER_DEFAULT = {
   intensity: 42,
@@ -336,6 +346,7 @@ export const TypewriterFeature = {
     this._bindInput();
     this._bindThemeSwitch();
     this._bindZenSwitch();
+    this._bindBrandForm();
     if (typeof PrivacyMode !== 'undefined') PrivacyMode.markText();
     // 对齐原版：打开即聚焦输入框，便于直接键入
     if (this._input) this._input.focus();
@@ -349,6 +360,9 @@ export const TypewriterFeature = {
       await this._materialMarket.reloadStickers();
     }
     this._flushPendingPrint();   // 恢复期按过回车 → 现在补打（文本仍在输入框，不会丢）
+    if (this._materialMarket && this._materialMarket._stylesReady) {
+      await this._materialMarket._stylesReady;
+    }
     this._bindFlushGuards();   // 落盘兜底：页面隐藏/卸载前 flush 防抖窗口内未落盘的编辑
     this._bindFileDropGuards();   // 拖入图片：画布委托插入 + 整页防「拖文件=导航」
     this._bindBoardClipboard();   // 剪贴板跨档复制粘贴（画布 Ctrl+C/V，输入框内不受影响）
@@ -531,9 +545,18 @@ export const TypewriterFeature = {
     // tw-mode-notes / tw-mode-write 作用域后，首屏才不会丢样式（切档时由 setMode 负责）。
     this._refreshModeScope();
     this._observeScale();
+    this._bindResizeHandles();
+    this._bindFloatDrag();
+    this._loadFreeFormSize();
+    this._loadFloatMode();
     // 视口剔除（P8）：画布尺寸变化即重算挂载（离屏卡卸载、进屏卡重建）
     if (typeof ResizeObserver !== 'undefined' && this._canvas) {
-      this._cullRo = new ResizeObserver(() => this._scheduleCull());
+      this._cullRo = new ResizeObserver(() => {
+        // 手动塑形时 .tw-beeper 高度变化会挤压 .tw-canvas；拖拽途中不做剔除，
+        // 避免便签（及其依附贴纸）被临时卸载/重建；松手后统一补一次剔除收敛。
+        if (this._case && this._case.classList.contains('tw-resizing')) return;
+        this._scheduleCull();
+      });
       this._cullRo.observe(this._canvas);
     }
     this._mountZoomUI();
@@ -613,15 +636,15 @@ export const TypewriterFeature = {
       getView: () => ctrl._canvasOffset,
       setView: (v) => CanvasViewport.set({ state: ctrl._state, ctrl }, v.x, v.y, v.scale),
       // 以「可见视口中心」为焦点缩放（点按钮没有光标位置，中心缩放最符合预期）。
-      // 焦点必须取画布「布局盒」中心（CanvasViewport.viewportCenter），不能用
+      // 焦点取窗口几何中心（CanvasViewport.viewportCenter 传层根），不能用
       // canvas.getBoundingClientRect() 的中心——后者随平移 tx/ty 漂移，会让内容「放大即跑位」。
       zoomAtCenter: (f) => {
-        const p = CanvasViewport.viewportCenter(ctrl._canvas, ctrl._canvasOffset);
+        const p = CanvasViewport.viewportCenter(ctrl._canvas, ctrl._canvasOffset, ctrl._el);
         if (!p) return;
         CanvasViewport.zoomAt({ state: ctrl._state, ctrl }, p.x, p.y, f);
       },
       reset: () => {
-        const p = CanvasViewport.viewportCenter(ctrl._canvas, ctrl._canvasOffset);
+        const p = CanvasViewport.viewportCenter(ctrl._canvas, ctrl._canvasOffset, ctrl._el);
         if (!p) return;
         // 保持视口中心的内容不动，仅把缩放比归位 100%
         CanvasViewport.zoomAt({ state: ctrl._state, ctrl }, p.x, p.y, 1 / CanvasViewport.getScale(ctrl));
@@ -656,6 +679,9 @@ export const TypewriterFeature = {
       isSnapGridActive: () => !!ctrl._snapGrid,
       onSnapObjects: () => ctrl._toggleSnapObjects(),
       isSnapObjectsActive: () => !!ctrl._snapObjects,
+      // 机身浮动模式（默认关）：显式开启后机身视口层可拖动移位；关闭自动归位
+      onFloat: () => ctrl._toggleFloatMode(),
+      isFloatActive: () => !!ctrl._floatMode,
       // 光效（三档共用）：打开顶光/底光参数浮层；isLightOn 供按钮高亮
       onLight: () => ctrl._toggleLightPanel(),
       isLightOn: () => ctrl._isLightOn(),
@@ -702,6 +728,7 @@ export const TypewriterFeature = {
     this._lightLamp = lightLamp;
     this._onLampResize = () => {
       if (this._light && this._light.mode === 'lamp') {
+        this._applyLight();
         this._syncLampDim();
         this._syncLampCone();
       }
@@ -862,12 +889,12 @@ export const TypewriterFeature = {
     } catch (_) { /* 忽略 */ }
   },
 
-  // ===================== 磁吸网格（便签档专属，默认关） =====================
+  // ===================== 磁吸网格（便签/写作两档，默认关） =====================
 
   /** 独立开关：只改偏好 + 点亮缩放条按钮，不碰卡片数据；无临时禁用快捷键。 */
   _toggleSnapGrid() {
     this._snapGrid = !this._snapGrid;
-    if (this._zoomUI && typeof this._zoomUI.sync === 'function') this._zoomUI.sync();
+    this._syncZoomUI();
     this._persistSnapGrid();
     this._showScreenMsg(this._snapGrid ? '磁吸网格已开启：拖拽吸附到 24px 网格' : '磁吸网格已关闭', 1200);
   },
@@ -885,7 +912,7 @@ export const TypewriterFeature = {
     try {
       const v = await sm.getSetting('typewriter:snapGrid');
       this._snapGrid = v === true;
-      if (this._zoomUI && typeof this._zoomUI.sync === 'function') this._zoomUI.sync();
+      this._syncZoomUI();
     } catch (_) { /* 忽略 */ }
   },
 
@@ -895,7 +922,7 @@ export const TypewriterFeature = {
   _toggleSnapObjects() {
     this._snapObjects = !this._snapObjects;
     if (!this._snapObjects) this._hideSnapGuides();
-    if (this._zoomUI && typeof this._zoomUI.sync === 'function') this._zoomUI.sync();
+    this._syncZoomUI();
     this._persistSnapObjects();
     this._showScreenMsg(this._snapObjects ? '对齐物体已开启：拖拽靠近其它卡片时显示参考线' : '对齐物体已关闭', 1200);
   },
@@ -913,7 +940,7 @@ export const TypewriterFeature = {
     try {
       const v = await sm.getSetting('typewriter:snapObjects');
       this._snapObjects = v === true;
-      if (this._zoomUI && typeof this._zoomUI.sync === 'function') this._zoomUI.sync();
+      this._syncZoomUI();
     } catch (_) { /* 忽略 */ }
   },
 
@@ -930,9 +957,19 @@ export const TypewriterFeature = {
       this._snapGuidesEl = svg;
     }
     svg.style.zIndex = String(typeof this._selOverlayZ === 'function' ? this._selOverlayZ() : 9000);
-    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    // 节点复用：每帧只更新属性并摘除多余节点，避免 removeChild/createElementNS 的高频 GC 与 SVG 重排
+    const lines = Array.from(svg.querySelectorAll('line'));
+    const dots = Array.from(svg.querySelectorAll('circle'));
+    let li = 0, di = 0;
     guides.forEach((g) => {
-      const line = document.createElementNS(NS, 'line');
+      let line = lines[li];
+      if (!line) {
+        line = document.createElementNS(NS, 'line');
+        svg.appendChild(line);
+      } else if (!line.parentNode) {
+        svg.appendChild(line);
+      }
+      li++;
       if (g.axis === 'x') {
         line.setAttribute('x1', g.coord); line.setAttribute('x2', g.coord);
         line.setAttribute('y1', g.from); line.setAttribute('y2', g.to);
@@ -940,13 +977,20 @@ export const TypewriterFeature = {
         line.setAttribute('x1', g.from); line.setAttribute('x2', g.to);
         line.setAttribute('y1', g.coord); line.setAttribute('y2', g.coord);
       }
-      svg.appendChild(line);
       (g.points || []).forEach((p) => {
-        const dot = document.createElementNS(NS, 'circle');
+        let dot = dots[di];
+        if (!dot) {
+          dot = document.createElementNS(NS, 'circle');
+          svg.appendChild(dot);
+        } else if (!dot.parentNode) {
+          svg.appendChild(dot);
+        }
+        di++;
         dot.setAttribute('cx', p.x); dot.setAttribute('cy', p.y); dot.setAttribute('r', '4');
-        svg.appendChild(dot);
       });
     });
+    while (li < lines.length) { const extra = lines[li++]; if (extra.parentNode) extra.parentNode.removeChild(extra); }
+    while (di < dots.length) { const extra = dots[di++]; if (extra.parentNode) extra.parentNode.removeChild(extra); }
   },
 
   /** 松手 / 取消 / 卸载时清掉参考线，避免残留画布上。 */
@@ -1030,10 +1074,12 @@ export const TypewriterFeature = {
       el.style.setProperty('--tw-lamp-a', coneA.toFixed(3));
       el.style.setProperty('--tw-lamp-glass', (0.85 + t * 0.55).toFixed(2));
       el.style.setProperty('--tw-lamp-dim-a', (p.dim / 100).toFixed(3));
-      el.style.setProperty('--tw-lamp-width', Math.round(p.width) + 'px');
+      const geom = twLampGeom(p);
+      el.style.setProperty('--tw-lamp-width', Math.round(geom.lampW) + 'px');
       el.style.setProperty('--tw-lamp-beam', Math.round(p.beam) + 'deg');
-      el.style.setProperty('--tw-lamp-aperture', Math.round((p.width - 44) / 2) + 'px');
-      el.style.setProperty('--tw-lamp-cone-width', Math.round(360 + p.beam * 9.5) + 'px');
+      el.style.setProperty('--tw-lamp-aperture', Math.round(geom.topHalf) + 'px');
+      el.style.setProperty('--tw-lamp-cone-width',
+        Math.round(Math.max(360 + p.beam * 9.5, geom.mouth * 1.25)) + 'px');
       el.style.setProperty('--tw-lamp-reach', Math.round(p.reach) + 'vh');
       el.style.setProperty('--tw-lamp-soft', Math.round(p.softness * 0.4) + 'px');
       if (typeof this._syncLampDim === 'function') this._syncLampDim();
@@ -1334,7 +1380,7 @@ export const TypewriterFeature = {
           ? (psrc.temp || psrc.tone) : TW_LIGHT_LAMP_DEFAULT.temp,
         color: TW_LIGHT_HEX.test(psrc.color || '') ? psrc.color : TW_LIGHT_LAMP_DEFAULT.color,
         followTheme: typeof psrc.followTheme === 'boolean' ? psrc.followTheme : TW_LIGHT_LAMP_DEFAULT.followTheme,
-        width: clampNum(psrc.width, 120, 420, TW_LIGHT_LAMP_DEFAULT.width),
+        width: clampNum(psrc.width, 120, 1200, TW_LIGHT_LAMP_DEFAULT.width),
         beam: clampNum(psrc.beam, 10, 100, TW_LIGHT_LAMP_DEFAULT.beam),
         reach: clampNum(psrc.reach, 20, 100, TW_LIGHT_LAMP_DEFAULT.reach),
         softness: clampNum(psrc.softness, 0, 100, TW_LIGHT_LAMP_DEFAULT.softness),
@@ -1667,15 +1713,17 @@ export const TypewriterFeature = {
     const path = this._lightLampCone && this._lightLampCone.querySelector('.tw-lamp-cone-path');
     if (!path || !this._light || !this._light.lamp) return;
     const p = this._light.lamp;
+    const geom = twLampGeom(p);
+    const vw = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1200;
     const rect = this._lightLampCone.getBoundingClientRect
       ? this._lightLampCone.getBoundingClientRect() : null;
     const coneW = (rect && rect.width > 2)
       ? rect.width
       : Math.min(
-        (typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1200) * 0.92,
-        360 + p.beam * 9.5
+        vw * 0.92,
+        Math.max(360 + p.beam * 9.5, geom.mouth * 1.25)
       );
-    const topHalf = Math.max(0, (p.width - 44) / 2);
+    const topHalf = geom.topHalf;
     const a = Math.min(49, Math.max(1, topHalf / coneW * 100));
     path.setAttribute('d',
       'M ' + (50 - a).toFixed(2) + ' 0 L ' + (50 + a).toFixed(2) + ' 0 L 100 100 L 0 100 Z');
@@ -1693,13 +1741,15 @@ export const TypewriterFeature = {
     const coneRect = this._lightLampCone ? this._lightLampCone.getBoundingClientRect() : null;
     const hasConeRect = !!(coneRect && coneRect.width > 2 && rootRect.width > 2);
     const computed = typeof getComputedStyle === 'function' ? getComputedStyle(this._el) : null;
+    const geom = twLampGeom(p);
     const coneW = hasConeRect
       ? coneRect.width
       : Math.min(
         w * 0.92,
-        parseFloat(computed && computed.getPropertyValue('--tw-lamp-cone-width')) || (360 + p.beam * 9.5)
+        parseFloat(computed && computed.getPropertyValue('--tw-lamp-cone-width')) ||
+          Math.max(360 + p.beam * 9.5, geom.mouth * 1.25)
       );
-    const topHalf = (p.width - 44) / 2;
+    const topHalf = geom.topHalf;
     const pctX = (px) => px / w * 100;
     const pctY = (px) => px / h * 100;
     // 数值一律到拼接时才格式化：pctX/pctY 若返回 toFixed 字符串，
@@ -1758,7 +1808,7 @@ export const TypewriterFeature = {
         this._lightFollowThemeHtml('lamp', p.followTheme, '独照一隅') +
         colors) +
       this._lightSection('形态',
-        this._lightRow('灯具宽度', 'lamp-width', p.width, 'px', [120, 420, 10]) +
+        this._lightRow('灯具宽度', 'lamp-width', p.width, 'px', [120, 1200, 10]) +
         this._lightRow('光锥角度', 'lamp-beam', p.beam, '°', [10, 100, 1]) +
         this._lightRow('投射距离', 'lamp-reach', p.reach, '%', [20, 100, 5]) +
         this._lightRow('光线柔度', 'lamp-softness', p.softness, '%', [0, 100, 1])) +
@@ -2145,7 +2195,7 @@ export const TypewriterFeature = {
       const key = raw.slice('lamp-'.length);
       const v = Number(range.value);
       const bounds = {
-        intensity: [1, 100], dim: [0, 60], width: [120, 420], beam: [10, 100], reach: [20, 100],
+        intensity: [1, 100], dim: [0, 60], width: [120, 1200], beam: [10, 100], reach: [20, 100],
         softness: [0, 100],
       };
       const pair = bounds[key] || [1, 100];
@@ -2293,21 +2343,23 @@ export const TypewriterFeature = {
     this._el.querySelectorAll('.tw-card-rotate, .tw-card-link').forEach((k) => this._applyKnobSize(k));
   },
 
-  /** 缩放变化后同步缩放控件的百分比显示 */
+  /** 缩放变化后同步两条缩放控件（便签/写作那条 + 导图那条）的百分比与开关高亮 */
   _syncZoomUI() {
     if (this._zoomUI && typeof this._zoomUI.sync === 'function') this._zoomUI.sync();
+    if (typeof MindmapFeature !== 'undefined' && MindmapFeature._zoomUI
+      && typeof MindmapFeature._zoomUI.sync === 'function') MindmapFeature._zoomUI.sync();
   },
 
-  /** 以「可见视口中心」为焦点缩放（键盘/按钮等没有光标位置的入口；焦点须为布局盒中心，见 CanvasViewport.viewportCenter） */
+  /** 以「窗口几何中心」为焦点缩放（键盘/按钮等没有光标位置的入口；见 CanvasViewport.viewportCenter） */
   _zoomByCenter(factor) {
-    const p = CanvasViewport.viewportCenter(this._canvas, this._canvasOffset);
+    const p = CanvasViewport.viewportCenter(this._canvas, this._canvasOffset, this._el);
     if (!p) return;
     CanvasViewport.zoomAt({ state: this._state, ctrl: this }, p.x, p.y, factor);
   },
 
   /** 缩放归位 100%（保持视口中心的内容不动） */
   _zoomReset() {
-    const p = CanvasViewport.viewportCenter(this._canvas, this._canvasOffset);
+    const p = CanvasViewport.viewportCenter(this._canvas, this._canvasOffset, this._el);
     if (!p) return;
     CanvasViewport.zoomAt({ state: this._state, ctrl: this }, p.x, p.y, 1 / CanvasViewport.getScale(this));
   },
@@ -2330,7 +2382,7 @@ export const TypewriterFeature = {
       any = true;
     });
     if (!any) { this._fitNotesToView(); return; }
-    const v = CanvasViewport.fitView(c, { minX, minY, maxX, maxY });
+    const v = CanvasViewport.fitView(c, { minX, minY, maxX, maxY }, { root: this._el });
     CanvasViewport.set({ state: this._state, ctrl: this }, v.x, v.y, v.scale);
   },
 
@@ -2349,7 +2401,7 @@ export const TypewriterFeature = {
       any = true;
     }
     if (!any) { this._recenterNotes(); return; }
-    const v = CanvasViewport.fitView(c, { minX, minY, maxX, maxY });
+    const v = CanvasViewport.fitView(c, { minX, minY, maxX, maxY }, { root: this._el });
     CanvasViewport.set({ state: this._state, ctrl: this }, v.x, v.y, v.scale);
   },
 
@@ -2370,6 +2422,9 @@ export const TypewriterFeature = {
         if (this._ro) this._ro.disconnect();
         return;
       }
+      // 手动塑形拖拽中：每帧写 width/height 已是一次布局，
+      // 不再同帧触发二次 RO 测量 + fontSize/按钮尺寸重写；松手后统一补跑一次。
+      if (this._case.classList.contains('tw-resizing')) return;
       const w = this._case.getBoundingClientRect().width;
       if (!w) return;
       const scale = Math.min(MAX, Math.max(MIN, w / DESIGN));
@@ -2383,15 +2438,18 @@ export const TypewriterFeature = {
         this._lastCaseFontPx = fontPx;
         this._case.style.fontSize = fontPx + 'px';
       }
-      // 把缩放比写进 --tw-scale，供其余 em 尺寸跟随（本环境不支持 cqi）。
-      // 同时写到包裹层 this._el：卡片画布 .tw-canvas 是 .tw-case 的兄弟节点，
-      // 不继承 case 上的变量，必须让根层也持有 --tw-scale，卡片字号才能跟随机身缩放。
+      const manualSquare = this._el.classList.contains('tw-form-square');
+      const freeForm = this._case.classList.contains('tw-free-form');
+      // 把缩放比写进 --tw-scale，供机身内部 em 尺寸跟随（本环境不支持 cqi）。
+      // 自由塑形（.tw-free-form）只改机身外壳，不把 --tw-scale 广播到层根 ——
+      // 层根 --tw-scale 驱动 --tw-card-fs（notes.css:22）、卡片工具钮与旋钮，
+      // 若跟着机身拖拽变化，便签文字会缩放、依附贴纸的像素偏移与卡片错位。
       this._case.style.setProperty('--tw-scale', scale.toFixed(3));
-      this._el.style.setProperty('--tw-scale', scale.toFixed(3));
-      // 窄栏正方形构图：量得机身宽度 ≤400px 时切换（本环境不支持 @container，用 class 触发）
-      this._case.classList.toggle('tw-square', w <= 400);
-      // 根字号一变，所有卡片的 em 尺寸同步变 → 全部几何一次性失效（合帧后统一重测）
-      if (fontChanged) this._invalidateGeoAll();
+      if (!freeForm) this._el.style.setProperty('--tw-scale', scale.toFixed(3));
+      // 窄栏正方形构图：量得机身宽度 ≤400px 时切换；手动方形态（.tw-form-square）下常驻
+      // （本环境不支持 @container，用 class 触发；RO 重算不得把手动方形态冲掉）
+      this._case.classList.toggle('tw-square', !freeForm && (manualSquare || w <= 400));
+      if (fontChanged && !freeForm) this._invalidateGeoAll();
       // 直接给按钮写像素尺寸/字号（inline 优先级最高），彻底绕开 <button> 不继承字号、
       // 以及 calc(var()) 在本环境可能的兼容问题——按钮独立字号，保证球体有足够尺寸呈现光影
       const rbtns = Array.from(this._case.querySelectorAll('.tw-rbtn'));
@@ -2406,23 +2464,26 @@ export const TypewriterFeature = {
         printBtn.style.height = (btnPx * 1.07).toFixed(2) + 'px';
         printBtn.style.fontSize = btnPx.toFixed(2) + 'px';
       }
-      // 卡片悬浮工具条按钮/图标同样内联像素，绕开 calc(var()) 在本环境的兼容问题
-      // （与设备圆钮同策略）：否则 --tw-tools-size 整体失效 → 按钮 width 退回 auto、
-      // 图标尺寸也无从继承，相邻图标间距/点击区会被撑乱。
-      const toolBtns = this._el.querySelectorAll('.tw-card-tools button');
-      toolBtns.forEach((b) => {
-        b.style.width = (20 * scale).toFixed(2) + 'px';
-        b.style.height = (20 * scale).toFixed(2) + 'px';
-      });
-      const toolSvgs = this._el.querySelectorAll('.tw-card-tools svg');
-      toolSvgs.forEach((s) => {
-        s.style.width = (18 * scale).toFixed(2) + 'px';
-        s.style.height = (18 * scale).toFixed(2) + 'px';
-      });
-      // 外围圆钮（旋转/连线）同策略内联像素：两钮必须严格等大，缩放变化时跟随刷新
-      this._el.querySelectorAll('.tw-card-rotate, .tw-card-link').forEach((k) => this._applyKnobSize(k));
+      if (!freeForm) {
+        // 卡片悬浮工具条按钮/图标同样内联像素，绕开 calc(var()) 在本环境的兼容问题
+        // （与设备圆钮同策略）：否则 --tw-tools-size 整体失效 → 按钮 width 退回 auto、
+        // 图标尺寸也无从继承，相邻图标间距/点击区会被撑乱。
+        const toolBtns = this._el.querySelectorAll('.tw-card-tools button');
+        toolBtns.forEach((b) => {
+          b.style.width = (20 * scale).toFixed(2) + 'px';
+          b.style.height = (20 * scale).toFixed(2) + 'px';
+        });
+        const toolSvgs = this._el.querySelectorAll('.tw-card-tools svg');
+        toolSvgs.forEach((s) => {
+          s.style.width = (18 * scale).toFixed(2) + 'px';
+          s.style.height = (18 * scale).toFixed(2) + 'px';
+        });
+        // 外围圆钮（旋转/连线）同策略内联像素：两钮必须严格等大，缩放变化时跟随刷新
+        this._el.querySelectorAll('.tw-card-rotate, .tw-card-link').forEach((k) => this._applyKnobSize(k));
+      }
     };
     apply();
+    this._applyScale = apply;
     if (typeof ResizeObserver !== 'undefined') {
       this._ro = new ResizeObserver(apply);
       this._ro.observe(this._case);
@@ -2481,6 +2542,282 @@ export const TypewriterFeature = {
       sw.title = zen ? '退出全屏：恢复左右侧栏' : '一键全屏：收起左右侧栏';
       sw.setAttribute('aria-label', sw.title);
     }
+  },
+
+  /**
+   * 机身两条独立入口：
+   *  · 点「竹林中国」铭牌（#twBrandCollapse）→ 原地切换长条 ↔ 方形机身；
+   *  · 点机壳空白处 → 幻化为底部中心 76px 玉质太极印，再点太极印展开回当前形态。
+   * 输入框与机身功能键（纸样/字体/排版/打印/旋钮/明暗/全屏）豁免。
+   * 画布/便签与数据链路均不暂停；两种形态/收敛均不持久化（重载即长条）。
+   */
+  _bindBrandForm() {
+    const beeper = this._el && this._el.querySelector('.tw-beeper');
+    const orb = this._el && this._el.querySelector('#twTaijiOrb');
+    if (!beeper || !orb) return;
+    beeper.addEventListener('click', (e) => {
+      const t = e.target;
+      if (!t || typeof t.closest !== 'function') return;
+      // 边缘拖拽 / 机身浮动拖拽（含太极圆）刚结束时不误触发任何点击分支
+      if (Date.now() - (this._lastResizeAt || 0) < 250
+        || Date.now() - (this._lastFloatDragAt || 0) < 250) return;
+      if (t.closest('#twTaijiOrb')) {
+        this._setTypewriterCollapsed(false);
+        if (e.detail > 0) orb.blur();
+        return;
+      }
+      if (this._el.classList.contains('tw-collapsed')) return;
+      if (t.closest('.tw-rh')) return;
+      // 输入框与已有功能键保持各自语义；铭牌单独走方形态切换，不放行到收敛分支
+      if (t.closest('textarea, input, select, button:not(#twBrandCollapse)')) return;
+      if (t.closest('#twBrandCollapse')) {
+        this._setTypewriterSquare(!this._el.classList.contains('tw-form-square'));
+        return;
+      }
+      this._setTypewriterCollapsed(true);
+    });
+  },
+
+  /** 方形态切换：并顺手收起可能开着的浮层，避免形态变化后浮层错位残留 */
+  _setTypewriterSquare(on) {
+    if (!this._el) return;
+    const square = !!on;
+    this._el.classList.toggle('tw-form-square', square);
+    // 点铭牌退出自由尺寸，回到长条 / 窄边方壳两档
+    this._clearFreeFormSize();
+    // 与窄栏自动构图共用同一个 .tw-square 类：圆角、宽度上限、屏幕 flex 全都不另起一套
+    if (this._case) this._case.classList.toggle('tw-square', square);
+    const brand = this._el.querySelector('#twBrandCollapse');
+    if (brand) {
+      brand.setAttribute('aria-pressed', square ? 'true' : 'false');
+      brand.title = square ? '恢复长条机身' : '切换为方形机身';
+      brand.setAttribute('aria-label', brand.title);
+    }
+    if (square) {
+      if (typeof this._closeLightPanel === 'function') this._closeLightPanel();
+      if (typeof MaterialMarket !== 'undefined' && typeof MaterialMarket.close === 'function') {
+        MaterialMarket.close();
+      }
+      if (typeof this._hideDocPanel === 'function') this._hideDocPanel();
+    }
+  },
+
+  /** 机壳空白 → 太极印收敛态切换：不改铭牌的方形态语义，展开即回到收敛前的形态 */
+  _setTypewriterCollapsed(on) {
+    if (!this._el) return;
+    const collapsed = !!on;
+    this._el.classList.toggle('tw-collapsed', collapsed);
+    const orb = this._el.querySelector('#twTaijiOrb');
+    if (orb) {
+      orb.setAttribute('aria-hidden', collapsed ? 'false' : 'true');
+      orb.tabIndex = collapsed ? 0 : -1;
+    }
+    if (collapsed) {
+      if (typeof this._closeLightPanel === 'function') this._closeLightPanel();
+      if (typeof MaterialMarket !== 'undefined' && typeof MaterialMarket.close === 'function') {
+        MaterialMarket.close();
+      }
+      if (typeof this._hideDocPanel === 'function') this._hideDocPanel();
+    }
+  },
+
+  /**
+   * 机壳四边 + 四角自由塑形：贴在外侧的透明把手接管 pointerdown，
+   * 按方向改 .tw-case 的宽高（左上固定、底部由 .tw-beeper 的 margin-top:auto 自然钉住），
+   * 拖动超过 3px 才算塑形、不触发点击收敛；松手把尺寸落盘到 typewriter:formSize。
+   */
+  _bindResizeHandles() {
+    const box = this._el && this._el.querySelector('.tw-resize-handles');
+    if (!box || !this._case) return;
+    DragKernel.bind(box, {
+      // 专用把手无点击语义，首像素即响应，不设阈值
+      threshold: 0,
+      canStart: (e) => !!(e.target && e.target.closest && e.target.closest('.tw-rh')),
+      // 只在按下瞬间读一次几何与视口尺寸，拖拽中零布局读取
+      onStart: (e) => {
+        const rect = this._case.getBoundingClientRect();
+        const rh = e.target.closest('.tw-rh');
+        return {
+          dir: rh.getAttribute('data-dir') || '',
+          w0: rect.width, h0: rect.height,
+          vw: window.innerWidth || 1200, vh: window.innerHeight || 800,
+        };
+      },
+      onDragStart: () => {
+        this._case.classList.add('tw-resizing');
+        this._el.classList.add('tw-dragging');
+      },
+      onFrame: (pt, g) => {
+        const minW = 280, minH = 240;
+        const maxW = Math.max(minW, Math.min(g.vw - 48, 760));
+        const maxH = Math.max(minH, g.vh - 120);
+        let w = g.w0, h = g.h0;
+        if (g.dir.includes('e')) w = g.w0 + (pt.x - g.x0);
+        if (g.dir.includes('w')) w = g.w0 - (pt.x - g.x0);
+        if (g.dir.includes('s')) h = g.h0 + (pt.y - g.y0);
+        if (g.dir.includes('n')) h = g.h0 - (pt.y - g.y0);
+        this._applyFreeFormSize(Math.min(maxW, Math.max(minW, w)), Math.min(maxH, Math.max(minH, h)));
+      },
+      onEnd: (moved) => {
+        if (this._case) this._case.classList.remove('tw-resizing');
+        if (this._el) this._el.classList.remove('tw-dragging');
+        // 拖拽期抑制的 _observeScale 在此补跑一次，刷新机身字号与按钮尺寸
+        if (typeof this._applyScale === 'function') this._applyScale();
+        if (moved && this._case) {
+          this._lastResizeAt = Date.now();
+          this._persistFreeFormSize({
+            w: parseFloat(this._case.style.width),
+            h: parseFloat(this._case.style.height),
+          });
+        }
+        // 拖拽期暂停的画布剔除在松手后收敛一次
+        if (typeof this._scheduleCull === 'function') this._scheduleCull();
+      },
+    });
+  },
+
+  /** 应用自由尺寸：解除 1:1 aspect-ratio 与自动 .tw-square；
+   *  机身内部字号仍由 _observeScale 跟随，但 --tw-scale 不再广播到画布卡片。 */
+  _applyFreeFormSize(w, h) {
+    if (!this._case) return;
+    this._case.classList.remove('tw-square');
+    this._case.classList.add('tw-free-form');
+    this._case.style.width = Math.round(w) + 'px';
+    this._case.style.height = Math.round(h) + 'px';
+  },
+
+  /** 清除自由尺寸（点铭牌复位用），并同步清掉落盘记录 */
+  _clearFreeFormSize() {
+    if (this._case) {
+      this._case.classList.remove('tw-free-form');
+      this._case.style.removeProperty('width');
+      this._case.style.removeProperty('height');
+    }
+    this._persistFreeFormSize(null);
+  },
+
+  async _persistFreeFormSize(size) {
+    const sm = (typeof window !== 'undefined') ? window.storageManager : null;
+    if (!sm || typeof sm.putSetting !== 'function') return;
+    try {
+      await sm.putSetting('typewriter:formSize', size || null);
+    } catch (_) { /* 忽略 */ }
+  },
+
+  async _loadFreeFormSize() {
+    const sm = (typeof window !== 'undefined') ? window.storageManager : null;
+    if (!sm || typeof sm.getSetting !== 'function') return;
+    try {
+      const v = await sm.getSetting('typewriter:formSize');
+      if (v && Number.isFinite(v.w) && Number.isFinite(v.h)) this._applyFreeFormSize(v.w, v.h);
+    } catch (_) { /* 忽略 */ }
+  },
+
+  /** 机身浮动模式（工具栏显式开启，默认关）：视口层 translate，关闭即归位 */
+  _toggleFloatMode() {
+    this._setFloatMode(!this._floatMode);
+  },
+
+  _setFloatMode(on, pos) {
+    if (!this._el) return;
+    this._floatMode = !!on;
+    this._el.classList.toggle('tw-float-mode', this._floatMode);
+    this._el.classList.remove('tw-float-dragging');
+    if (this._floatMode) {
+      this._applyFloatOffset(pos || this._floatPos || { x: 0, y: 0 });
+    } else {
+      this._floatPos = { x: 0, y: 0 };
+      const beeper = this._beeper || (this._beeper = this._el.querySelector('.tw-beeper'));
+      if (beeper) beeper.style.removeProperty('transform');
+    }
+    if (this._zoomUI && typeof this._zoomUI.sync === 'function') this._zoomUI.sync();
+    this._persistFloatState();
+  },
+
+  _applyFloatOffset(pos) {
+    if (!this._el) return;
+    const p = pos || { x: 0, y: 0 };
+    this._floatPos = { x: Math.round(p.x), y: Math.round(p.y) };
+    // 直接写 .tw-beeper 单元素 transform（合成层，零重排）。
+    // 不写层根 CSS 变量：根级自定义属性变动会让整棵画布（数百张卡与贴纸）样式重算。
+    const beeper = this._beeper || (this._beeper = this._el.querySelector('.tw-beeper'));
+    if (beeper) {
+      beeper.style.transform = 'translate3d(' + this._floatPos.x + 'px, ' + this._floatPos.y + 'px, 0)';
+    }
+  },
+
+  /** 纯数学边界钳制（不读 DOM）：至少保留 80×60px 在视口内，geom 由 pointerdown 缓存 */
+  _clampFloatOffset(x, y, g) {
+    const minX = 80 - (g.baseLeft + g.width), maxX = g.vw - 80 - g.baseLeft;
+    const minY = 60 - (g.baseTop + g.height), maxY = g.vh - 60 - g.baseTop;
+    const loX = Math.min(minX, maxX), hiX = Math.max(minX, maxX);
+    const loY = Math.min(minY, maxY), hiY = Math.max(minY, maxY);
+    return {
+      x: Math.min(Math.max(x, loX), hiX),
+      y: Math.min(Math.max(y, loY), hiY),
+    };
+  },
+
+  /** 浮动模式下拖机身空白或收敛态太极圆移动（>3px 算移动、纯点击仍幻化/展开）；
+   *  输入框/功能键/边缘塑形把手豁免。两者共用同一份 --tw-float-x/y 位移。 */
+  _bindFloatDrag() {
+    const caseEl = this._el && this._el.querySelector('.tw-case');
+    const orb = this._el && this._el.querySelector('#twTaijiOrb');
+    if (!caseEl) return;
+    // 仅在 pointerdown 读一次几何，此后每帧只做纯数学 clamp + 一次 CSS 变量写入
+    const geomOf = () => {
+      const beeper = this._el.querySelector('.tw-beeper');
+      const rect = beeper ? beeper.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+      const cur = this._floatPos || { x: 0, y: 0 };
+      return {
+        ox: cur.x, oy: cur.y,
+        baseLeft: rect.left - cur.x, baseTop: rect.top - cur.y,
+        width: rect.width, height: rect.height,
+        vw: window.innerWidth || 1200, vh: window.innerHeight || 800,
+      };
+    };
+    const opts = (isOrb) => ({
+      canStart: (e) => {
+        if (!this._floatMode) return false;
+        const t = e.target;
+        if (!t || typeof t.closest !== 'function') return false;
+        return isOrb || !t.closest('.tw-rh, textarea, input, select, button');
+      },
+      onStart: geomOf,
+      onDragStart: () => this._el.classList.add('tw-dragging'),
+      onFrame: (pt, g) => {
+        this._applyFloatOffset(this._clampFloatOffset(
+          g.ox + (pt.x - g.x0), g.oy + (pt.y - g.y0), g
+        ));
+      },
+      onEnd: (moved) => {
+        if (this._el) this._el.classList.remove('tw-dragging');
+        if (moved) {
+          this._lastFloatDragAt = Date.now();
+          this._persistFloatState();
+        }
+      },
+    });
+    DragKernel.bind(caseEl, opts(false));
+    if (orb) DragKernel.bind(orb, opts(true));
+  },
+
+  /** 单一 KV：开启时存 {x,y}，关闭归位存 null */
+  async _persistFloatState() {
+    const sm = (typeof window !== 'undefined') ? window.storageManager : null;
+    if (!sm || typeof sm.putSetting !== 'function') return;
+    try {
+      await sm.putSetting('typewriter:floatMode', this._floatMode ? (this._floatPos || { x: 0, y: 0 }) : null);
+    } catch (_) { /* 忽略 */ }
+  },
+
+  async _loadFloatMode() {
+    const sm = (typeof window !== 'undefined') ? window.storageManager : null;
+    if (!sm || typeof sm.getSetting !== 'function') return;
+    try {
+      const v = await sm.getSetting('typewriter:floatMode');
+      if (v && Number.isFinite(v.x) && Number.isFinite(v.y)) this._setFloatMode(true, v);
+    } catch (_) { /* 忽略 */ }
   },
 
   /** 当前是否为暗色（与 bridge.js / scrollManager 的 .dark 落点保持一致） */
@@ -4485,14 +4822,23 @@ export const TypewriterFeature = {
       '<button type="button" class="tw-sel-merge" aria-label="合并选中卡片"></button>' +
       // 连线 / 断开是同一个键的两态（选中集未成链=连线，已成链=断开），由 _updateSelBar 切文案
       '<button type="button" class="tw-sel-link" aria-label="按文章顺序连接选中卡片"></button>' +
-      '<button type="button" class="tw-sel-align" aria-label="对齐选中卡片（展开对齐方式菜单）" title="对齐选中卡片：左对齐 / 右对齐 / 顶对齐 / 水平等距 / 垂直等距">对齐 ▾</button>' +
+      '<button type="button" class="tw-sel-align" aria-label="对齐选中卡片（展开对齐方式菜单）" title="对齐选中卡片：左对齐 / 水平居中 / 右对齐 / 顶端对齐 / 垂直居中 / 底端对齐 / 按行排列 / 按列排列 / 按网格排列 / 横向分布 / 纵向分布">对齐 ▾</button>' +
       '<button type="button" class="tw-sel-del" aria-label="删除选中卡片">删除</button>' +
       '<div class="tw-sel-align-menu" role="menu" aria-label="对齐方式">' +
         '<button type="button" role="menuitem" data-align="left">左对齐</button>' +
+        '<button type="button" role="menuitem" data-align="hcenter">水平居中</button>' +
         '<button type="button" role="menuitem" data-align="right">右对齐</button>' +
-        '<button type="button" role="menuitem" data-align="top">顶对齐</button>' +
-        '<button type="button" role="menuitem" data-align="hdistribute">水平等距</button>' +
-        '<button type="button" role="menuitem" data-align="vdistribute">垂直等距</button>' +
+        '<div class="tw-sel-align-sep" role="separator"></div>' +
+        '<button type="button" role="menuitem" data-align="top">顶端对齐</button>' +
+        '<button type="button" role="menuitem" data-align="vcenter">垂直居中</button>' +
+        '<button type="button" role="menuitem" data-align="bottom">底端对齐</button>' +
+        '<div class="tw-sel-align-sep" role="separator"></div>' +
+        '<button type="button" role="menuitem" data-align="row">按行排列</button>' +
+        '<button type="button" role="menuitem" data-align="col">按列排列</button>' +
+        '<button type="button" role="menuitem" data-align="grid">按网格排列</button>' +
+        '<div class="tw-sel-align-sep" role="separator"></div>' +
+        '<button type="button" role="menuitem" data-align="hdistribute">横向分布</button>' +
+        '<button type="button" role="menuitem" data-align="vdistribute">纵向分布</button>' +
       '</div>';
     const mergeBtn = bar.querySelector('.tw-sel-merge');
     const delBtn = bar.querySelector('.tw-sel-del');
@@ -4896,7 +5242,7 @@ export const TypewriterFeature = {
 
   /** 切换纸样：在这张便签上循环 PAPERS。
    *  两处副作用必须一并处理：
-   *   1) 定版纸样（书燕等）字级封顶更低，切过去要把字级夹回新上限；
+   *   1) 定版纸样（市场插画皮肤）字级封顶更低，切过去要把字级夹回新上限；
    *   2) 纸样会改变卡片尺寸/比例，连线端点要重算。 */
     _bindPaperSwitch(card) { return CardViewManager.bindPaperSwitch({ state: this._state, ctrl: this }, card); },
 
@@ -4992,7 +5338,7 @@ export const TypewriterFeature = {
    *  （压过便签的纸样样式，见 notes.css 的 .tw-mode-write 段落）。 */
     _refreshModeScope() { return ModeController.refreshModeScope({ state: this._state, ctrl: this }); },
 
-  /** 字级档位上限：定版纸样（书燕）的文本区是按百分比预留的、纸面高度固定，
+  /** 字级档位上限：定版纸样（市场插画皮肤）的文本区是按百分比预留的、纸面高度固定，
       字放太大撑出留白区会破坏版式，故封顶「很大 140%」（文本区已加 overflow 兜底）；
       流式纸样字变大纸自然变长，可一路到最大档。 */
     _maxFontIdx(paper) { return CardViewManager.maxFontIdx({ state: this._state, ctrl: this }, paper); },

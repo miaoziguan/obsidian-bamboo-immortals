@@ -1,6 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import { createMockApp } from '../../../test/mocks/obsidian';
 import { VaultStorage } from '../VaultStorage';
+import { AutoRecovery } from '../AutoRecovery';
 
 /**
  * 写前滚动备份 + 空文件自愈（数据安全）。
@@ -24,10 +25,19 @@ const docOf = (text: string) => ({
   canvasOffset: null,
 });
 
+/** 每个用例的 mock app 独立，注入指向同一适配器的自动恢复器 */
+const makeStorage = () => {
+  const mock = createMockApp();
+  const storage = new VaultStorage(mock.app as any, 'bamboo-review');
+  VaultStorage.setGlobalRecovery(new AutoRecovery(storage));
+  return { mock, storage };
+};
+
 describe('写前滚动备份', () => {
+  afterEach(() => VaultStorage.setGlobalRecovery(null));
+
   it('覆盖已有文件时，把上一版内容留到 .bak', async () => {
-    const mock = createMockApp();
-    const storage = new VaultStorage(mock.app as any, 'bamboo-review');
+    const { mock, storage } = makeStorage();
     await mock.adapter.mkdir('bamboo-review/typewriter-writing');
 
     await storage.putTypewriterWritingDoc('w1', docOf('第一版'));
@@ -41,8 +51,7 @@ describe('写前滚动备份', () => {
   });
 
   it('当前内容为空时不写 .bak —— 否则 0 字节会覆盖掉唯一的好备份', async () => {
-    const mock = createMockApp();
-    const storage = new VaultStorage(mock.app as any, 'bamboo-review');
+    const { mock, storage } = makeStorage();
     await mock.adapter.mkdir('bamboo-review/typewriter-writing');
 
     // 先攒一份有效备份
@@ -58,9 +67,8 @@ describe('写前滚动备份', () => {
     expect(await mock.adapter.read(BAK_PATH)).toBe(goodBak);
   });
 
-  it('超过大小上限的文件不备份（避免大档翻倍 IO）', async () => {
-    const mock = createMockApp();
-    const storage = new VaultStorage(mock.app as any, 'bamboo-review');
+  it('超过 64KB 的大档同样备份（安全优先，取消大小跳过阈值）', async () => {
+    const { mock, storage } = makeStorage();
     await mock.adapter.mkdir('bamboo-review/typewriter-writing');
 
     await storage.putTypewriterWritingDoc('w1', docOf('小档'));
@@ -69,14 +77,13 @@ describe('写前滚动备份', () => {
     await mock.adapter.remove(BAK_PATH);
     await storage.putTypewriterWritingDoc('w1', docOf('之后'));
 
-    expect(await mock.adapter.exists(BAK_PATH)).toBe(false);
+    expect(await mock.adapter.exists(BAK_PATH)).toBe(true);
   });
 });
 
 describe('空文件自愈（读到 0 字节 + .bak 有效）', () => {
   it('自动用 .bak 写回主文件，并返回恢复后的数据', async () => {
-    const mock = createMockApp();
-    const storage = new VaultStorage(mock.app as any, 'bamboo-review');
+    const { mock, storage } = makeStorage();
     await mock.adapter.mkdir('bamboo-review/typewriter-writing');
 
     const saved = JSON.stringify(docOf('被中断前的最后一版'), null, 2);
@@ -92,8 +99,7 @@ describe('空文件自愈（读到 0 字节 + .bak 有效）', () => {
   });
 
   it('自愈之后可以继续保存（暂停写入标记被解除）', async () => {
-    const mock = createMockApp();
-    const storage = new VaultStorage(mock.app as any, 'bamboo-review');
+    const { mock, storage } = makeStorage();
     await mock.adapter.mkdir('bamboo-review/typewriter-writing');
     await mock.adapter.write(BAK_PATH, JSON.stringify(docOf('旧版')));
     await mock.adapter.write(DOC_PATH, '');
@@ -105,8 +111,7 @@ describe('空文件自愈（读到 0 字节 + .bak 有效）', () => {
   });
 
   it('.bak 也损坏时不硬来：返回 null，并保持「暂停写入」防止覆盖', async () => {
-    const mock = createMockApp();
-    const storage = new VaultStorage(mock.app as any, 'bamboo-review');
+    const { mock, storage } = makeStorage();
     await mock.adapter.mkdir('bamboo-review/typewriter-writing');
     await mock.adapter.write(BAK_PATH, '{ 坏掉的备份');
     await mock.adapter.write(DOC_PATH, '');
@@ -119,8 +124,7 @@ describe('空文件自愈（读到 0 字节 + .bak 有效）', () => {
   });
 
   it('没有 .bak 时保持原行为：返回 null + 暂停写入（不谎报恢复）', async () => {
-    const mock = createMockApp();
-    const storage = new VaultStorage(mock.app as any, 'bamboo-review');
+    const { mock, storage } = makeStorage();
     await mock.adapter.mkdir('bamboo-review/typewriter-writing');
     await mock.adapter.write(DOC_PATH, '');
 
@@ -130,18 +134,17 @@ describe('空文件自愈（读到 0 字节 + .bak 有效）', () => {
     ).rejects.toThrow(/写入被暂停/);
   });
 
-  it('恢复只认「主文件为空」：非空但解析失败仍走隔离留档，不用备份顶替', async () => {
-    const mock = createMockApp();
-    const storage = new VaultStorage(mock.app as any, 'bamboo-review');
+  it('非空但解析失败时自动从 .bak 恢复（无感自愈），损坏现场自动留档', async () => {
+    const { mock, storage } = makeStorage();
     await mock.adapter.mkdir('bamboo-review/typewriter-writing');
 
-    await mock.adapter.write(BAK_PATH, JSON.stringify(docOf('备份的旧版')));
+    const saved = JSON.stringify(docOf('备份的旧版'));
+    await mock.adapter.write(BAK_PATH, saved);
     const broken = '{ "version": 2, "notes": [ 截断';
     await mock.adapter.write(DOC_PATH, broken);
 
-    expect(await storage.getTypewriterWritingDoc('w1')).toBeNull();
-    // 原文件一字不改（可能比备份更新），只留 .corrupt 备份
-    expect(await mock.adapter.read(DOC_PATH)).toBe(broken);
+    expect(await storage.getTypewriterWritingDoc('w1')).toEqual(docOf('备份的旧版'));
+    expect(await mock.adapter.read(DOC_PATH)).toBe(saved);
     const corrupt = Object.keys(mock.adapter.snapshot()).find((k) => k.includes('.corrupt-'));
     expect(corrupt).toBeTruthy();
   });

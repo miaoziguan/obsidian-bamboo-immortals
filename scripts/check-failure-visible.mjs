@@ -30,6 +30,7 @@ const SKIP = /(__tests__|\.test\.ts$|node_modules)/;
 
 const MARKERS = [
   '_ioFailedPaths.add',
+  '_markIoFailed', // 等价包装：写入 _ioFailedPaths 并持久化 sentinel，暂停后续覆盖写
   'markDocFailed',
   'quarantineCorrupt',
   '_showSaveFailed',

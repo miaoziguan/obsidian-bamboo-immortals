@@ -168,14 +168,22 @@ export const CanvasViewport = {
   },
 
 
-  /** 可见视口中心（屏幕坐标）：画布「布局盒」（未受 translate/scale 影响）的中心。
-   *  这是 fitView / recenter / 一键排版共用的同一基准（canvas.clientWidth/Height = 布局宽高），
-   *  故 fit 居中后以本点为焦点缩放不会跑位。
+  /** 可见视口中心（屏幕坐标）：
+   *  · 传入 root（层根 .scroll-typewriter-feature = 窗口布局盒）时 → 窗口几何中心；
+   *    recenter / fitView / 按钮缩放共用此基准，让内容真正落在窗口绝对中央。 / 按钮缩放共用此基准，让内容真正落在窗口绝对中央。
+   *  · 不传 root 时 → 画布布局盒中心（保底兼容，不改变导图等既有调用）。
    *  ⚠️ 切勿改用 canvas.getBoundingClientRect() 的中心：那是「变换后」的盒（rect.left 已含 tx、
    *  width 已乘 s），会随平移量漂移；点 +/- 时以此为中心等于「缩放到画布内容中心」，
-   *  而该点常在屏幕外 → 内容「放大即跑位」，须双击 fit 才回中（本函数即修此 bug）。 */
-  viewportCenter(canvas, view) {
+   *  而该点常在屏幕外 → 内容「放大即跑位」，须双击 fit 才回中。 */
+  viewportCenter(canvas, view, root) {
     if (!canvas) return null;
+    if (root) {
+      const rr = root.getBoundingClientRect();
+      return {
+        x: rr.left + (root.clientWidth || rr.width) / 2,
+        y: rr.top + (root.clientHeight || rr.height) / 2,
+      };
+    }
     const r = canvas.getBoundingClientRect();
     const s = this.scaleOf(view);
     const vx = (view && Number(view.x)) || 0;
@@ -238,8 +246,13 @@ export const CanvasViewport = {
     s = this.clamp(Math.min(s, maxS));
     const cx = bb ? (bb.minX + bb.maxX) / 2 : 0;
     const cy = bb ? (bb.minY + bb.maxY) / 2 : 0;
-    // 平移量在 scale 之前生效：让包围盒中心落在视口中心 → tx = LW/2 - s * 中心
-    return { x: Math.round(LW / 2 - s * cx), y: Math.round(LH / 2 - s * cy), scale: s };
+    // 平移量在 scale 之前生效：让包围盒中心落在目标中心 → tx = 目标中心 - s * 中心
+    // 传入 root（窗口布局盒）时以窗口几何中心为目标并扣除画布在层根内的布局原点；
+    // 缩放比仍按画布可用区（LW/LH）算，避免内容被底部机身遮挡。
+    const root = o.root;
+    const centerX = root ? (root.clientWidth || 0) / 2 - (canvas.offsetLeft || 0) : LW / 2;
+    const centerY = root ? (root.clientHeight || 0) / 2 - (canvas.offsetTop || 0) : LH / 2;
+    return { x: Math.round(centerX - s * cx), y: Math.round(centerY - s * cy), scale: s };
   },
 
   /** 滚轮增量 → 缩放因子（指数，保证上下滚手感对称；对触控板碎增量同样平滑）。 */

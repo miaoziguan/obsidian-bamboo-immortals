@@ -18,8 +18,10 @@
  *
  * 任一源成功即止；原 raw 链接始终在 jsDelivr 之前。
  *
- * 纯函数、零 Obsidian 依赖，便于单测（见 src/host/__tests__/marketSources.test.ts）。
+ * 候选展开为纯函数、零 Obsidian 依赖，便于单测（见 src/host/__tests__/marketSources.test.ts）；
+ * 文本拉取 fetchMarketText 供市场处理器与旧内置纸样静默迁移共用同一套多源回退。
  */
+import { requestUrl } from 'obsidian';
 
 const RAW_RE = /^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/;
 
@@ -63,3 +65,24 @@ export function isGithubApiUrl(url: string): boolean {
 }
 
 export const GITHUB_RAW_ACCEPT = 'application/vnd.github.raw';
+
+/** 依次尝试各源取回文本，任一成功即止；全部失败抛出含各源失败原因的错误 */
+export async function fetchMarketText(rawUrl: string): Promise<string> {
+  const failures: string[] = [];
+  for (const url of marketUrlCandidates(rawUrl)) {
+    try {
+      const headers = isGithubApiUrl(url) ? { Accept: GITHUB_RAW_ACCEPT } : undefined;
+      const resp = await requestUrl({ url, method: 'GET', headers });
+      if (resp.status < 200 || resp.status >= 300) {
+        failures.push(`${url} → HTTP ${resp.status}`);
+        continue;
+      }
+      const text = resp.text;
+      if (typeof text === 'string' && text.trim().length > 0) return text;
+      failures.push(`${url} → 空响应`);
+    } catch (e) {
+      failures.push(`${url} → ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  throw new Error(`所有源均拉取失败（${failures.join('；')}）`);
+}

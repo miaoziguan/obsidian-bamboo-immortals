@@ -44,6 +44,7 @@ describe('画中卷文档：空内容 / 非法参数不落盘', () => {
 
   it('新建文件失败（create 建出空文件后抛错）→ 清理残件，不留 0 字节地雷', async () => {
     const adapter = new MemoryAdapter();
+    (adapter as any).rename = async () => { throw new Error('rename disabled'); }; // 强制走 create 回退分支
     const app = {
       vault: {
         adapter,
@@ -163,6 +164,7 @@ describe('写入被拦截时必须显式失败（不再静默谎报成功）', (
     const adapter = new MemoryAdapter();
     await adapter.mkdir('bamboo-review/typewriter-notes');
     await adapter.write(NOTES_PATH, '{"version":2,"notes":[],"links":[]}');
+    (adapter as any).rename = async () => { throw new Error('rename disabled'); }; // 强制走 process 回退分支
     const app = {
       vault: {
         adapter,

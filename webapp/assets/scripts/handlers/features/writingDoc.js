@@ -18,7 +18,7 @@
  * 全部不可变：增改返回新数组/新对象，绝不就地改（与 MindmapDoc 同一不变量——将来若接撤销栈、
  * 或做「屏外卡片卸载」的视口剔除，就不需要担心 DOM 把数据带偏，几何缓存也才有唯一真源）。
  */
-import { FONTS, PAPERS, MARKET_PAPERS, MARKET_FONTS, LEVELS, ZOOM_MIN, ZOOM_MAX, PAPER_W_MIN, PAPER_W_MAX, MAX_LEN, WRITING_SCHEMA_VERSION } from './twConfig.js';
+import { FONTS, PAPERS, MARKET_PAPERS, MARKET_FONTS, LEGACY_PAPER_ALIAS, LEVELS, ZOOM_MIN, ZOOM_MAX, PAPER_W_MIN, PAPER_W_MAX, MAX_LEN, WRITING_SCHEMA_VERSION } from './twConfig.js';
 
 // GFM 表格判定：与 ViewportCuller 的投影判定同源。刻意各存一份 —— 测试桩会剥离 import，
 // 纯逻辑层不能反向依赖渲染层；两处正则保持一致，改一处务必同步另一处。
@@ -55,6 +55,7 @@ export const WritingDoc = {
   MAX_LEN,                            // 单卡最大字数（截断由输入层负责，模型层只导出）
   FONTS,
   PAPERS,
+  LEGACY_PAPER_ALIAS,
   // 市场纸样/字体是运行时注册的（registerMarketPaper/Font 往 twConfig 的同一数组 push），故动态引用而非快照
   MARKET_PAPERS,
   MARKET_FONTS,
@@ -187,7 +188,9 @@ export const WritingDoc = {
       // 市场纸样同样保留；素材注册（registerMarketPaper）是异步的，loadDoc 跑在恢复前 MARKET_PAPERS 可能
       // 仍空，故不能依赖它判定 —— 保留原值后，恢复注册并注入 CSS 时卡片自动套上。
       const font = (typeof n.font === 'string' && n.font) ? n.font : 'classic';
-      const paper = (typeof n.paper === 'string' && n.paper) ? n.paper : 'plain';
+      // 旧内置纸样 id → 素材市场中文名（拆分上架后的读档迁移，幂等；不内置 CSS）
+      const rawPaper = (typeof n.paper === 'string' && n.paper) ? n.paper : 'plain';
+      const paper = (this.LEGACY_PAPER_ALIAS && this.LEGACY_PAPER_ALIAS[rawPaper]) || rawPaper;
       const level = this.LEVELS.indexOf(n.level) >= 0 ? n.level : 'p';
       out.push({
         id: n.id,

@@ -23,6 +23,7 @@ import { CanvasKeys } from '../../services/CanvasKeys.js';
 import { ModePolicy } from './modePolicy.js';
 import { GridSnap } from './gridSnap.js';
 import { ObjectSnap } from './objectSnap.js';
+import { SnapResolver } from './snapResolver.js';
 // 拖拽期帧间隔探针：把「卡不卡」变成 p50/p90/max 的可报数样本（现场诊断用，见 utils/dragPerf.js）
 import { DragPerf } from '../../utils/dragPerf.js';
 import { plainifyCodeBlocks } from '../../utils/codeHighlight.js';
@@ -1156,41 +1157,24 @@ export const CardInteractions = {
       return cardBounds(el);
     };
     const movingBounds = dragSet.map((d) => boundsOf(d.el)).filter(Boolean);
-    const targetBounds = [];
-    const mounted = ctrl._state && ctrl._state.mountedCards;
-    if (mounted && typeof mounted.forEach === 'function') {
-      mounted.forEach((el, id) => {
-        if (ctrl._draggingSet && ctrl._draggingSet.has(id)) return;
-        const b = cardBounds(el);
-        if (b) targetBounds.push(b);
-      });
-    } else if (ctrl._geo && typeof ctrl._geo.forEach === 'function') {
-      ctrl._geo.forEach((g, id) => {
-        if (ctrl._draggingSet && ctrl._draggingSet.has(id)) return;
-        targetBounds.push({ x: g.x, y: g.y, w: g.w, h: g.h });
-      });
-    }
-    const displayDelta = () => {
-      const s = CanvasViewport.getScale(ctrl);
-      const grid = (primaryDrag && ctrl._snapGrid && ModePolicy.snapGrid(ctrl._mode))
-        ? GridSnap.groupDelta(dx, dy, primaryDrag.lx, primaryDrag.ly)
-        : { dx, dy };
-      if (!ctrl._snapObjects || !ModePolicy.snapObjects(ctrl._mode)
-          || typeof ObjectSnap === 'undefined' || !targetBounds.length) {
-        return { dx: grid.dx, dy: grid.dy, guides: [] };
-      }
-      // 与 OB 同口径：先按原始指针位移平移起手快照，再求「补充 nudges」；
-      // 绝不把吸附结果回送下一次采样，否则物体会被反复拉回参考线。
-      const movedBounds = movingBounds.map((b) => ({ x: b.x + dx, y: b.y + dy, w: b.w, h: b.h }));
-      const obj = ObjectSnap.compute(movedBounds, targetBounds, ObjectSnap.threshold(s),
-        Math.abs(dx) > 1e-6, Math.abs(dy) > 1e-6);
-      // OB 按轴互补：吸到物体的轴用物体位移，未命中的轴仍由磁吸网格兜底
-      return {
-        dx: obj.snappedX ? dx + obj.dx : grid.dx,
-        dy: obj.snappedY ? dy + obj.dy : grid.dy,
-        guides: obj.guides,
-      };
-    };
+    // 候选目标含离屏近邻（_geo + SpatialIndex 限缩），起点一次性快照，拖拽中只读
+    const union = movingBounds.reduce((acc, b) => {
+      const x = Math.min(acc.x, b.x), y = Math.min(acc.y, b.y);
+      return { x, y, w: Math.max(acc.x + acc.w, b.x + b.w) - x, h: Math.max(acc.y + acc.h, b.y + b.h) - y };
+    }, movingBounds[0] || { x: 0, y: 0, w: 0, h: 0 });
+    const dragSticker = dragSet.find((d) => d.el && d.el.classList && d.el.classList.contains('bm-sticker'));
+    const targetBounds = ObjectSnap.targetsOf(ctrl, ctrl._draggingSet,
+      dragSticker ? dragSticker.el : null, ObjectSnap.regionOf(union));
+    const displayDelta = () => SnapResolver.resolveMove({
+      ctrl, dx, dy, movingBounds, targetBounds,
+      anchorLx: primaryDrag ? primaryDrag.lx : 0,
+      anchorLy: primaryDrag ? primaryDrag.ly : 0,
+      scale: CanvasViewport.getScale(ctrl),
+      // OB 口径：x/y 两轴各自独立判吸附，纯垂直/水平移动时另一轴也能吸到邻近边缘
+      allowX: true,
+      allowY: true,
+      allowGrid: !!primaryDrag,
+    });
     const apply = () => {
       raf = 0;
       const dd = displayDelta();
@@ -1362,7 +1346,7 @@ export const CardInteractions = {
     root.addEventListener('dblclick', (e) => {
       // 导图有自己文档与手势：归位交互归导图，卡片侧不接手（判据查表，与 undo / 排版守卫同源）
       if (!ModePolicy.usesCardInteractions(ctrl._mode)) return;
-      if (e.target.closest('.tw-card, button, .tw-card-resize, input, textarea')) return;
+      if (e.target.closest('.tw-card, .tw-beeper, button, .tw-card-resize, input, textarea')) return;
       ctrl._recenterNotes();
     });
 
@@ -2018,6 +2002,8 @@ export const CardInteractions = {
     // （对标 tldraw 的 batched store updates）。
     let pendingZoom = 1;
     let raf = 0;
+    let startGeo = null;       // 起手几何（用于缩放吸附预览）
+    let resizeTargets = [];    // 起手快照：其它卡片 + 自由贴纸
     // 双击复位：**不能用原生 dblclick**。
     // 下面 pointerdown 里的 setPointerCapture 会把后续 pointer 事件的 target 定向到 canvas，
     // 而 dblclick 由 pointer 事件序列合成 —— handle 上的原生 dblclick 永远收不到。
@@ -2052,6 +2038,23 @@ export const CardInteractions = {
       const sdy = e.clientY - startY;
       const delta = (sdx * cosRot + sdy * sinRot) + (-sdx * sinRot + sdy * cosRot);
       pendingZoom = ((baseW + delta) / baseW) * startZoom;
+      // 网格 + 对齐物体按轴互补（OB 同款：调整大小时也吸附并画参考线）；等比缩放只取一个轴
+      if (startGeo && (SnapResolver.gridOn(ctrl) || SnapResolver.objectOn(ctrl))) {
+        const ratio = pendingZoom / startZoom;
+        const preview = { x: startGeo.x, y: startGeo.y, w: startGeo.w * ratio, h: startGeo.h * ratio };
+        const s = SnapResolver.resolveResize({
+          ctrl, box: preview, targetBounds: resizeTargets,
+          scale: CanvasViewport.getScale(ctrl),
+          anchorX: 'left', anchorY: 'top', ratioLocked: true,
+        });
+        SnapResolver.showGuides(ctrl, s.guides);
+        if (s.snappedX || s.snappedY) {
+          const snappedRatio = s.snappedX ? (s.w / (startGeo.w || 1)) : (s.h / (startGeo.h || 1));
+          pendingZoom = startZoom * snappedRatio;
+        }
+      } else {
+        SnapResolver.clearGuides(ctrl);
+      }
       if (!raf) raf = requestAnimationFrame(apply);
     };
     const onUp = (e) => {
@@ -2059,6 +2062,7 @@ export const CardInteractions = {
       if (e && resizePointerId != null && e.pointerId !== resizePointerId) return;   // 只认起始指抬起
       resizing = false;
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      if (typeof ctrl._hideSnapGuides === 'function') ctrl._hideSnapGuides();
       const applied = ctrl._applyZoom(card, pendingZoom);   // 补写最后一帧，避免丢掉末尾增量
       setPct(typeof applied === 'number' ? applied : pendingZoom);
       card.classList.remove('is-resizing');
@@ -2130,6 +2134,11 @@ export const CardInteractions = {
       cosRot = Math.cos(rotRad);
       sinRot = Math.sin(rotRad);
       baseW = (card.offsetWidth || 340) * CanvasViewport.getScale(ctrl);
+      const noteId = card.dataset.id;
+      startGeo = (ctrl._geo && typeof ctrl._geo.get === 'function' && noteId) ? ctrl._geo.get(noteId) : null;
+      resizeTargets = (typeof ObjectSnap !== 'undefined' && ObjectSnap.targetsOf)
+        ? ObjectSnap.targetsOf(ctrl, new Set(noteId ? [noteId] : []), null,
+          ObjectSnap.regionOf(startGeo || { x: 0, y: 0, w: 340, h: 200 })) : [];
       card.classList.add('is-resizing');
       syncPctA11y(startZoom);   // 拖动中即使正好 100%，胶囊也要可读可敲
       card.style.zIndex = String(++ctrl._zTop);
@@ -3061,9 +3070,15 @@ export const CardInteractions = {
     }
     const bcx = (minX + maxX) / 2, bcy = (minY + maxY) / 2;
     // 缩放后：可见区宽（画布坐标）= 布局宽 / s。平移量 tx 作用在 scale 之前，
-    // 故让包围盒中心落在视口中心的平移量 = 布局宽/2 - s * 中心。
+    // 基准为窗口几何中心（层根 .scroll-typewriter-feature 布局盒中心），
+    // 并扣除 .tw-canvas 在层根内的布局原点 (offsetLeft, offsetTop)：
+    // 内容包围盒中心落在窗口绝对中央，而非打字机机身上方的半屏中心。
     const s = CanvasViewport.getScale(ctrl);
-    ctrl._setCanvasOffset(VW / 2 - s * bcx, VH / 2 - s * bcy);
+    const root = ctrl._el;
+    const RW = (root && root.clientWidth) || VW;
+    const RH = (root && root.clientHeight) || VH;
+    const ox = canvas.offsetLeft || 0, oy = canvas.offsetTop || 0;
+    ctrl._setCanvasOffset(RW / 2 - ox - s * bcx, RH / 2 - oy - s * bcy);
   
   },
   // (was _arrangeNotes)
@@ -3146,8 +3161,12 @@ export const CardInteractions = {
     // 不可先居中后重置——旧居中公式未乘 scale，在 scale≠1 时会算错位移，_zoomReset 再把错误中心锁死，
     // 导致要再点一次才归位（recenterNotes 的正确写法即居中需乘 s；scale=1 时 *s 等价本公式）。
     if (Math.abs(CanvasViewport.getScale(ctrl) - 1) > 1e-3) ctrl._zoomReset();
-    // 此刻 scale=1，居中公式无需乘 s
-    ctrl._setCanvasOffset(VW / 2 - (minX + maxX) / 2, VH / 2 - (minY + maxY) / 2);
+    // 此刻 scale=1，居中公式无需乘 s；基准同为窗口几何中心（与双击归位一致）
+    const root = ctrl._el;
+    const RW = (root && root.clientWidth) || VW;
+    const RH = (root && root.clientHeight) || VH;
+    const ox = canvas.offsetLeft || 0, oy = canvas.offsetTop || 0;
+    ctrl._setCanvasOffset(RW / 2 - ox - (minX + maxX) / 2, RH / 2 - oy - (minY + maxY) / 2);
 
     // 明确作用范围：单张/未选中时其实动了全部，不说明会让人困惑「我只选了一张，怎么全动了」
     const scope = selCount >= 2 ? '选中的 ' : '全部 ';

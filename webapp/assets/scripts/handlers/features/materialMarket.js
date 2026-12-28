@@ -21,6 +21,7 @@ import { ViewportCuller } from '../../services/ViewportCuller.js';
 import { CanvasViewport } from '../../services/CanvasViewport.js';
 import { FONTS, PAPERS, MARKET_PAPERS, MARKET_FONTS, registerMarketPaper, unregisterMarketPaper, registerMarketFont, unregisterMarketFont } from './twConfig.js';
 import { ModePolicy } from './modePolicy.js';
+import { SnapResolver } from './snapResolver.js';
 // 贴纸按「便签组」独立持久化：需取当前组 id 作为存储 key
 import { TypewriterStore } from '../../services/TypewriterStore.js';
 // 素材 SVG 注入前的实例隔离（id 前缀 + <style> 作用域沙箱）
@@ -1448,6 +1449,7 @@ export const MaterialMarket = {
     const handle = el.querySelector('.bm-sticker-resize');
     if (!handle) return;
     let resizing = false, sx = 0, sy = 0, sw = 0, sh = 0, w = 0, h = 0, raf = 0;
+    let resizeTargets = [];   // 起手快照：其它卡片 + 自由贴纸（对齐物体参考线）
     const apply = () => {
       raf = 0;
       if (rec.parentId) {
@@ -1475,6 +1477,18 @@ export const MaterialMarket = {
       // 始终等比：贴纸元素比例一旦偏离 SVG viewBox 比例，SVG 就会按 meet 居中留白，
       // 使四角手柄远离图形。插画类贴纸本就该保比例，故不再提供自由拉伸（Shift 与否一致）。
       h = Math.max(40, w * (sh / sw));
+      // 网格 + 对齐物体按轴互补（OB 同款：调整大小时也吸附并画参考线）；贴纸严格等比，只取单轴
+      if (!rec.parentId && (SnapResolver.gridOn(ctrl) || SnapResolver.objectOn(ctrl))) {
+        const box = { x: Number(rec.x) || 0, y: Number(rec.y) || 0, w, h };
+        const snapRes = SnapResolver.resolveResize({
+          ctrl, box, targetBounds: resizeTargets, scale: s,
+          anchorX: 'left', anchorY: 'top', ratioLocked: true,
+        });
+        SnapResolver.showGuides(ctrl, snapRes.guides);
+        if (snapRes.snappedX || snapRes.snappedY) { w = snapRes.w; h = snapRes.h; }
+      } else {
+        SnapResolver.clearGuides(ctrl);
+      }
       if (!raf) raf = requestAnimationFrame(apply);
     };
     const onUp = () => {
@@ -1482,6 +1496,7 @@ export const MaterialMarket = {
       resizing = false;
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
       apply();
+      SnapResolver.clearGuides(ctrl);
       this._saveStickers();
       el.classList.remove('dragging');      // 缩放结束：恢复 drop-shadow
       document.removeEventListener('pointermove', onMove);
@@ -1496,6 +1511,8 @@ export const MaterialMarket = {
       sx = e.clientX; sy = e.clientY;
       sw = Number(rec.w) || el.offsetWidth || 120;
       sh = Number(rec.h) || el.offsetHeight || 120;
+      resizeTargets = (!rec.parentId && typeof ObjectSnap !== 'undefined' && ObjectSnap.targetsOf)
+        ? ObjectSnap.targetsOf(ctrl, new Set(), el, ObjectSnap.regionOf(rec)) : [];
       el.style.zIndex = String(++ctrl._zTop);
       rec.z = Number(el.style.zIndex);
       document.addEventListener('pointermove', onMove);

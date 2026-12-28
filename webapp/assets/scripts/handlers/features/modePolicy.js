@@ -36,7 +36,7 @@ export const MODE_POLICY = {
     usesCardInteractions: true,          // 卡片画布手势（平移 / 滚轮 / 空格抓手 / 框选）接管
     linksDefineOrder: false,             // 连线是否参与「文章顺序」推导
     manualCardSize: true,                 // 卡片尺寸可手动调（拖角缩放手柄）
-    snapGrid: true,                       // 磁吸网格：仅便签档提供（24px 世界格，默认关）
+    snapGrid: true,                       // 磁吸网格：三档共用（24px 世界格，与底纹同相位，默认关）
     snapObjects: true,                    // 对齐物体：便签/写作两档共用卡片画布（默认关，独立开关）
     culling: { noCullMax: 0 },            // 0 = 不豁免：一律按视口剔除
     knobTitle: '拨动齿轮：便签画布 / MD可视化写作 / 思维子弹',
@@ -65,6 +65,7 @@ export const MODE_POLICY = {
     usesCardInteractions: true,
     linksDefineOrder: true,              // 连线是文章顺序的输入之一
     manualCardSize: false,                // 写作档卡片尺寸由内容决定，不给拖角缩放手柄
+    snapGrid: true,                       // 磁吸网格：与网格底纹三档共用对齐
     snapObjects: true,                    // 对齐物体：与便签档同口径（默认关，独立开关）
     culling: { noCullMax: WRITE_NO_CULL_MAX },  // 小文档常驻挂载，避免剔除反复重建 → 闪烁
     knobTitle: 'MD可视化写作：给每张卡定级别，最后连成一篇 Markdown',
@@ -92,6 +93,8 @@ export const MODE_POLICY = {
     usesCardInteractions: false,
     linksDefineOrder: false,
     manualCardSize: false,
+    snapGrid: false,                      // 磁吸网格：导图档无意义，不开放（便签/写作档为 true）
+    snapObjects: false,                   // 对齐物体：导图档无意义，不开放（便签/写作档为 true）
     culling: { noCullMax: 0 },
     knobTitle: '思维子弹：打字后回车新建节点',
     msg: '思维子弹模式：打字后回车新建节点', msgMs: 1800,

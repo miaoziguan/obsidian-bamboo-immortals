@@ -20,7 +20,7 @@ import { isFromTextEntry } from '../utils/domRef.js';
 // 但 .tw-card 必须含入：点便签本体要回退给便签自己的拖拽/选中逻辑，绝不能触发画布框选或清选（editExit 回归点）。
 const CONTROL_SEL = [
   'button', 'input', 'textarea', 'select',
-  '.tw-zoom-bar',
+  '.tw-zoom-bar', '.tw-beeper',
   '.tw-card', '.tw-card-resize', '.tw-card-rotate', '.tw-card-link', '.tw-card-delete',
   '.tw-links', '.tw-links-ctl',
   '.tw-mm-search', '.tw-mm-toolbar',
@@ -31,7 +31,7 @@ const CONTROL_SEL = [
 // 抓手态下应可被平移抓住（对齐 Excalidraw 手工具：选中手工具后整块画布都能拖）。
 const INTERACTIVE_SEL = [
   'button', 'input', 'textarea', 'select',
-  '.tw-zoom-bar',
+  '.tw-zoom-bar', '.tw-beeper',
   '.tw-card-resize', '.tw-card-rotate', '.tw-card-link', '.tw-card-delete',
   '.tw-links-ctl',
   '.tw-mm-search', '.tw-mm-toolbar',

@@ -5,6 +5,9 @@ import { WebappController } from './src/host/WebappController';
 import { ThemeBridge } from './src/bridge/ThemeBridge';
 import { TranslucencyGuard } from './src/host/TranslucencyGuard';
 import { LicenseStore } from './src/license/licenseStore';
+import { VaultBackup } from './src/storage/VaultBackup';
+import { AutoRecovery } from './src/storage/AutoRecovery';
+import { resolveLoadedSettings, resolveDataPathFromSafeCopy, writeSettingsSafeCopy, readSettingsSafeCopy } from './src/storage/loadSettingsGuard';
 import { setHostAppVersion } from './src/host/AppAPI';
 import {
   PluginSettings,
@@ -84,6 +87,11 @@ function scrollLeafLocation(leaf: WorkspaceLeaf): string | undefined {
  */
 export default class BambooReviewPlugin extends Plugin {
   settings: BambooReviewSettings = DEFAULT_SETTINGS;
+  /** Obsidian 1.16.2 loadData() 把读取失败吞成 undefined 而非 null；置位后禁止 saveData 覆盖完好 data.json */
+  private _settingsLoadFailed = false;
+  private _backup: VaultBackup | null = null;
+  private _lastBackupTrigger = 0;
+  private _backupTimer: number | null = null;
   private webapp!: WebappController;
   /** 激活门控单一数据源（全插件共享，未激活时 webapp 内显示激活遮罩） */
   license!: LicenseStore;
@@ -106,6 +114,21 @@ export default class BambooReviewPlugin extends Plugin {
   async onload(): Promise<void> {
     // 加载设置
     await this.loadSettings();
+
+    // 单向多代快照：官方 File recovery 不覆盖 JSON，自建快照在启动时、每 10 分钟、
+    // 以及每次关键写盘后（3 秒节流 + 内容哈希去重）自动检查变更。
+    // 即便 data.json 读取失败也照常注册：它只保护 bamboo-review/*.json，与 data.json 相互独立。
+    {
+      const storage = new VaultStorage(this.app, this.settings.dataPath || 'bamboo-review');
+      VaultStorage.setGlobalRecovery(new AutoRecovery(storage));
+      this._backup = new VaultBackup(storage);
+      void this._backup.run();
+      this.registerInterval(window.setInterval(() => void this._backup?.run(), VaultBackup.INTERVAL_MS));
+      VaultStorage.setGlobalOnWritten((p) => {
+        this._backup?.markDirty(p);
+        this.triggerBackupSoon();
+      });
+    }
 
     // 插件启用期间关闭 Obsidian 半透明：实测半透明是明暗切换色块/闪烁的根因。
     // 卸载时恢复用户原值（TranslucencyGuard.disable）。
@@ -449,6 +472,13 @@ export default class BambooReviewPlugin extends Plugin {
   }
 
   onunload(): void {
+    VaultStorage.setGlobalOnWritten(null);
+    VaultStorage.setGlobalRecovery(null);
+    if (this._backupTimer !== null) {
+      window.clearTimeout(this._backupTimer);
+      this._backupTimer = null;
+    }
+    this._backup = null;
     // 先于核心 detach 视图执行：标记本次为插件卸载（禁用/热更新），
     // 让 layout-change 检测跳过清除 reviewViewOpen，供重载后自动恢复面板。
     this.pluginUnloading = true;
@@ -1535,9 +1565,33 @@ export default class BambooReviewPlugin extends Plugin {
     await workspace.revealLeaf(target);
   }
 
-  /** 加载设置 */
+  /** 加载设置（官方论坛 1.16.2 loadData() 陷阱防护 + 自动从安全副本恢复：
+   *  null = 首次运行可安全用默认值；undefined = 读取失败/超时/锁文件/非法 JSON，
+   *  先从 bamboo-review/_settings_safe.json 自动恢复并回写 data.json，恢复不了才暂停保存）。 */
   async loadSettings(): Promise<void> {
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData()) as BambooReviewSettings;
+    const { settings, loadFailed } = resolveLoadedSettings(
+      await this.loadData(), DEFAULT_SETTINGS as BambooReviewSettings
+    );
+    this.settings = settings;
+    if (loadFailed) {
+      if (await this.recoverSettingsFromSafeCopy()) {
+        this._settingsLoadFailed = false;
+        new Notice('已自动恢复上次保存的设置');
+      } else {
+        this._settingsLoadFailed = true;
+        // 即便 data.json 不可读，也尽量从安全副本找回自定义 dataPath，
+        // 让自动恢复器与快照器仍对准真实数据目录（只取路径，不恢复其余设置）。
+        const safe = await readSettingsSafeCopy(
+          this.settingsStorage('bamboo-review'), 'bamboo-review/_settings_safe.json'
+        );
+        const dataPath = resolveDataPathFromSafeCopy(safe);
+        if (dataPath) this.settings.dataPath = dataPath;
+        new Notice('刚才读取设置遇到问题，已保护原有内容不被覆盖，下次打开会自动重试。');
+      }
+      return;
+    }
+    this._settingsLoadFailed = false;
+    void this.writeSettingsSafeCopy();
     // 把上一版「散装键」（旧 bamboo-review/settings.json）一次性归一到原生设置 —— 开机即迁移，
     // 不再依赖「用户打开某个设置页」（资源/数据/导出/外观三链路的旧值都靠这里兜底）。
     try {
@@ -1545,8 +1599,59 @@ export default class BambooReviewPlugin extends Plugin {
     } catch { /* 无 settings.json 或读取失败：不影响启动，用默认值即可 */ }
   }
 
-  /** 保存设置 */
+  /** 设置安全副本路径（放数据目录下，不直接读写 .obsidian/plugins/.../data.json）。
+   *  自定义 dataPath 时同时写默认目录与自定义目录：loadData 失败时 settings 回落默认值，
+   *  仅凭默认路径找不到自定义目录下的副本，双写保证自愈总能命中。 */
+  private settingsSafeCopyPaths(): string[] {
+    const bases = ['bamboo-review', this.settings.dataPath || 'bamboo-review'];
+    return Array.from(new Set(bases)).map((d) => `${d}/_settings_safe.json`);
+  }
+
+  private settingsStorage(base?: string): VaultStorage {
+    return new VaultStorage(this.app, base || this.settings.dataPath || 'bamboo-review');
+  }
+
+  private async writeSettingsSafeCopy(): Promise<void> {
+    for (const p of this.settingsSafeCopyPaths()) {
+      const base = p.slice(0, p.lastIndexOf('/'));
+      await writeSettingsSafeCopy(this.settingsStorage(base), p, this.settings);
+    }
+  }
+
+  private async recoverSettingsFromSafeCopy(): Promise<boolean> {
+    for (const p of this.settingsSafeCopyPaths()) {
+      const base = p.slice(0, p.lastIndexOf('/'));
+      const saved = await readSettingsSafeCopy(this.settingsStorage(base), p);
+      if (!saved) continue;
+      try {
+        this.settings = resolveLoadedSettings(saved, DEFAULT_SETTINGS as BambooReviewSettings).settings;
+        await this.saveData(this.settings);
+        return true;
+      } catch { /* 继续试下一个候选 */ }
+    }
+    return false;
+  }
+
+  /** 关键写盘后触发轻量快照检查（3 秒节流 + 1.5 秒合帧；VaultBackup 内容哈希去重保证不做无谓复制） */
+  private triggerBackupSoon(): void {
+    if (!this._backup) return;
+    const now = Date.now();
+    if (now - this._lastBackupTrigger < 3000) return;
+    this._lastBackupTrigger = now;
+    if (this._backupTimer !== null) window.clearTimeout(this._backupTimer);
+    this._backupTimer = window.setTimeout(() => {
+      this._backupTimer = null;
+      void this._backup?.run();
+    }, 1500);
+  }
+
+  /** 保存设置（读失败守卫生效时绝不落盘，避免默认值覆盖真实数据） */
   async saveSettings(): Promise<void> {
+    if (this._settingsLoadFailed) {
+      new Notice('刚才读取设置遇到问题，已保护原有内容，下次打开会自动重试。');
+      return;
+    }
     await this.saveData(this.settings);
+    void this.writeSettingsSafeCopy();
   }
 }

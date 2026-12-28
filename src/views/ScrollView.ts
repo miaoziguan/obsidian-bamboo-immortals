@@ -1,5 +1,6 @@
 import { ItemView, WorkspaceLeaf, EventRef, Notice } from 'obsidian';
 import type { BambooReviewSettings, ScrollLocation } from '../settings/PluginSettings';
+import { ensureLegacyMarketPapers } from '../host/legacyPaperMigration';
 import { AppHost } from '../host/AppHost';
 import { AppAPI } from '../host/AppAPI';
 import type BambooReviewPlugin from '../../main';
@@ -224,7 +225,21 @@ export class ScrollView extends ItemView {
 
     // 初始化 AppAPI（通信层），并通过构造参数传入 3-dot 移动回调，避免被 esbuild 当死代码摇掉
     this.appAPI = this._createAppApi();
-    await this.appAPI.ensureStructure();
+    const appAPI = this.appAPI;
+    await appAPI.ensureStructure();
+
+    // 原内置六款纸样已拆到素材市场：更新后首次打开画中卷时静默安装，
+    // 必须在 iframe 挂载前完成，确保 _restoreInstalled 注入同名 CSS、既有便签无感恢复。
+    // 网络失败不阻塞打开（不置完成标记，下次打开自动重试）。
+    try {
+      await ensureLegacyMarketPapers({
+        settings: this.settings,
+        saveSettings: this.saveSettings,
+        writeText: (path, content) => appAPI.writeVaultTextAtomic(path, content),
+      });
+    } catch (e) {
+      console.warn('[LegacyPapers] 更新后静默安装失败（不影响打开画中卷）:', e instanceof Error ? e.message : e);
+    }
 
     // 创建 AppHost（版本守卫 + blob URL 构建）
     const version = (this.plugin as { manifest?: { version?: string } } | undefined)?.manifest?.version ?? '';

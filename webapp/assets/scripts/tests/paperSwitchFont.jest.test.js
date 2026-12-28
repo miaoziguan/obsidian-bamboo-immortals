@@ -99,6 +99,32 @@ describe('bindPaperSwitch 字号不写坏回归', () => {
   });
 });
 
+describe('旧内置纸样 id → 市场中文名迁移', () => {
+  test('WritingDoc.normalize 把遗留英文 id 迁移为市场中文名（幂等）', () => {
+    const { WritingDoc } = global;
+    const { notes } = WritingDoc.normalize([
+      { id: 'a', paper: 'shuyan' },
+      { id: 'b', paper: '书燕' },
+      { id: 'c', paper: 'plain' },
+    ], [], null);
+    expect(notes.map((n) => n.paper)).toEqual(['书燕', '书燕', 'plain']);
+  });
+
+  test('applyPaper 把遗留英文 id 迁移并写回模型，且不误触发换纸样降级', () => {
+    const { CardViewManager } = global;
+    const ctrl = buildCtrl([
+      { id: 'x', text: '', x: 0, y: 0, font: 'classic', paper: 'shuyan', level: 'p', date: '', zoom: 1, fontScale: 1, rot: 0 },
+    ]);
+    let rerenderCalls = 0;
+    ctrl._rerenderCardText = () => { rerenderCalls++; };
+    const card = buildCard('x', 'shuyan', '1');
+    CardViewManager.applyPaper({ state: {}, ctrl }, card, 'shuyan');
+    expect(card.dataset.paper).toBe('书燕');
+    expect(ctrl._notes[0].paper).toBe('书燕');
+    expect(rerenderCalls).toBe(0); // 迁移不是用户换纸样，目标专属便签/凭据卡不会被降级
+  });
+});
+
 describe('默认字体 = 黑体（modern）', () => {
   test('DEFAULT_FONT 为 modern 且是合法内置字体（默认输出黑体）', () => {
     expect(globalThis.DEFAULT_FONT).toBe('modern');

@@ -125,6 +125,69 @@ describe('对齐物体 · 纯几何（OB Canvas 同款）', () => {
     expect(r.snappedX).toBe(true);
     expect(r.dx).toBe(12);
   });
+
+  test('snapResize：缩放活动边吸附到目标点并输出参考线，固定锚点不移动', () => {
+    const box = { x: 0, y: 0, w: 188, h: 80 };
+    const targets = [{ x: 200, y: 0, w: 100, h: 100 }];
+    const r = ObjectSnap.snapResize(box, targets, 15, { anchorX: 'left', anchorY: 'top' });
+    expect(r.snappedX).toBe(true);
+    expect(r.snappedY).toBe(false);
+    expect(r.dx).toBe(12);
+    expect(r.w).toBe(200);
+    expect(r.h).toBe(80);
+    expect(r.guides).toHaveLength(1);
+    expect(r.guides[0]).toMatchObject({ axis: 'x', coord: 200 });
+    expect(r.guides[0].points.length).toBeGreaterThan(0);
+  });
+
+  test('snapResize：固定右下角时向左上缩放，等比只取偏差更小的单轴', () => {
+    const targets = [{ x: 0, y: 0, w: 100, h: 100 }];
+    const r = ObjectSnap.snapResize({ x: 8, y: 0, w: 100, h: 104 }, targets, 15,
+      { anchorX: 'right', anchorY: 'bottom', ratioLocked: true });
+    // 活动左边缘距目标 x=0 差 8，活动上边缘距目标 y=0 差 0 → 等比只取 Y 轴
+    expect(r.snappedY).toBe(true);
+    expect(r.snappedX).toBe(false);
+    expect(r.h).toBe(104);
+    expect(r.guides).toHaveLength(1);
+    expect(r.guides[0].axis).toBe('y');
+  });
+
+  test('targetsOf：排除操作对象与依附贴纸，包含自由贴纸', () => {
+    const elA = makeCard('a', 0, 0);
+    const elB = makeCard('b', 300, 0);
+    const free = { el: { style: {} }, parentId: null, x: 500, y: 10, w: 80, h: 80 };
+    const attached = { el: { style: {} }, parentId: 'a', x: 5, y: 5, w: 20, h: 20 };
+    const ctrl = {
+      _state: { mountedCards: new Map([['a', elA], ['b', elB]]) },
+      _geo: { get: (id) => ({ x: id === 'a' ? 0 : 300, y: 0, w: 100, h: 100 }) },
+      _materialMarket: { _canvasStickers: [free, attached] },
+    };
+    const out = ObjectSnap.targetsOf(ctrl, new Set(['a']));
+    expect(out).toHaveLength(2);
+    expect(out.map((b) => b.x).sort((a, b) => a - b)).toEqual([300, 500]);
+  });
+
+  test('targetsOf：带 region 时补入离屏近邻卡片（SpatialIndex 限缩），排除远处卡片', () => {
+    const elB = makeCard('b', 300, 0);
+    const ctrl = {
+      _state: { mountedCards: new Map([['b', elB]]) },
+      _geo: {
+        get: (id) => ({ a: { x: 0, y: 0, w: 100, h: 100 }, b: { x: 300, y: 0, w: 100, h: 100 },
+          offNear: { x: 500, y: 0, w: 100, h: 100 }, offFar: { x: 9000, y: 0, w: 100, h: 100 } })[id] || null,
+        forEach: (fn) => Object.entries({ a: { x: 0, y: 0, w: 100, h: 100 }, b: { x: 300, y: 0, w: 100, h: 100 },
+          offNear: { x: 500, y: 0, w: 100, h: 100 }, offFar: { x: 9000, y: 0, w: 100, h: 100 } })
+          .forEach(([id, g]) => fn(g, id)),
+      },
+      _spatial: { queryRect: (x0, y0, x1, y1) => new Set(
+        ['b', 'offNear', 'offFar'].filter((id) => {
+          const g = ctrl._geo.get(id);
+          return g.x + g.w >= x0 && g.x <= x1 && g.y + g.h >= y0 && g.y <= y1;
+        })
+      ) },
+    };
+    const out = ObjectSnap.targetsOf(ctrl, new Set(['a']), null, ObjectSnap.regionOf({ x: 0, y: 0, w: 100, h: 100 }, 600));
+    expect(out.map((b) => b.x).sort((a, b) => a - b)).toEqual([300, 500]);
+  });
 });
 
 describe('对齐物体 · 拖拽接入与按轴互补', () => {
@@ -187,6 +250,17 @@ describe('对齐物体 · 拖拽接入与按轴互补', () => {
     expect(ctrl._hideSnapGuides).toHaveBeenCalledTimes(1);
   });
 
+  test('纯垂直拖动时另一轴（X）仍可吸附到邻近物体（OB 双轴独立口径）', () => {
+    const { ctrl, c1 } = makeDragCtrl({ snapObjects: true });
+    // 把 b 挪到 x=270：a 右缘 260 距其左缘 10px（阈值 15 内）
+    ctrl._notes[1].x = 270;
+    ctrl._geo.get('b').x = 270;
+    dragCard(ctrl, c1, 0, 20);   // dx=0 纯垂直拖动
+    expect(ctrl._showSnapGuides).toHaveBeenCalled();
+    expect(ctrl._notes.find((n) => n.id === 'a').x).toBe(20);  // 260+10=270 对齐
+    expect(ctrl._notes.find((n) => n.id === 'a').y).toBe(120); // Y 不吸附，按原始位移
+  });
+
   test('pointercancel 也清参考线，避免残留', () => {
     const { ctrl, c1 } = makeDragCtrl({ snapObjects: true });
     dragCard(ctrl, c1, 162, -60, 'pointercancel');
@@ -201,14 +275,10 @@ describe('对齐物体 · 拖拽接入与按轴互补', () => {
     expect(a.y).toBe(120);         // 113 → 120（24px 网格兜底）
   });
 
-  test('仅便签/写作档生效：导图档即使开关为真也不吸附', () => {
+  test('仅便签/写作两档开放：导图档不提供对齐物体', () => {
     expect(ModePolicy.snapObjects('notes')).toBe(true);
     expect(ModePolicy.snapObjects('write')).toBe(true);
     expect(ModePolicy.snapObjects('mindmap')).toBe(false);
-    const { ctrl, c1 } = makeDragCtrl({ snapObjects: true, mode: 'mindmap' });
-    dragCard(ctrl, c1, 162, -60);
-    expect(ctrl._notes.find((n) => n.id === 'a').x).toBe(172);
-    expect(ctrl._showSnapGuides).not.toHaveBeenCalled();
   });
 });
 

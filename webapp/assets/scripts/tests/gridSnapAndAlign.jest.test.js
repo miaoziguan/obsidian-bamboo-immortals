@@ -85,9 +85,9 @@ describe('A · 磁吸网格', () => {
     expect(GridSnap.groupDelta(105, 107, 10, 20)).toEqual({ dx: 110, dy: 100 });
   });
 
-  test('档位策略：仅便签档提供磁吸网格', () => {
+  test('档位策略：便签/写作两档提供磁吸网格，导图档不开放', () => {
     expect(ModePolicy.snapGrid('notes')).toBe(true);
-    expect(ModePolicy.snapGrid('write')).toBe(false);
+    expect(ModePolicy.snapGrid('write')).toBe(true);
     expect(ModePolicy.snapGrid('mindmap')).toBe(false);
   });
 
@@ -210,7 +210,7 @@ describe('A · 磁吸网格', () => {
     expect(two.style.top).toBe(one.style.top);
   });
 
-  test('开关关 / 写作档：即使 ctrl._snapGrid 为真也不吸附', () => {
+  test('开关关：即使三档都支持也不吸附', () => {
     const c1 = makeCard('n1', 10, 20);
     const ctrlOff = makeDragCtrl([c1], { snapGrid: false });
     CardInteractions.startGroupDrag({ state: {}, ctrl: ctrlOff }, pointer('pointerdown', { clientX: 100, clientY: 100 }), c1);
@@ -219,13 +219,14 @@ describe('A · 磁吸网格', () => {
     expect(c1.style.left).toBe('115px');
     expect(c1.style.top).toBe('127px');
 
+    // 写作档同样生效：开启后吸附到 24px 世界格
     const c2 = makeCard('n2', 10, 20);
     const ctrlWrite = makeDragCtrl([c2], { snapGrid: true, mode: 'write' });
     CardInteractions.startGroupDrag({ state: {}, ctrl: ctrlWrite }, pointer('pointerdown', { clientX: 100, clientY: 100 }), c2);
     document.dispatchEvent(pointer('pointermove', { clientX: 205, clientY: 207 }));
     document.dispatchEvent(pointer('pointerup', { clientX: 205, clientY: 207 }));
-    expect(c2.style.left).toBe('115px');
-    expect(c2.style.top).toBe('127px');
+    expect(c2.style.left).toBe('120px');
+    expect(c2.style.top).toBe('120px');
   });
 
   test('无快捷键：文档 keydown 上不绑定 Alt 吸附临时切换', () => {
@@ -285,6 +286,67 @@ describe('C · 一键对齐五项', () => {
     expect(v.get('a').y).toBe(100);                  // 40 + 180/3
     expect(v.get('d').y).toBe(160);                  // 40 + 360/3
     expect(v.get('c').y).toBe(220);
+  });
+
+  test('compute：水平居中 / 垂直居中 / 底端对齐（OB 同款选区中线基准）', () => {
+    const cards = [
+      { id: 'a', x: 0, y: 10, w: 100, h: 80 },
+      { id: 'b', x: 200, y: 50, w: 200, h: 40 },
+    ];
+    // 选区 x∈[0,400] 中线 200；y∈[10,90] 中线 50；底边 90
+    const hc = SelectionAlign.compute(cards, 'hcenter');
+    expect(hc.get('a').x).toBe(150);
+    expect(hc.get('b').x).toBe(100);
+    const vc = SelectionAlign.compute(cards, 'vcenter');
+    expect(vc.get('a').y).toBe(10);
+    expect(vc.get('b').y).toBe(30);
+    const bt = SelectionAlign.compute(cards, 'bottom');
+    expect(bt.get('a').y).toBe(10);
+    expect(bt.get('b').y).toBe(50);
+  });
+
+  test('compute：横向分布 / 纵向分布按等分间隙（OB/Figma 口径），非等分坐标', () => {
+    const cards = [
+      { id: 'a', x: 0, y: 0, w: 100, h: 50 },
+      { id: 'b', x: 100, y: 0, w: 200, h: 50 },
+      { id: 'c', x: 600, y: 0, w: 100, h: 50 },
+    ];
+    const h = SelectionAlign.compute(cards, 'hdistribute');
+    // 总跨度 700、卡宽和 400 → 两段间隙各 150；b 起点 = 100 + 150 = 250
+    expect(h.get('a').x).toBe(0);
+    expect(h.get('b').x).toBe(250);
+    expect(h.get('c').x).toBe(600);
+    const v = SelectionAlign.compute([
+      { id: 'a', x: 0, y: 0, w: 100, h: 40 },
+      { id: 'b', x: 0, y: 100, w: 100, h: 120 },
+      { id: 'c', x: 0, y: 400, w: 100, h: 60 },
+    ], 'vdistribute');
+    // 总跨度 460、卡高和 220 → 间隙各 120；b 起点 = 40 + 120 = 160
+    expect(v.get('a').y).toBe(0);
+    expect(v.get('b').y).toBe(160);
+    expect(v.get('c').y).toBe(400);
+  });
+
+  test('compute：按行/按列/按网格排列，只改位置不改尺寸，保留原有顺序', () => {
+    const cards = [
+      { id: 'a', x: 300, y: 0, w: 100, h: 60 },
+      { id: 'b', x: 0, y: 200, w: 80, h: 80 },
+      { id: 'c', x: 100, y: 100, w: 120, h: 50 },
+    ];
+    const row = SelectionAlign.compute(cards, 'row');
+    expect(row.get('b')).toEqual({ x: 0, y: 0 });
+    expect(row.get('c')).toEqual({ x: 104, y: 0 });
+    expect(row.get('a')).toEqual({ x: 248, y: 0 });
+    const col = SelectionAlign.compute(cards, 'col');
+    expect(col.get('a')).toEqual({ x: 0, y: 0 });
+    expect(col.get('c')).toEqual({ x: 0, y: 84 });
+    expect(col.get('b')).toEqual({ x: 0, y: 158 });
+    const grid = SelectionAlign.compute(cards, 'grid');
+    expect(grid.size).toBe(3);
+    // 列数 ceil(sqrt(3))=2，按 y 排序 [a(y=0), c(y=100), b(y=200)] → 第一行 a,c；第二行 b
+    expect(grid.get('a')).toEqual({ x: 0, y: 0 });
+    expect(grid.get('c')).toEqual({ x: 124, y: 0 });
+    expect(grid.get('b')).toEqual({ x: 0, y: 84 });
   });
 
   test('compute：少于 2 项或未知动作返回空 Map', () => {
@@ -382,7 +444,10 @@ describe('C · 一键对齐五项', () => {
       const menu = bar.querySelector('.tw-sel-align-menu');
       expect(alignBtn.style.display).toBe('');
       expect(Array.from(menu.querySelectorAll('button[data-align]')).map((b) => b.dataset.align))
-        .toEqual(['left', 'right', 'top', 'hdistribute', 'vdistribute']);
+        .toEqual(['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom', 'row', 'col', 'grid', 'hdistribute', 'vdistribute']);
+      expect(Array.from(menu.querySelectorAll('button[data-align]')).map((b) => b.textContent))
+        .toEqual(['左对齐', '水平居中', '右对齐', '顶端对齐', '垂直居中', '底端对齐', '按行排列', '按列排列', '按网格排列', '横向分布', '纵向分布']);
+      expect(menu.querySelectorAll('.tw-sel-align-sep')).toHaveLength(3);
 
       // 打开菜单、点「顶对齐」→ 执行并收起
       alignBtn.click();
@@ -511,13 +576,12 @@ describe('缩放条按钮按档位显隐（便签档专属）', () => {
     };
   }
 
-  test('applyModeChrome：goalplan / snap 只在便签档可见，snap-objects 在便签+写作可见，导图档全 hidden', () => {
+  test('applyModeChrome：goalplan 仅便签档可见，snap 与 snap-objects 便签/写作可见、导图隐藏', () => {
     for (const mode of ['notes', 'write', 'mindmap']) {
       const ctrl = makeChromeCtrl(mode);
       ModeController.applyModeChrome({ state: {}, ctrl });
-      const hidden = mode !== 'notes';
-      expect(ctrl._el.querySelector('.tw-zoom-goalplan').hidden).toBe(hidden);
-      expect(ctrl._el.querySelector('.tw-zoom-snap').hidden).toBe(hidden);
+      expect(ctrl._el.querySelector('.tw-zoom-goalplan').hidden).toBe(mode !== 'notes');
+      expect(ctrl._el.querySelector('.tw-zoom-snap').hidden).toBe(mode === 'mindmap');
       expect(ctrl._el.querySelector('.tw-zoom-snap-objects').hidden).toBe(mode === 'mindmap');
     }
   });

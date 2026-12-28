@@ -87,8 +87,18 @@ export async function migrateDataDir(
           continue;
         }
         const content = await adapter.read(file);
-        await adapter.write(target, content);
-        copied++;
+        // 原子复制：同目录临时文件 → 读回校验 → rename，避免中途中断留下 0 字节目标
+        const tmp = normalizePath(`${target}.tmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+        try {
+          await adapter.write(tmp, content);
+          if ((await adapter.read(tmp)) !== content) throw new Error('临时文件校验失败');
+          if (typeof adapter.rename === 'function') await adapter.rename(tmp, target);
+          else await adapter.write(target, content);
+          copied++;
+        } catch {
+          await adapter.remove(tmp).catch(() => {});
+          throw new Error('复制失败');
+        }
       } catch {
         failed++; // 单文件失败跳过，不中断其余文件
       }

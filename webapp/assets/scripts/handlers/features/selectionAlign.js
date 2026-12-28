@@ -1,17 +1,19 @@
 /**
- * selectionAlign — 多选卡片「一键对齐」五项动作（选区浮动条菜单）。
+ * selectionAlign — 多选卡片「一键对齐」九项动作（选区浮动条菜单，语义对标 Obsidian Canvas Align）。
  *
- * 五种动作都是对「当前选中卡片集合」的一次性、可预测重排，与磁吸网格互补：
- * 即使网格吸附开着，点「左对齐」也严格对齐到组内基准，不被网格拽偏。
- *   · left        左对齐：所有卡 x = min(x)，y 不变
- *   · right       右对齐：所有卡右边缘 = max(x + w)，y 不变
- *   · top         顶对齐：所有卡 y = min(y)，x 不变
- *   · hdistribute 水平等距：按 x 排序，最左/最右不动，中间等分间距，y 不变
- *   · vdistribute 垂直等距：按 y 排序，最上/最下不动，中间等分间距，x 不变
+ * 九项都是对「当前选中卡片集合」的一次性、可预测重排，只改位置、不改尺寸与旋转，
+ * 与磁吸网格互补：即使网格吸附开着，点「左对齐」也严格对齐到组内基准，不被网格拽偏。
+ * 分组与 OB 中文界面一致：
+ *   · 对齐   left 左对齐 / hcenter 水平居中 / right 右对齐
+ *           top 顶端对齐 / vcenter 垂直居中 / bottom 底端对齐
+ *   · 排布   row 按行排列 / col 按列排列 / grid 按网格排列（只动选中集，不改尺寸，
+ *            与全画布尺寸归零的「一键排版」职责分离）
+ *   · 分布   hdistribute 横向分布 / vdistribute 纵向分布（OB/Figma 口径：等分间隙，
+ *            保留首尾卡外缘，各卡尺寸不变，相邻空隙相等）
  *
- * 宽度口径：w 取 _geo 缓存（ViewportCuller.measureCard 的 offsetWidth）或 el.offsetWidth，
- * 即含 --tw-card-zoom 的版面宽度；旋转是 CSS transform，与 left/top 同口径按未旋转版面盒对齐，
- * 保证五项动作共用一套几何、不互相打架。
+ * 宽度/高度口径：w/h 取 _geo 缓存（ViewportCuller.measureCard 的 offsetWidth/Height）
+ * 或 el.offsetWidth/Height，即含 --tw-card-zoom 的版面盒；旋转是 CSS transform，
+ * 按未旋转版面盒对齐，九项共用一套几何、不互相打架。
  *
  * 只作用于卡片（.tw-card），贴纸不参与（与合并/连线同口径，避免依附贴纸错位）。
  * 提交与 selectionScale.commit 同构：一次 _undoStack.push() + 单趟 WritingDoc.setTransforms
@@ -19,36 +21,89 @@
  */
 import { WritingDoc } from './writingDoc.js';
 
+const GAP = 24;   // 排布间距，与 24px 世界格同口径
+
 export const SelectionAlign = {
-  /** 纯几何：cards = [{id, x, y}] → Map<id, {x, y}>（已取整）。 */
+  /** 纯几何：cards = [{id, x, y, w, h}] → Map<id, {x, y}>（已取整）。 */
   compute(cards, kind) {
     const out = new Map();
     const arr = (cards || []).filter((c) => c && c.id);
     if (arr.length < 2) return out;
     const num = (v) => { const n = Number(v); return isFinite(n) ? n : 0; };
+    const W = (c) => num(c.w);
+    const H = (c) => num(c.h);
+    const minX = Math.min(...arr.map((c) => num(c.x)));
+    const maxR = Math.max(...arr.map((c) => num(c.x) + W(c)));
+    const minY = Math.min(...arr.map((c) => num(c.y)));
+    const maxB = Math.max(...arr.map((c) => num(c.y) + H(c)));
+    const cx = (minX + maxR) / 2;
+    const cy = (minY + maxB) / 2;
+
     if (kind === 'left') {
-      const x = Math.round(Math.min(...arr.map((c) => num(c.x))));
+      const x = Math.round(minX);
       arr.forEach((c) => out.set(c.id, { x, y: Math.round(num(c.y)) }));
+    } else if (kind === 'hcenter') {
+      arr.forEach((c) => out.set(c.id, { x: Math.round(cx - W(c) / 2), y: Math.round(num(c.y)) }));
     } else if (kind === 'right') {
-      const right = Math.max(...arr.map((c) => num(c.x) + num(c.w)));
-      arr.forEach((c) => out.set(c.id, { x: Math.round(right - num(c.w)), y: Math.round(num(c.y)) }));
+      arr.forEach((c) => out.set(c.id, { x: Math.round(maxR - W(c)), y: Math.round(num(c.y)) }));
     } else if (kind === 'top') {
-      const y = Math.round(Math.min(...arr.map((c) => num(c.y))));
+      const y = Math.round(minY);
       arr.forEach((c) => out.set(c.id, { x: Math.round(num(c.x)), y }));
+    } else if (kind === 'vcenter') {
+      arr.forEach((c) => out.set(c.id, { x: Math.round(num(c.x)), y: Math.round(cy - H(c) / 2) }));
+    } else if (kind === 'bottom') {
+      arr.forEach((c) => out.set(c.id, { x: Math.round(num(c.x)), y: Math.round(maxB - H(c)) }));
     } else if (kind === 'hdistribute' || kind === 'vdistribute') {
+      // OB / Figma 口径：等分「间隙」而非等分坐标；首尾外缘不动，尺寸不变
       const horiz = kind === 'hdistribute';
       const key = horiz ? 'x' : 'y';
+      const size = horiz ? W : H;
       const sorted = arr.slice().sort((a, b) => num(a[key]) - num(b[key]));
-      const first = num(sorted[0][key]);
-      const last = num(sorted[sorted.length - 1][key]);
-      const span = last - first;
-      const n = sorted.length;
+      const first = sorted[0], last = sorted[sorted.length - 1];
+      const start = num(first[key]);
+      const end = num(last[key]) + size(last);
+      const sumSizes = sorted.reduce((s, c) => s + size(c), 0);
+      const gap = (end - start - sumSizes) / (sorted.length - 1);
+      let cursor = start;
       sorted.forEach((c, i) => {
-        const v = Math.round(first + (span * i) / (n - 1));
-        out.set(c.id, horiz
-          ? { x: v, y: Math.round(num(c.y)) }
-          : { x: Math.round(num(c.x)), y: v });
+        const v = i === sorted.length - 1 ? num(last[key]) : Math.round(cursor);
+        out.set(c.id, horiz ? { x: v, y: Math.round(num(c.y)) } : { x: Math.round(num(c.x)), y: v });
+        cursor += size(c) + gap;
       });
+    } else if (kind === 'row') {
+      const sorted = arr.slice().sort((a, b) => num(a.x) - num(b.x));
+      const y = Math.round(minY);
+      let x = minX;
+      sorted.forEach((c) => {
+        out.set(c.id, { x: Math.round(x), y });
+        x += W(c) + GAP;
+      });
+    } else if (kind === 'col') {
+      const sorted = arr.slice().sort((a, b) => num(a.y) - num(b.y));
+      const x = Math.round(minX);
+      let y = minY;
+      sorted.forEach((c) => {
+        out.set(c.id, { x, y: Math.round(y) });
+        y += H(c) + GAP;
+      });
+    } else if (kind === 'grid') {
+      // 按当前视觉顺序（先按 y 分行，行内按 x）重排成紧凑长方形网格，尺寸与旋转不变
+      const cols = Math.max(1, Math.ceil(Math.sqrt(arr.length)));
+      const rows = Math.ceil(arr.length / cols);
+      const byY = arr.slice().sort((a, b) => num(a.y) - num(b.y) || num(a.x) - num(b.x));
+      const bands = [];
+      for (let r = 0; r < rows; r++) bands.push(byY.slice(r * cols, (r + 1) * cols));
+      const colW = Array.from({ length: cols }, (_, c) => Math.max(1, ...bands.map((b) => (b[c] ? W(b[c]) : 0))));
+      const rowH = bands.map((b) => Math.max(1, ...b.map((c) => H(c))));
+      const colX = [];
+      let accX = minX;
+      for (let c = 0; c < cols; c++) { colX.push(accX); accX += colW[c] + GAP; }
+      const rowY = [];
+      let accY = minY;
+      for (let r = 0; r < rows; r++) { rowY.push(accY); accY += rowH[r] + GAP; }
+      bands.forEach((band, r) => band.forEach((c, k) => {
+        out.set(c.id, { x: Math.round(colX[k]), y: Math.round(rowY[r]) });
+      }));
     }
     return out;
   },
@@ -72,6 +127,7 @@ export const SelectionAlign = {
         x: n ? Number(n.x) || 0 : parseFloat(el.style.left) || 0,
         y: n ? Number(n.y) || 0 : parseFloat(el.style.top) || 0,
         w: (g && g.w) || el.offsetWidth || 0,
+        h: (g && g.h) || el.offsetHeight || 0,
       };
     });
     const tr = this.compute(cards, kind);

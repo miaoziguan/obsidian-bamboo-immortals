@@ -102,6 +102,7 @@ describe('撕拉 DOM 接线与语义', () => {
       byId: domref.byId, getStyleMount: domref.getStyleMount,
       isolateStickerHtml: isolateMod.isolateStickerHtml, SvgIsolate: svgMod.SvgIsolate,
       peelGeometry: opts.peelSpy || peelMod.peelGeometry, shouldDetach: peelMod.shouldDetach, restGeometry: peelMod.restGeometry,
+      SnapResolver: loadModule('handlers/features/snapResolver.js', ['SnapResolver']).SnapResolver,
     });
     const ctrl = { _canvas: canvas, _zTop: 0 };
     MaterialMarket._ctrl = ctrl;

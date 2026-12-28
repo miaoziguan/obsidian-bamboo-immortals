@@ -24,6 +24,16 @@ html body .workspace-leaf-content[data-type="bamboo-module"] .view-header {
   display: none;
 }
 
+/* 画中卷视图（bamboo-scroll）：此前只清了首页与模块的 leaf 内边距，漏了本视图。
+   Obsidian 默认 `.workspace-leaf-content .view-content` 带
+   `padding: var(--size-4-3) var(--size-4-3) var(--size-4-8)`，其中底部 --size-4-8=32px
+   会让 iframe 比面板短一截，底部露出 32px 原生底色——暗色下就是一条横贯的暗影带，
+   与 webapp 的主题渐变之间形成硬边。清零后 iframe 精确铺满面板，暗影自然消失。 */
+html body .workspace-leaf-content[data-type="bamboo-scroll"] .view-content {
+  padding: 0;
+  margin: 0;
+}
+
 .bamboo-review-container {
   width: 100%;
   height: 100%;

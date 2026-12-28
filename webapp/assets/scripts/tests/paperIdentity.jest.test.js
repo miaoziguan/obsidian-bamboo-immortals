@@ -1,24 +1,19 @@
 /**
- * 纸样身份契约 —— 防「id 与中文名认反」的回归锁。
+ * 纸样身份契约 —— 防「id 与中文名认反」与「内置回潮」的回归锁。
  *
- * 事故：曾把 plain 与 shuyan 认反（误以为 素笺=shuyan），于是把「素笺定宽不定高」
- * 的需求改到了 shuyan 身上 —— 而 shuyan 是【书燕】：600/300 定高画框纸样。
- * 结果摘掉了画里包住正文的矩形框、改了装饰画的绘制方式，书燕样式明显变化。
+ * 历史事故：曾把 plain 与 shuyan 认反（误以为 素笺=shuyan），把「素笺定宽不定高」
+ * 改到了 shuyan（书燕）身上，摘掉了画里包住正文的矩形框、改了装饰画绘制方式。
  *
- * 真实映射（PAPER_LABELS）：
- *   素笺 = plain      夜光 = night      书燕 = shuyan
- *   红绸 = redsilk    若水 = ruoshui    腾云 = tengyun    举火 = juhuo    映月 = yingyue
- *
- * 本文件把「谁是谁」以及「各自的布局性质」钉死：
- *   · 素笺(plain) / 夜光(night)：定宽不定高 —— 不得加 height / aspect-ratio，正文不得绝对定位滚动；
- *   · 书燕(shuyan) 及其余装饰纸样：定高画框 —— 美术不可动（改动应走字号自适应，而非改画）。
+ * 2026-12 拆分：原内置的六款装饰纸样已上架素材市场（书燕/红绸/若水/腾云/举火/映月），
+ * 插件端只保留流式两类 plain/night；LEGACY_PAPER_ALIAS 仅作旧 id → 市场中文名的读档迁移，
+ * 不得重新把它们的 CSS 内置回 notes.css。
  */
 const fs = require('fs');
 const path = require('path');
 const { loadModule } = require('./__helpers__/testUtils');
 
 const NOTES_CSS = fs.readFileSync(path.join(__dirname, '../../styles/notes.css'), 'utf8');
-const { PAPER_LABELS } = loadModule('handlers/features/twConfig.js', ['PAPER_LABELS']);
+const { PAPERS, PAPER_LABELS, LEGACY_PAPER_ALIAS } = loadModule('handlers/features/twConfig.js', ['PAPERS', 'PAPER_LABELS', 'LEGACY_PAPER_ALIAS']);
 
 function parseRules(css) {
   const clean = css.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -38,19 +33,28 @@ function decl(body, prop) {
 }
 const valsOf = (selector, prop) => rulesMatching(selector).map((r) => decl(r.body, prop)).filter(Boolean);
 
-describe('纸样 id ↔ 中文名映射（防认反）', () => {
-  test('素笺 = plain，夜光 = night，书燕 = shuyan', () => {
+describe('内置纸样收敛为流式两类', () => {
+  test('PAPERS = plain / night，中文名映射准确', () => {
+    expect(PAPERS).toEqual(['plain', 'night']);
     expect(PAPER_LABELS.plain).toBe('素笺');
     expect(PAPER_LABELS.night).toBe('夜光');
-    expect(PAPER_LABELS.shuyan).toBe('书燕');
   });
 
-  test('其余装饰纸样名称映射', () => {
-    expect(PAPER_LABELS.redsilk).toBe('红绸');
-    expect(PAPER_LABELS.ruoshui).toBe('若水');
-    expect(PAPER_LABELS.tengyun).toBe('腾云');
-    expect(PAPER_LABELS.juhuo).toBe('举火');
-    expect(PAPER_LABELS.yingyue).toBe('映月');
+  test('原内置六款不再有 notes.css 规则，也不在 PAPERS / PAPER_LABELS 中', () => {
+    for (const key of Object.keys(LEGACY_PAPER_ALIAS)) {
+      expect(PAPERS).not.toContain(key);
+      expect(PAPER_LABELS[key]).toBeUndefined();
+      expect(NOTES_CSS).not.toContain(`[data-paper="${key}"]`);
+    }
+  });
+});
+
+describe('旧内置 id → 素材市场中文名迁移映射', () => {
+  test('六个旧 id 精确映射到上架的中文素材名', () => {
+    expect(LEGACY_PAPER_ALIAS).toEqual({
+      shuyan: '书燕', redsilk: '红绸', ruoshui: '若水',
+      tengyun: '腾云', juhuo: '举火', yingyue: '映月',
+    });
   });
 });
 
@@ -64,28 +68,6 @@ describe('素笺 / 夜光：定宽不定高（不得加定高或把正文钉进�
     test(`${p} 的正文在常规流（不绝对定位、不滚动）`, () => {
       expect(valsOf(`.tw-card[data-paper="${p}"] .tw-card-text`, 'position')).not.toContain('absolute');
       expect(valsOf(`.tw-card[data-paper="${p}"] .tw-card-text`, 'overflow')).toEqual([]);
-    });
-  });
-});
-
-describe('书燕及装饰纸样：定高画框，美术不得改动', () => {
-  test('书燕(shuyan) 保持 600/300 定高 + 正文绝对定位滚动', () => {
-    expect(valsOf('.tw-card[data-paper="shuyan"]', 'aspect-ratio')).toContain('600 / 300');
-    expect(valsOf('.tw-card[data-paper="shuyan"] .tw-card-text', 'position')).toContain('absolute');
-    expect(valsOf('.tw-card[data-paper="shuyan"] .tw-card-text', 'overflow')).toContain('auto');
-  });
-
-  test('书燕装饰画保持 100% 100% 铺满，且画内矩形框仍在', () => {
-    const size = valsOf('.tw-card[data-paper="shuyan"] .tw-card-main::after', 'background-size');
-    expect(size.some((v) => v.startsWith('100% 100%'))).toBe(true);
-    const after = rulesMatching('.tw-card[data-paper="shuyan"] .tw-card-main::after');
-    expect(after.length).toBeGreaterThan(0);
-    expect(after[after.length - 1].body).toContain('matrix(1.328526'); // 包住正文的矩形框
-  });
-
-  test('其余装饰纸样保持 600/300 定高（字号自适的前提）', () => {
-    ['redsilk', 'ruoshui', 'tengyun', 'juhuo', 'yingyue'].forEach((p) => {
-      expect(valsOf(`.tw-card[data-paper="${p}"]`, 'aspect-ratio')).toContain('600 / 300');
     });
   });
 });

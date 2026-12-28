@@ -110,6 +110,11 @@ export const CanvasZoomUI = {
         + '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="7" height="9" rx="1"/><rect x="14.5" y="10" width="7" height="9" rx="1"/><path d="M12 2v20" stroke-width="1.4" stroke-dasharray="2 2"/></svg>'
         + '</button>'
       : '';
+    // 机身浮动模式开关（三档共用，默认关）：只有点此键开启后，机身空白处才可拖动移位；
+    // 图标画「四向移动箭头」，一眼可读「拖着走」，与抓手（平移画布）明确区分。
+    const floatBtn = (typeof adapter.onFloat === 'function')
+      ? '<button type="button" class="tw-zoom-btn tw-zoom-float" data-act="float" title="机身浮动：已关闭，点击开启（拖拽打字机到画布任意位置）" aria-label="机身浮动开关（当前：关闭）"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M2 12h20"/><path d="m9 5 3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3"/></svg></button>'
+      : '';
     // 光效入口（三档共用）：顶光 / 底光参数浮层的唯一开关。
     // 只有 adapter 提供 onLight 时才生成；主 bar 与导图 bar 各有一枚，共用同一份状态与浮层。
     const lightBtn = (typeof adapter.onLight === 'function')
@@ -164,7 +169,7 @@ export const CanvasZoomUI = {
         '<button type="button" class="tw-zoom-btn" data-act="fit"  title="适应内容" aria-label="适应内容">⤢</button>')
       + '</div>'
       + '<div class="tw-zoom-group tw-zoom-group--canvas">'
-      + pack(docGroupsBtn, marketBtn, linkToggleBtn, orderBtn, bgBtn, snapBtn, snapObjBtn, lightBtn, searchBtn)
+      + pack(docGroupsBtn, marketBtn, linkToggleBtn, orderBtn, bgBtn, snapBtn, snapObjBtn, floatBtn, lightBtn, searchBtn)
       + '</div>';
     host.appendChild(bar);
 
@@ -177,6 +182,7 @@ export const CanvasZoomUI = {
     const bgEl = bar.querySelector('.tw-zoom-bg');
     const snapEl = bar.querySelector('.tw-zoom-snap');
     const snapObjEl = bar.querySelector('.tw-zoom-snap-objects');
+    const floatEl = bar.querySelector('.tw-zoom-float');
     const lightEl = bar.querySelector('.tw-zoom-light');
     const docGroupsEl = bar.querySelector('.tw-zoom-docgroups');
     const sync = () => {
@@ -250,6 +256,15 @@ export const CanvasZoomUI = {
         if (snapObjEl.getAttribute('aria-label') !== label) snapObjEl.setAttribute('aria-label', label);
         snapObjEl.title = '对齐物体：' + (on ? '已开启（点击关闭）' : '已关闭，点击开启') + '，拖拽靠近其它卡片时显示对齐参考线并吸附';
       }
+      // 机身浮动模式：独立开关，.active = 已开启；title/aria 随状态翻。
+      if (floatEl && typeof adapter.isFloatActive === 'function') {
+        const on = !!adapter.isFloatActive();
+        floatEl.classList.toggle('active', on);
+        const label = '机身浮动开关（当前：' + (on ? '开启' : '关闭') + '）';
+        if (floatEl.getAttribute('aria-label') !== label) floatEl.setAttribute('aria-label', label);
+        floatEl.title = '机身浮动：' + (on ? '已开启（点击关闭并归位）' : '已关闭，点击开启')
+          + '，拖拽打字机到画布任意位置';
+      }
       // 光效开启态：顶光或底光任一开启即高亮，面板开关与按钮状态同源
       if (lightEl && typeof adapter.isLightOn === 'function') {
         lightEl.classList.toggle('active', !!adapter.isLightOn());
@@ -293,6 +308,7 @@ export const CanvasZoomUI = {
         else if (act === 'bg' && typeof adapter.onBg === 'function') adapter.onBg();
         else if (act === 'snap-grid' && typeof adapter.onSnapGrid === 'function') adapter.onSnapGrid();
         else if (act === 'snap-objects' && typeof adapter.onSnapObjects === 'function') adapter.onSnapObjects();
+        else if (act === 'float' && typeof adapter.onFloat === 'function') adapter.onFloat();
         else if (act === 'light' && typeof adapter.onLight === 'function') adapter.onLight();
         else if (act === 'search' && typeof adapter.onSearch === 'function') adapter.onSearch();
         else if (act === 'import' && typeof adapter.onImport === 'function') adapter.onImport();

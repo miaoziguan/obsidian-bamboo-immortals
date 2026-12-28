@@ -93,11 +93,19 @@ export const DEFAULT_FONT = "modern";
 export const FONT_LABELS = { classic: "宋 A", modern: "黑 B", kai: "楷 C" };
 export const FONT_FEEDBACK = { classic: "SERIF 宋体", modern: "SANS 黑体", kai: "KAI 楷体" };
 
-// 便签纸张样式：与 base.css 的 .tw-card[data-paper="x"] 一一对应。
-export const PAPERS = ["plain", "night", "shuyan", "redsilk", "ruoshui", "tengyun", "juhuo", "yingyue"];
-export const PAPER_LABELS = { plain: "素笺", night: "夜光", shuyan: "书燕", redsilk: "红绸", ruoshui: "若水", tengyun: "腾云", juhuo: "举火", yingyue: "映月" };
-export const PAPER_FEEDBACK = { plain: "素笺 PLAIN", night: "夜光 NIGHT", shuyan: "书燕 SHUYAN", redsilk: "红绸 REDSILK", ruoshui: "若水 RUOSHUI", tengyun: "腾云 TENGYUN", juhuo: "举火 JUHUO", yingyue: "映月 YINGYUE" };
-export const PAPER_TITLES = { plain: "Bamboo Immortals", night: "Bamboo Immortals", shuyan: "BAMBOO IMMORTALS", redsilk: "BAMBOO IMMORTALS", ruoshui: "BAMBOO IMMORTALS", tengyun: "BAMBOO IMMORTALS", juhuo: "BAMBOO IMMORTALS", yingyue: "BAMBOO IMMORTALS" };
+// 便签纸张样式：与 notes.css 的 .tw-card[data-paper="x"] 一一对应。
+// 原内置的六款装饰纸样（书燕/红绸/若水/腾云/举火/映月）已拆分上架素材市场，插件端只保留流式两类。
+export const PAPERS = ["plain", "night"];
+export const PAPER_LABELS = { plain: "素笺", night: "夜光" };
+export const PAPER_FEEDBACK = { plain: "素笺 PLAIN", night: "夜光 NIGHT" };
+export const PAPER_TITLES = { plain: "Bamboo Immortals", night: "Bamboo Immortals" };
+
+// 旧内置纸样 id → 素材市场中文名：仅用于既有便签的向后兼容迁移（不内置 CSS 与美术），
+// 用户从素材市场下载对应皮肤后，旧便签即可自动命中同名 CSS 恢复原貌。
+export const LEGACY_PAPER_ALIAS = {
+  shuyan: "书燕", redsilk: "红绸", ruoshui: "若水",
+  tengyun: "腾云", juhuo: "举火", yingyue: "映月",
+};
 
 // 市场素材动态注册表：下载的纸纹 / 字体并入「切换便签样式 / 切换字体」循环（内置 + 市场）。
 // 由 materialMarket.js 在安装 / 卸载时调用；applyPaper、bindPaperSwitch、字体循环等消费。
@@ -121,7 +129,7 @@ export const LEVEL_GROUPS = [
 ];
 export const LEVEL_LADDER = ["h1", "h2", "h3", "h4", "h5", "h6", "p"];
 
-// 定版纸样（书燕等）：文本区按比例预留、纸高固定，字放太大撑破留白 → 字级封顶见 FONT_MAX_IDX_FIXED；
+// 定版纸样（市场里按百分比预留文本区、纸高固定的皮肤）：字放太大撑破留白 → 字级封顶见 FONT_MAX_IDX_FIXED；
 // 流式纸样（素笺/夜光）字变大纸自然变长，可一路到最大档。固定集由 PAPERS 派生（去掉流式两类），新增定版纸样无需改 maxFontIdx。
 export const FLOWING_PAPER_SET = new Set(['plain', 'night']);
 export const FONT_MAX_IDX_FIXED = 5;   // 定版纸样字级封顶档位（对应 FONT_SCALES[5] = 很大 140%）
@@ -187,6 +195,7 @@ if (typeof globalThis !== 'undefined') {
   globalThis.PAPER_LABELS = PAPER_LABELS;
   globalThis.PAPER_FEEDBACK = PAPER_FEEDBACK;
   globalThis.PAPER_TITLES = PAPER_TITLES;
+  globalThis.LEGACY_PAPER_ALIAS = LEGACY_PAPER_ALIAS;
   globalThis.MARKET_PAPERS = MARKET_PAPERS;
   globalThis.MARKET_FONTS = MARKET_FONTS;
   globalThis.registerMarketPaper = registerMarketPaper;

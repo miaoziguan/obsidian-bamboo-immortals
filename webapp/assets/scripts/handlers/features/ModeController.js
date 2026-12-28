@@ -801,8 +801,8 @@ export const ModeController = {
     // 目标规划卡只在便签档可生成（写作档的 _commitInput 走长文/单卡分支），其它档隐藏避免误点无反馈。
     const goalPlanBtn = root.querySelector('.tw-zoom-goalplan');
     if (goalPlanBtn) goalPlanBtn.hidden = P.id !== 'notes';
-    // 磁吸网格只有便签档有语义（ModePolicy.snapGrid），写作/导图档隐藏；
-    // 按钮在 mount 时按 adapter 一次性生成，必须随切档动态 hidden（同 goalplan 键）。
+    // 磁吸网格仅在便签/写作档有语义（导图档无意义，ModePolicy.snapGrid=false）；
+    // 按钮在 mount 时按 adapter 一次性生成，随切档动态 hidden（同 goalplan 键）。
     const snapBtn = root.querySelector('.tw-zoom-snap');
     if (snapBtn) snapBtn.hidden = !P.snapGrid;
     // 对齐物体：便签/写作两档共用卡片画布，导图档（子弹画布）隐藏；同 snap 键随切档动态 hidden。

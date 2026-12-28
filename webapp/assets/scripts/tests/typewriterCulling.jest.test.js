@@ -1919,11 +1919,71 @@ describe('曲径通幽水波密度与呼吸', () => {
     expect(html).toContain('data-light-reset="lamp"');
 
     const range = view._lightPanel.querySelector('[data-light-range="lamp-width"]');
+    expect(range.min).toBe('120');
+    expect(range.max).toBe('1200');
+    expect(range.step).toBe('10');
     range.value = '260';
     feature._onLightInput.call(view, evt(range));
     expect(view._light.lamp.width).toBe(260);
     expect(fx.host.style.getPropertyValue('--tw-lamp-width')).toBe('260px');
     expect(view._lightPanel.querySelector('[data-light-num="lamp-width"]').textContent).toBe('260px');
+    range.value = '720';
+    feature._onLightInput.call(view, evt(range));
+    expect(view._light.lamp.width).toBe(720);
+    expect(fx.host.style.getPropertyValue('--tw-lamp-width')).toBe('720px');
+    expect(fx.host.style.getPropertyValue('--tw-lamp-aperture')).toBe('338px');
+    expect(view._lightPanel.querySelector('[data-light-num="lamp-width"]').textContent).toBe('720px');
+    const savedVw = window.innerWidth;
+    try {
+      window.innerWidth = 1920;
+      range.value = '1200';
+      feature._onLightInput.call(view, evt(range));
+      expect(view._light.lamp.width).toBe(1200);
+      expect(fx.host.style.getPropertyValue('--tw-lamp-width')).toBe('1200px');
+      expect(fx.host.style.getPropertyValue('--tw-lamp-aperture')).toBe('578px');
+      expect(fx.host.style.getPropertyValue('--tw-lamp-cone-width')).toBe('1445px');
+      expect(view._lightPanel.querySelector('[data-light-num="lamp-width"]').textContent).toBe('1200px');
+    } finally {
+      window.innerWidth = savedVw;
+    }
+  });
+
+  test('宽灯与光锥下口联动：窄面板灯体收敛，光锥不倒挂', () => {
+    const savedVw = window.innerWidth;
+    const probe = (vw, width, beam) => {
+      window.innerWidth = vw;
+      const fx = lightFixture('lamp', 60);
+      fx.ctrl._light.lamp.width = width;
+      fx.ctrl._light.lamp.beam = beam;
+      feature._applyLight.call(fx.ctrl);
+      const cone = document.createElement('div');
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      const pathEl = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      pathEl.setAttribute('class', 'tw-lamp-cone-path');
+      svg.appendChild(pathEl);
+      cone.appendChild(svg);
+      const view = viewOf(fx);
+      view._lightLampCone = cone;
+      feature._syncLampCone.call(view);
+      return {
+        style: fx.host.style,
+        d: cone.querySelector('.tw-lamp-cone-path').getAttribute('d'),
+      };
+    };
+    try {
+      const wide = probe(1920, 1200, 100);
+      expect(wide.style.getPropertyValue('--tw-lamp-width')).toBe('1200px');
+      expect(wide.style.getPropertyValue('--tw-lamp-cone-width')).toBe('1445px');
+      expect(wide.d).toContain('M 10.00 0 L 90.00 0');
+
+      const narrow = probe(900, 1200, 40);
+      expect(narrow.style.getPropertyValue('--tw-lamp-width')).toBe('648px');
+      expect(narrow.style.getPropertyValue('--tw-lamp-aperture')).toBe('302px');
+      expect(narrow.style.getPropertyValue('--tw-lamp-cone-width')).toBe('755px');
+      expect(narrow.d).toContain('M 10.00 0 L 90.00 0');
+    } finally {
+      window.innerWidth = savedVw;
+    }
   });
 
   test('滚动端盖调节光锥角度与光线亮度', () => {
@@ -1993,8 +2053,8 @@ describe('曲径通幽水波密度与呼吸', () => {
   });
 
   test('台灯宽度 / 光锥角度 / 投射距离范围已放宽', () => {
-    const hi = feature._normalizeLight({ mode: 'lamp', lamp: { width: 999, beam: 999, reach: 999 } }).lamp;
-    expect(hi.width).toBe(420);
+    const hi = feature._normalizeLight({ mode: 'lamp', lamp: { width: 9999, beam: 999, reach: 999 } }).lamp;
+    expect(hi.width).toBe(1200);
     expect(hi.beam).toBe(100);
     expect(hi.reach).toBe(100);
     const lo = feature._normalizeLight({ mode: 'lamp', lamp: { width: 1, beam: 1, reach: 1 } }).lamp;
@@ -2204,5 +2264,129 @@ describe('目标规划卡宽度手柄：真实创建/挂载路径必须带上 te
     const card = feature._mountCard(note);
     expect(card.getAttribute('data-tw-goalplan')).toBe('1');
     expect(card.querySelector('.tw-card-width')).not.toBeNull();
+  });
+});
+
+describe('点击机身收敛为太极印', () => {
+  const fixture = () => {
+    const root = document.createElement('div');
+    root.className = 'scroll-typewriter-feature';
+    const canvas = document.createElement('div');
+    canvas.className = 'tw-canvas';
+    canvas.id = 'twCanvas';
+    const beeper = document.createElement('div');
+    beeper.className = 'tw-beeper';
+    const caseEl = document.createElement('div');
+    caseEl.className = 'tw-case';
+    const label = document.createElement('div');
+    label.className = 'tw-case-label';
+    const brand = document.createElement('button');
+    brand.type = 'button';
+    brand.id = 'twBrandCollapse';
+    brand.textContent = '竹林中国';
+    const paper = document.createElement('button');
+    paper.type = 'button';
+    paper.id = 'twPaper';
+    const input = document.createElement('textarea');
+    input.id = 'twInput';
+    label.append(brand, paper);
+    caseEl.append(label, input);
+    beeper.appendChild(caseEl);
+    const orb = document.createElement('button');
+    orb.type = 'button';
+    orb.id = 'twTaijiOrb';
+    orb.setAttribute('aria-hidden', 'true');
+    orb.tabIndex = -1;
+    beeper.appendChild(orb);
+    root.append(canvas, beeper);
+    document.body.appendChild(root);
+    const calls = { light: 0, market: 0, docPanel: 0 };
+    const view = Object.assign(Object.create(feature), {
+      _el: root,
+      _case: caseEl,
+      _closeLightPanel: () => { calls.light++; },
+      _hideDocPanel: () => { calls.docPanel++; },
+    });
+    const prevMarket = global.MaterialMarket;
+    global.MaterialMarket = { close: () => { calls.market++; } };
+    return {
+      root, calls, view,
+      cleanup: () => {
+        global.MaterialMarket = prevMarket;
+        root.remove();
+      },
+    };
+  };
+
+  test('点铭牌切换方形态，不触发太极收敛', () => {
+    const f = fixture();
+    try {
+      feature._bindBrandForm.call(f.view);
+      const brand = f.root.querySelector('#twBrandCollapse');
+      const canvas = f.root.querySelector('#twCanvas');
+      const orb = f.root.querySelector('#twTaijiOrb');
+
+      brand.click();
+      expect(f.root.classList.contains('tw-form-square')).toBe(true);
+      expect(f.root.querySelector('.tw-case').classList.contains('tw-square')).toBe(true);
+      expect(f.root.classList.contains('tw-collapsed')).toBe(false);
+      expect(canvas.hidden).toBe(false);
+      expect(brand.getAttribute('aria-pressed')).toBe('true');
+      expect(brand.title).toBe('恢复长条机身');
+      expect(f.calls).toEqual({ light: 1, market: 1, docPanel: 1 });
+
+      brand.click();
+      expect(f.root.classList.contains('tw-form-square')).toBe(false);
+      expect(f.root.querySelector('.tw-case').classList.contains('tw-square')).toBe(false);
+      expect(brand.getAttribute('aria-pressed')).toBe('false');
+      expect(brand.title).toBe('切换为方形机身');
+      expect(orb.getAttribute('aria-hidden')).toBe('true');
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  test('点机壳空白幻化为太极印、点太极印展开并保留当前方形态', () => {
+    const f = fixture();
+    try {
+      feature._bindBrandForm.call(f.view);
+      const caseEl = f.root.querySelector('.tw-case');
+      const brand = f.root.querySelector('#twBrandCollapse');
+      const orb = f.root.querySelector('#twTaijiOrb');
+      const canvas = f.root.querySelector('#twCanvas');
+
+      brand.click(); // 先切到方形态
+      caseEl.click(); // 点机壳空白 → 太极印
+      expect(f.root.classList.contains('tw-collapsed')).toBe(true);
+      expect(f.root.classList.contains('tw-form-square')).toBe(true);
+      expect(canvas.hidden).toBe(false);
+      expect(brand.getAttribute('aria-pressed')).toBe('true');
+      expect(orb.getAttribute('aria-hidden')).toBe('false');
+      expect(orb.tabIndex).toBe(0);
+      expect(f.calls).toEqual({ light: 2, market: 2, docPanel: 2 });
+
+      orb.click();
+      expect(f.root.classList.contains('tw-collapsed')).toBe(false);
+      expect(f.root.classList.contains('tw-form-square')).toBe(true);
+      expect(orb.getAttribute('aria-hidden')).toBe('true');
+      expect(orb.tabIndex).toBe(-1);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  test('输入框与机身功能键不触发形态切换或太极收敛', () => {
+    const f = fixture();
+    try {
+      feature._bindBrandForm.call(f.view);
+      f.root.querySelector('#twInput').click();
+      expect(f.root.classList.contains('tw-form-square')).toBe(false);
+      expect(f.root.classList.contains('tw-collapsed')).toBe(false);
+      f.root.querySelector('#twPaper').click();
+      expect(f.root.classList.contains('tw-form-square')).toBe(false);
+      expect(f.root.classList.contains('tw-collapsed')).toBe(false);
+    } finally {
+      f.cleanup();
+    }
   });
 });

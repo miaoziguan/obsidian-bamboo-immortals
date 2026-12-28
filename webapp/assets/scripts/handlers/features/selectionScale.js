@@ -18,6 +18,7 @@
  * 故预览必须是真实布局（left/top + --tw-card-zoom）而非 CSS transform，否则拖拽中连线冻住。
  */
 import { ZOOM_MIN, ZOOM_MAX } from './twConfig.js';
+import { SnapResolver } from './snapResolver.js';
 import { WritingDoc } from './writingDoc.js';
 import { CanvasViewport } from '../../services/CanvasViewport.js';
 
@@ -268,13 +269,41 @@ function startCornerScale(ctx, e, corner) {
   let moved = false, raf = 0, lastX = sx, lastY = sy, lastEvent = e;
   const currentAnchor = (ev) => anchorOf(snap.bounds, corner, !!(ev && ev.altKey));
   const pointOf = (cx, cy) => CanvasViewport.screenToCanvas(ctx, cx, cy);
+  // 对齐物体（OB 同款：调整大小时也吸附并画参考线）：起手快照目标集，排除当前选区
+  const targets = (typeof ObjectSnap !== 'undefined' && ObjectSnap.targetsOf)
+    ? ObjectSnap.targetsOf(ctrl, new Set(snap.items.map((it) => it.id)), null, ObjectSnap.regionOf(snap.bounds))
+    : [];
+  const compute = (ev) => {
+    const anchor = currentAnchor(ev);
+    const f0 = clampFactor(factorOf(anchor, dragged, pointOf(ev.clientX, ev.clientY)), snap.fMin, snap.fMax);
+    let f = f0;
+    let guides = [];
+    if (SnapResolver.gridOn(ctrl) || SnapResolver.objectOn(ctrl)) {
+      const sb = scaleBounds(snap.bounds, anchor, f0);
+      const preview = { x: sb.minX, y: sb.minY, w: sb.maxX - sb.minX, h: sb.maxY - sb.minY };
+      const anchorX = Math.abs(anchor.x - snap.bounds.minX) < 1e-6 ? 'left' : 'right';
+      const anchorY = Math.abs(anchor.y - snap.bounds.minY) < 1e-6 ? 'top' : 'bottom';
+      const s = SnapResolver.resolveResize({
+        ctrl, box: preview, targetBounds: targets,
+        scale: CanvasViewport.getScale(ctrl),
+        anchorX, anchorY, ratioLocked: false,
+      });
+      guides = s.guides;
+      if (s.snappedX || s.snappedY) {
+        const fx = s.w / (snap.bounds.w || 1);
+        const fy = s.h / (snap.bounds.h || 1);
+        f = clampFactor(s.snappedX ? fx : fy, snap.fMin, snap.fMax);
+      }
+    }
+    return { anchor, f, guides };
+  };
 
   const apply = () => {
     raf = 0;
-    const anchor = currentAnchor(lastEvent);
-    const f = clampFactor(factorOf(anchor, dragged, pointOf(lastX, lastY)), snap.fMin, snap.fMax);
+    const { anchor, f, guides } = compute(lastEvent);
     applyPreview(snap.items, anchor, f, ctrl);
     if (typeof ctrl._updateSelBoxAt === 'function') ctrl._updateSelBoxAt(scaleBounds(snap.bounds, anchor, f));
+    SnapResolver.showGuides(ctrl, guides);
   };
 
   const cleanup = () => {
@@ -283,6 +312,8 @@ function startCornerScale(ctx, e, corner) {
     document.removeEventListener('pointercancel', onCancel);
     document.removeEventListener('keydown', onKey);
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    if (typeof ctrl._hideSnapGuides === 'function') ctrl._hideSnapGuides();
+    if (typeof ctrl._hideSnapGuides === 'function') ctrl._hideSnapGuides();
     if (captureEl.releasePointerCapture && pointerId != null && captureEl.hasPointerCapture && captureEl.hasPointerCapture(pointerId)) {
       try { captureEl.releasePointerCapture(pointerId); } catch (_) {}
     }
@@ -304,9 +335,8 @@ function startCornerScale(ctx, e, corner) {
   };
   const onUp = (ev) => {
     if (pointerId != null && ev.pointerId !== pointerId) return;
-    const anchor = currentAnchor(ev);
+    const { anchor, f } = compute(ev);
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
-    const f = clampFactor(factorOf(anchor, dragged, pointOf(ev.clientX, ev.clientY)), snap.fMin, snap.fMax);
     cleanup();
     if (moved && Math.abs(f - 1) > ZOOM_EPS) commit(ctx, snap, anchor, f);
     else {

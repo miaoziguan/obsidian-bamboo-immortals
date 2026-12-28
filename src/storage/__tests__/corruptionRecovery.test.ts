@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { normalizePath } from 'obsidian';
-import { createMockApp, TFile } from '../../../test/mocks/obsidian';
+import { createMockApp, TFile, Notice } from '../../../test/mocks/obsidian';
 import { VaultStorage } from '../VaultStorage';
 
 /**
@@ -26,6 +26,93 @@ describe('损坏文件的可恢复性', () => {
     expect(backup).toBeTruthy();
     expect(await mock.adapter.read(backup!)).toBe(CORRUPT);      // 内容一字不改
     expect(await mock.adapter.exists('bamboo-review/data/2026-01-01.json')).toBe(false); // 规范路径腾空
+  });
+
+  it('sentinel 损坏期间重复写盘不重复弹 Notice', async () => {
+    Notice.reset();
+    const mock = createMockApp();
+    const storage = new VaultStorage(mock.app as any, 'bamboo-review');
+    await storage.putSetting('k', 'v1');
+    const sentinel = 'bamboo-review/_io_failed.json';
+    await mock.adapter.write(sentinel, '{ 坏');
+    await expect(storage.putSetting('k', 'v2')).rejects.toThrow(/写入被暂停/);
+    await expect(storage.putSetting('k', 'v3')).rejects.toThrow(/写入被暂停/);
+    expect(Notice.messages.filter((m) => m.includes('读失败保护标记'))).toHaveLength(1);
+    await mock.adapter.write(sentinel, '[]');
+    await storage.putSetting('k', 'v4');
+    expect(Notice.messages.filter((m) => m.includes('读失败保护标记'))).toHaveLength(1);
+  });
+
+  it('goals.json 空文件按「写入中断占位」处理：不隔离、不删原文件、暂停写入', async () => {
+    const mock = createMockApp();
+    const storage = new VaultStorage(mock.app as any, 'bamboo-review');
+    const p = 'bamboo-review/goals.json';
+    await mock.adapter.write(p, '');
+    expect(await storage.getGoals()).toEqual([]);
+    expect(await mock.adapter.read(p)).toBe('');
+    expect(Object.keys(mock.adapter.snapshot()).some((k) => k.includes('goals.json.corrupt-'))).toBe(false);
+    await expect(storage.putGoals([{ id: 'g1' }] as any)).rejects.toThrow(/写入被暂停/);
+  });
+
+  it('sentinel 损坏且无快照时归档现场并暂停写入，用户修复后自动恢复', async () => {
+    const mock = createMockApp();
+    const storage = new VaultStorage(mock.app as any, 'bamboo-review');
+    const p = 'bamboo-review/settings.json';
+    await storage.putSetting('k', 'v1');
+    const original = await mock.adapter.read(p);
+    const sentinel = 'bamboo-review/_io_failed.json';
+    await mock.adapter.write(sentinel, '{ 坏 sentinel');
+    await expect(storage.putSetting('k', 'v2')).rejects.toThrow('写入被暂停');
+    expect(await mock.adapter.read(p)).toBe(original);
+    const backups = Object.keys(mock.adapter.snapshot()).filter((k) => k.includes('_io_failed.json.corrupt-'));
+    expect(backups).toHaveLength(1);
+    expect(await mock.adapter.read(backups[0])).toBe('{ 坏 sentinel');
+    await mock.adapter.write(sentinel, '[]');
+    await storage.putSetting('k', 'v2');
+    expect(await mock.adapter.read(p)).toContain('v2');
+  });
+
+  it('sentinel 损坏时优先从最近快照恢复保护标记', async () => {
+    const mock = createMockApp();
+    const storage = new VaultStorage(mock.app as any, 'bamboo-review');
+    await (storage as any)._markIoFailed('bamboo-review/goals.json');
+    await storage.flushIoFailedSentinel();
+    const savedSentinel = await mock.adapter.read('bamboo-review/_io_failed.json');
+    await mock.adapter.write('bamboo-review/_snapshots/20261228-010000/_io_failed.json', savedSentinel);
+    await mock.adapter.write('bamboo-review/_io_failed.json', '{ 坏');
+    await storage.putSetting('k', 'v1');
+    expect(await mock.adapter.read('bamboo-review/_io_failed.json')).toBe(savedSentinel);
+    expect(storage.hasIoFailed('bamboo-review/goals.json')).toBe(true);
+  });
+
+  it('archiveCorrupt 同秒重复调用只留一份现场，不覆盖首次损坏内容', async () => {
+    const mock = createMockApp();
+    const storage = new VaultStorage(mock.app as any, 'bamboo-review');
+    const p = 'bamboo-review/goals.json';
+    await mock.adapter.write(p, 'first corrupt');
+    await storage.archiveCorrupt(p, 'first corrupt');
+    await storage.archiveCorrupt(p, 'second corrupt');
+    const backups = Object.keys(mock.adapter.snapshot()).filter((k) => k.includes('goals.json.corrupt-'));
+    expect(backups).toHaveLength(1);
+    expect(await mock.adapter.read(backups[0])).toBe('first corrupt');
+  });
+
+  it('损坏现场留档走原子替换：裸写 backup 路径被拒时仍能完整留档', async () => {
+    const mock = createMockApp();
+    const storage = new VaultStorage(mock.app as any, 'bamboo-review');
+    await mock.adapter.mkdir('bamboo-review/data');
+    await mock.adapter.write('bamboo-review/data/2026-01-01.json', CORRUPT);
+    const realWrite = mock.adapter.write.bind(mock.adapter);
+    mock.adapter.write = async (p: string, content: string) => {
+      if (p.includes('.corrupt-') && !p.includes('.tmp-')) throw new Error('禁止裸写损坏现场');
+      await realWrite(p, content);
+    };
+
+    expect(await storage.getDay('2026-01-01')).toBeNull();
+    const backup = Object.keys(mock.adapter.snapshot()).find((k) => k.includes('2026-01-01.json.corrupt-'));
+    expect(backup).toBeTruthy();
+    expect(await mock.adapter.read(backup!)).toBe(CORRUPT);
+    expect(await mock.adapter.exists('bamboo-review/data/2026-01-01.json')).toBe(false);
   });
 
   it('getAllDays 遇到损坏文件同样隔离留档（不会静默跳过）', async () => {
@@ -117,6 +204,8 @@ describe('损坏文件的可恢复性', () => {
     await mock.adapter.write('bamboo-review/settings.json', '{"old":true}');
 
     mock.app.vault.create = async () => { throw new Error('disk full'); };
+    // 禁用原子 rename 路径，强制走本测试要验证的 remove+create 回退分支
+    mock.adapter.rename = async () => { throw new Error('rename disabled'); };
 
     await expect(storage.putSetting('k', 'v')).rejects.toThrow(/disk full/);
     // 关键断言：原内容必须还在（旧实现此时文件已被删）
@@ -150,7 +239,8 @@ describe('损坏文件的可恢复性', () => {
     };
 
     expect(await storage.getGoals()).toEqual([]); // 读失败按空返回，不拖垮上层
-    await storage.putGoals([{ id: 'g9', title: '内存里的新目标' }] as any);
+    await expect(storage.putGoals([{ id: 'g9', title: '内存里的新目标' }] as any))
+      .rejects.toThrow(/写入被暂停/);
 
     // 关键断言：原文件一字未改 —— 否则 10 条目标会被内存里的这 1 条抹掉，且无任何留档
     expect(JSON.parse(await realRead('bamboo-review/goals.json'))).toEqual([
@@ -169,7 +259,7 @@ describe('损坏文件的可恢复性', () => {
       return realRead(p);
     };
     await storage.getGoals();
-    await storage.putGoals([{ id: 'g9' }] as any);
+    await expect(storage.putGoals([{ id: 'g9' }] as any)).rejects.toThrow(/写入被暂停/);
     expect(JSON.parse(await realRead('bamboo-review/goals.json'))[0].id).toBe('g1'); // 被拦下
 
     mock.adapter.read = realRead; // 读恢复

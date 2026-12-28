@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { createMockApp } from '../../../test/mocks/obsidian';
+import { createMockApp, TFile } from '../../../test/mocks/obsidian';
 import { VaultStorage } from '../../storage/VaultStorage';
 import type { DayData, GoalItem } from '../../types/data';
 
@@ -79,6 +79,157 @@ describe('VaultStorage 数据读写', () => {
   it('putSetting → getSetting 读写', async () => {
     await storage.putSetting('theme', 'bamboo');
     expect(await storage.getSetting('theme')).toBe('bamboo');
+  });
+
+  it('putSetting：process 回调读到空内容时退回前置有效快照，不抹掉其它设置键', async () => {
+    const mock = createMockApp();
+    const path = 'bamboo-review/settings.json';
+    const full = JSON.stringify({ theme: 'bamboo', goals: [1, 2], color: 'green' });
+    await mock.app.vault.adapter.write(path, full);
+    (mock.app.vault as any).getAbstractFileByPath = (p: string) =>
+      p === path ? new TFile(path) : null;
+    (mock.app.vault as any).process = async (_file: unknown, fn: (d: string) => string) => {
+      const next = fn('');   // 模拟前置读与 process 之间的截断竞态
+      await mock.app.vault.adapter.write(path, next);
+    };
+    const s = new VaultStorage(mock.app as any, 'bamboo-review');
+    await s.putSetting('mode', 'mindmap');
+    expect(await s.getAllSettings()).toMatchObject({
+      theme: 'bamboo', goals: [1, 2], color: 'green', mode: 'mindmap',
+    });
+    // 写前留 .bak：即便写入中断，也能从备份自愈
+    expect(await mock.app.vault.adapter.read(path + '.bak')).toBe(full);
+  });
+
+  it('三档组索引写入独立文件，写索引完全不碰 settings.json', async () => {
+    const mock = createMockApp();
+    const s = new VaultStorage(mock.app as any, 'bamboo-review');
+    await s.putSetting('theme', 'bamboo');
+    const settingsFile = 'bamboo-review/settings.json';
+    const before = await mock.app.vault.adapter.read(settingsFile);
+    const idx = { version: 1, current: 'default', groups: { default: { id: 'default' } } };
+    await s.putSetting('typewriter:notes-index', idx);
+    expect(await s.getSetting('typewriter:notes-index')).toEqual(idx);
+    expect(await mock.app.vault.adapter.read(settingsFile)).toBe(before);
+    expect(await mock.app.vault.adapter.read('bamboo-review/typewriter-notes-index.json')).toContain('"default"');
+    const idx2 = { version: 1, current: 'default', groups: { default: { id: 'default' }, b: { id: 'b' } } };
+    await s.putSetting('typewriter:notes-index', idx2);
+    expect(await s.getSetting('typewriter:notes-index')).toEqual(idx2);
+    expect(await mock.app.vault.adapter.exists('bamboo-review/typewriter-notes-index.json.bak')).toBe(true);
+  });
+
+  it('旧 settings.json 里的组索引自动迁移到独立文件并清掉旧键', async () => {
+    const mock = createMockApp();
+    const idx = { version: 1, current: 'g', groups: { g: { id: 'g', title: 'G' } } };
+    await mock.app.vault.adapter.write('bamboo-review/settings.json',
+      JSON.stringify({ theme: 'bamboo', 'typewriter:writing-index': idx }));
+    const s = new VaultStorage(mock.app as any, 'bamboo-review');
+    expect(await s.getSetting('typewriter:writing-index')).toEqual(idx);
+    expect(await mock.app.vault.adapter.read('bamboo-review/typewriter-writing-index.json')).toContain('"G"');
+    const after = JSON.parse(await mock.app.vault.adapter.read('bamboo-review/settings.json'));
+    expect(after.theme).toBe('bamboo');
+    expect(after['typewriter:writing-index']).toBeUndefined();
+  });
+
+  it('单个索引损坏不影响其它索引与全局设置', async () => {
+    const mock = createMockApp();
+    const s = new VaultStorage(mock.app as any, 'bamboo-review');
+    await s.putSetting('theme', 'bamboo');
+    await s.putSetting('typewriter:notes-index', { groups: { a: { id: 'a' } } });
+    await s.putSetting('typewriter:mindmap-index', { groups: { m: { id: 'm' } } });
+    await mock.app.vault.adapter.write('bamboo-review/typewriter-notes-index.json', 'not json');
+    expect(await s.getSetting('typewriter:mindmap-index')).toEqual({ groups: { m: { id: 'm' } } });
+    expect(await s.getSetting('theme')).toBe('bamboo');
+  });
+
+  it('并发 putSetting 串行化，不丢键', async () => {
+    const mock = createMockApp();
+    const s = new VaultStorage(mock.app as any, 'bamboo-review');
+    await Promise.all(Array.from({ length: 12 }, (_, i) => s.putSetting('k' + i, i)));
+    const all = await s.getAllSettings();
+    for (let i = 0; i < 12; i++) expect(all['k' + i as keyof typeof all]).toBe(i);
+  });
+
+  it('原子写：主文件与 .bak 均通过 tmp→校验→rename，无临时文件残留', async () => {
+    const mock = createMockApp();
+    const s = new VaultStorage(mock.app as any, 'bamboo-review');
+    const p = 'bamboo-review/typewriter-writing/doc-big.json';
+    const big = JSON.stringify({ notes: Array.from({ length: 900 }, (_, i) => ({ id: 'n' + i, text: '内容' + i })) });
+    await s.putTypewriterWritingDoc('doc-big', JSON.parse(big));
+    await s.putTypewriterWritingDoc('doc-big', { version: 2, notes: [{ id: 'x' }] });
+    expect(await mock.app.vault.adapter.read(p + '.bak')).toBe(JSON.stringify(JSON.parse(big), null, 2));
+    const leftovers = Object.keys((mock.app.vault.adapter as any).snapshot()).filter((k) => k.includes('.tmp-'));
+    expect(leftovers).toEqual([]);
+  });
+
+  it('rename 不可用时回退兼容写，主文件与 .bak 仍正确', async () => {
+    const mock = createMockApp();
+    const s = new VaultStorage(mock.app as any, 'bamboo-review');
+    const p = 'bamboo-review/typewriter-writing/doc-fallback.json';
+    await s.putTypewriterWritingDoc('doc-fallback', { version: 1, notes: [{ id: 'a' }] });
+    (mock.app.vault.adapter as any).rename = async () => { throw new Error('rename unsupported'); };
+    await s.putTypewriterWritingDoc('doc-fallback', { version: 2, notes: [{ id: 'b' }] });
+    expect(await s.getTypewriterWritingDoc('doc-fallback')).toEqual({ version: 2, notes: [{ id: 'b' }] });
+    expect(await mock.app.vault.adapter.read(p + '.bak')).toContain('"a"');
+  });
+
+  it('临时文件写入失败时主文件保持不变且不留残件', async () => {
+    const mock = createMockApp();
+    const s = new VaultStorage(mock.app as any, 'bamboo-review');
+    const p = 'bamboo-review/typewriter-writing/doc-safe.json';
+    await s.putTypewriterWritingDoc('doc-safe', { version: 1, notes: [{ id: 'keep' }] });
+    const origWrite = (mock.app.vault.adapter as any).write.bind(mock.app.vault.adapter);
+    (mock.app.vault.adapter as any).write = async (path: string, content: string) => {
+      if (path.includes('.tmp-')) throw new Error('disk full');
+      return origWrite(path, content);
+    };
+    (mock.app.vault as any).process = async () => { throw new Error('disk full'); };
+    (mock.app.vault as any).create = async () => { throw new Error('disk full'); };
+    await expect(s.putTypewriterWritingDoc('doc-safe', { version: 2, notes: [{ id: 'lost' }] })).rejects.toThrow();
+    expect(await s.getTypewriterWritingDoc('doc-safe')).toEqual({ version: 1, notes: [{ id: 'keep' }] });
+    expect(await mock.app.vault.adapter.exists(p)).toBe(true);
+    const leftovers = Object.keys((mock.app.vault.adapter as any).snapshot()).filter((k) => k.includes('.tmp-'));
+    expect(leftovers).toEqual([]);
+  });
+
+  it('删除文档改为软删除：移入 _trash，原内容可找回', async () => {
+    const mock = createMockApp();
+    const s = new VaultStorage(mock.app as any, 'bamboo-review');
+    await s.putTypewriterNotesDoc('g1', { version: 2, notes: [{ id: 'keep' }], links: [], canvasOffset: null });
+    await s.deleteTypewriterNotesDoc('g1');
+    expect(await s.getTypewriterNotesDoc('g1')).toBeNull();
+    const { files } = await mock.app.vault.adapter.list('bamboo-review/_trash');
+    expect(files).toHaveLength(1);
+    expect(await mock.app.vault.adapter.read(files[0])).toContain('"keep"');
+  });
+
+  it('读失败标记持久化到 sentinel，重启后仍禁止覆盖坏档', async () => {
+    const mock = createMockApp();
+    const path = 'bamboo-review/typewriter-writing/doc-corrupt.json';
+    await mock.adapter.mkdir('bamboo-review/typewriter-writing');
+    await mock.adapter.write(path, '');   // 空文件 → readJsonFile 标记读失败
+    const first = new VaultStorage(mock.app as any, 'bamboo-review');
+    await first.getTypewriterWritingDoc('doc-corrupt');
+    expect(await mock.adapter.read('bamboo-review/_io_failed.json')).toContain(path);
+    // 模拟重启：全新实例从 sentinel 恢复标记
+    const second = new VaultStorage(mock.app as any, 'bamboo-review');
+    await expect(second.putTypewriterWritingDoc('doc-corrupt', { version: 2, notes: [] }))
+      .rejects.toThrow(/写入被暂停/);
+    expect(await mock.adapter.read(path)).toBe('');
+  });
+
+  it('隔离备份失败时禁止用空对象覆盖损坏的 settings.json', async () => {
+    const mock = createMockApp();
+    const p = 'bamboo-review/settings.json';
+    await mock.adapter.write(p, 'not json at all');
+    const origWrite = mock.adapter.write.bind(mock.adapter);
+    (mock.adapter as any).write = async (path: string, content: string) => {
+      if (path.includes('.corrupt-')) throw new Error('backup failed');
+      return origWrite(path, content);
+    };
+    const s = new VaultStorage(mock.app as any, 'bamboo-review');
+    await expect(s.putSetting('k', 'v')).rejects.toThrow(/暂停写入/);
+    expect(await mock.adapter.read(p)).toBe('not json at all');
   });
 
   it('deleteDay 移除指定日数据', async () => {
@@ -337,5 +488,97 @@ describe('VaultStorage 自定义 basePath（dataPath 功能基础：数据目录
     const storage = new VaultStorage(app as any); // 不传，用默认
     await storage.putDay({ date: '2026-02-02', weekday: '周四', note: 'y', metrics: {}, timeline: [] } as unknown as DayData);
     expect(await adapter.exists('bamboo-review/data/2026-02-02.json')).toBe(true);
+  });
+});
+
+describe('VaultStorage 跨实例共享 sentinel 与设置写队列', () => {
+  it('实例 B 解除标记不会覆写实例 A 记录的读失败 sentinel', async () => {
+    const { app, adapter } = createMockApp();
+    const a = new VaultStorage(app as any, 'bamboo-review');
+    const b = new VaultStorage(app as any, 'bamboo-review');
+    const p = 'bamboo-review/typewriter-notes/g1.json';
+    const q = 'bamboo-review/typewriter-notes/g2.json';
+    await adapter.write(p, '');
+    await adapter.write(q, '');
+    await a.getTypewriterNotesDoc('g1'); // 空文件 → A 标记 p 读失败
+    await b.getTypewriterNotesDoc('g2'); // 空文件 → B 标记 q 读失败
+    b.unmarkIoFailed(q);
+    expect(b.hasIoFailed(p)).toBe(true);
+    expect(await adapter.read('bamboo-review/_io_failed.json')).toContain(p);
+  });
+
+  it('跨实例并发 putSettings 串行化，不互相覆盖设置键', async () => {
+    const { app, adapter } = createMockApp();
+    const a = new VaultStorage(app as any, 'bamboo-review');
+    const b = new VaultStorage(app as any, 'bamboo-review');
+    await Promise.all([a.putSetting('ka', 'va'), b.putSetting('kb', 'vb')]);
+    const settings = JSON.parse(await adapter.read('bamboo-review/settings.json'));
+    expect(settings.ka).toBe('va');
+    expect(settings.kb).toBe('vb');
+  });
+});
+
+describe('VaultStorage 读失败写前守门（原始事故复现路径）', () => {
+  it('settings.json 存在但读失败时不抹成单键，并置 sentinel', async () => {
+    const { app, adapter } = createMockApp();
+    const storage = new VaultStorage(app as any, 'bamboo-review');
+    await storage.putSettings({ ka: 'va', kb: 'vb' });
+    const p = 'bamboo-review/settings.json';
+    const original = await adapter.read(p);
+    const realRead = adapter.read.bind(adapter);
+    adapter.read = async (q: string) => {
+      if (q === p) throw new Error('EACCES');
+      return realRead(q);
+    };
+    await expect(storage.putSetting('kc', 'vc')).rejects.toThrow('读取失败');
+    expect(await realRead(p)).toBe(original);
+    expect(await realRead('bamboo-review/_io_failed.json')).toContain(p);
+  });
+
+  it('vaultWrite 遇到「文件存在但读不出来」直接拒写，不进入覆盖分支', async () => {
+    const { app, adapter } = createMockApp();
+    const storage = new VaultStorage(app as any, 'bamboo-review');
+    await storage.putSetting('ka', 'va');
+    const p = 'bamboo-review/settings.json';
+    const original = await adapter.read(p);
+    const realRead = adapter.read.bind(adapter);
+    adapter.read = async (q: string) => {
+      if (q === p) throw new Error('EACCES');
+      return realRead(q);
+    };
+    await expect(storage.atomicWriteText(p, '{"kc":"vc"}')).rejects.toThrow('写入被暂停');
+    expect(await realRead(p)).toBe(original);
+  });
+});
+
+describe('VaultStorage sentinel 落盘串行化与原子替换', () => {
+  it('跨实例并发标记/解除后 sentinel 与共享集合一致，且无临时残件', async () => {
+    const { app, adapter } = createMockApp();
+    const a = new VaultStorage(app as any, 'bamboo-review');
+    const b = new VaultStorage(app as any, 'bamboo-review');
+    const p1 = 'bamboo-review/typewriter-notes/p1.json';
+    const p2 = 'bamboo-review/typewriter-notes/p2.json';
+    a.unmarkIoFailed(p2);
+    (a as any)._markIoFailed(p1);
+    (b as any)._markIoFailed(p2);
+    b.unmarkIoFailed(p1);
+    await Promise.all([a.flushIoFailedSentinel(), b.flushIoFailedSentinel()]);
+    expect(JSON.parse(await adapter.read('bamboo-review/_io_failed.json'))).toEqual([p2]);
+    expect(a.hasIoFailed(p2)).toBe(true);
+    expect(b.hasIoFailed(p2)).toBe(true);
+    expect(Object.keys(adapter.snapshot()).some((k) => k.includes('_io_failed.json.tmp-'))).toBe(false);
+  });
+
+  it('sentinel 走原子替换：裸写 sentinel 路径被拒时仍能落盘', async () => {
+    const { app, adapter } = createMockApp();
+    const storage = new VaultStorage(app as any, 'bamboo-review');
+    const realWrite = adapter.write.bind(adapter);
+    adapter.write = async (p: string, content: string) => {
+      if (p.includes('_io_failed.json') && !p.includes('.tmp-')) throw new Error('禁止裸写 sentinel');
+      await realWrite(p, content);
+    };
+    (storage as any)._markIoFailed('bamboo-review/goals.json');
+    await storage.flushIoFailedSentinel();
+    expect(await adapter.read('bamboo-review/_io_failed.json')).toContain('bamboo-review/goals.json');
   });
 });

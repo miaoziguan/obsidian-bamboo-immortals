@@ -15,6 +15,9 @@ const { CardViewManager } = loadModule('handlers/features/CardViewManager.js', [
   fitCardText: () => 1,
 });
 const { PersistenceCoordinator } = loadModule('handlers/features/PersistenceCoordinator.js', ['PersistenceCoordinator'], {});
+global.ModePolicy = loadModule('handlers/features/modePolicy.js', ['ModePolicy']).ModePolicy;
+global.ObjectSnap = loadModule('handlers/features/objectSnap.js', ['ObjectSnap']).ObjectSnap;
+global.CanvasViewport = loadModule('services/CanvasViewport.js', ['CanvasViewport']).CanvasViewport;
 
 const NOTES_CSS = fs.readFileSync(path.join(__dirname, '../../styles/notes.css'), 'utf8');
 function ruleOf(selector) {
@@ -180,6 +183,29 @@ describe('四角手势：预览 / 提交 / 撤销 / 取消', () => {
     expect(ctrl._notes[1]).toMatchObject({ x: 300, y: 0, zoom: 1.5 });
     expect(ctrl._applyZoomDom).toHaveBeenCalledTimes(2);
     expect(mm._saveStickers).not.toHaveBeenCalled();
+  });
+
+  test('多选缩放接入对齐物体参考线，命中显示、松手清空', () => {
+    const c1 = makeCard('a', 0, 0, 100, 100, 0, 1);
+    const c2 = makeCard('a2', 0, 0, 50, 50, 0, 1);
+    const target = makeCard('b', 188, 0, 100, 100, 0, 1);
+    const { ctrl } = makeCtrl([
+      { kind: 'card', el: c1, x: 0, y: 0, w: 100, h: 100, rot: 0, zoom: 1 },
+      { kind: 'card', el: c2, x: 0, y: 0, w: 50, h: 50, rot: 0, zoom: 1 },
+    ]);
+    ctrl._state = { mountedCards: new Map([['b', target]]) };
+    ctrl._snapObjects = true;
+    ctrl._showSnapGuides = jest.fn();
+    ctrl._hideSnapGuides = jest.fn();
+    const ctx = { state: {}, ctrl };
+    SelectionScale.startCornerScale(ctx,
+      { clientX: 100, clientY: 100, pointerId: 1, preventDefault: jest.fn(), stopPropagation: jest.fn() }, 'se');
+    // 拖到右侧活动边 x≈188（目标 b 左边缘）→ 触发参考线
+    document.dispatchEvent(pointer('pointermove', { clientX: 230, clientY: 150, pointerId: 1 }));
+    expect(ctrl._showSnapGuides).toHaveBeenCalled();
+    expect(ctrl._showSnapGuides.mock.calls[ctrl._showSnapGuides.mock.calls.length - 1][0][0].axis).toBe('x');
+    document.dispatchEvent(pointer('pointerup', { clientX: 230, clientY: 150, pointerId: 1 }));
+    expect(ctrl._hideSnapGuides).toHaveBeenCalled();
   });
 
   test('混合卡片 + 自由贴纸一起缩放，贴纸独立落盘且只保存一次', () => {

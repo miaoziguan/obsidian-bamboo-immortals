@@ -67,6 +67,8 @@ export interface BambooReviewSettings {
    * 与主题/模块市场分开存放，避免三类市场的版本记录互相覆盖。
    */
   materialInstalled?: Record<string, { version: string; installedAt: number }>;
+  /** 原内置六款纸样（书燕/红绸/若水/腾云/举火/映月）拆到素材市场后，是否已静默安装完毕 */
+  legacyPapersMigrated?: boolean;
   /**
    * 模块文件夹路径（Vault 相对路径）。留空时回落到默认管理区 <configDir>/bamboo-review/modules，
    * 收拢在插件数据同域、不再散落 vault 根目录；设置具体路径则完全自定义（此时不做旧目录迁移）。
@@ -163,6 +165,7 @@ export const DEFAULT_SETTINGS: BambooReviewSettings = {
   marketInstalled: {},
   moduleInstalled: {},
   materialInstalled: {},
+  legacyPapersMigrated: false,
   modulePath: '',
   moduleData: {},
   syncPaletteToObsidian: false,

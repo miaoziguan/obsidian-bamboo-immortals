@@ -12,7 +12,8 @@ import type { StrategyOverview } from '../ai/strategyOverview';
 import type { CultivationRealm } from '../cultivation';
 import { INBOUND_PREFIXES, PROTOCOL_VERSION } from './protocol';
 import { LicenseStore } from '../license/licenseStore';
-import { marketUrlCandidates, isGithubApiUrl, GITHUB_RAW_ACCEPT } from './marketSources';
+import { fetchMarketText } from './marketSources';
+import { MATERIAL_DIR } from './legacyPaperMigration';
 import { createManifestCache } from './manifestCache';
 import type { HostContext, RouteHandler } from './handlers/hostContext';
 import { layoutRoutes } from './handlers/layoutHandlers';
@@ -146,8 +147,6 @@ const MARKET_MANIFEST_URL = 'https://raw.githubusercontent.com/miaoziguan/bamboo
 const MODULE_MARKET_MANIFEST_URL = 'https://raw.githubusercontent.com/miaoziguan/bamboo-module-market/main/manifest.json';
 // 便签素材市场（画中卷·打字机「便签模式」的贴纸/皮肤/字体/模板）
 const MATERIAL_MANIFEST_URL = 'https://raw.githubusercontent.com/miaoziguan/bamboo-material-market/main/manifest.json';
-/** 素材落盘目录（Vault 相对路径）：装好的素材 .js 放这里，重载后据此恢复本地库 */
-const MATERIAL_DIR = '竹林便签素材';
 /**
  * 关闭视图 / 插件重载时，留给 webapp 回传「未落盘改动」的宽限时间（ms）。
  * 期间本实例仍监听消息（来源校验保证只收自己 iframe 的），以便把 webapp 回传的
@@ -637,9 +636,7 @@ export class AppAPI {
       },
       writeVaultText: async (path, content) => {
         const full = normalizePath(path);
-        const parent = full.substring(0, full.lastIndexOf('/'));
-        if (parent) await self.mkdirP(parent);   // 逐级建目录，支持嵌套导出目录
-        await self.vaultAdapter.write(full, content);
+        await self.storage.atomicWriteText(full, content);
         return full;
       },
       writeVaultBinary: async (path, base64) => {
@@ -714,6 +711,11 @@ export class AppAPI {
   }
 
   /** 确保存储结构存在 */
+  /** 原子写 Vault 文本（供视图侧静默迁移等复用与素材安装同一条安全写路径） */
+  async writeVaultTextAtomic(path: string, content: string): Promise<void> {
+    await this.storage.atomicWriteText(path, content);
+  }
+
   async ensureStructure(): Promise<void> {
     await this.storage.ensureStructure();
   }
@@ -990,33 +992,10 @@ export class AppAPI {
 
   /** 消息分发处理 */
   /** 重扫主题文件夹，刷新「本地外部主题」清单与代码缓存（市场装/卸后调用） */
-  /**
-   * 依次尝试各源取回文本（市场清单、主题与模块代码共用）。
-   *
-   * 源展开逻辑见 src/host/marketSources.ts：raw.githubusercontent.com 在部分网络环境
-   * （国内常见）被 DNS 污染解析到 0.0.0.0，直连即失败，故按
-   * 「jsDelivr CDN → GitHub API → 原 raw 链接」依次回退，任一成功即可。
-   */
+  /** 多源拉取市场文本（清单/素材/主题/模块共用，源顺序与回退逻辑见 src/host/marketSources.ts） */
   private async _fetchMarketText(rawUrl: string): Promise<string> {
-    const failures: string[] = [];
-    for (const url of marketUrlCandidates(rawUrl)) {
-      try {
-        const headers = isGithubApiUrl(url) ? { Accept: GITHUB_RAW_ACCEPT } : undefined;
-        const resp = await requestUrl({ url, method: 'GET', headers });
-        if (resp.status < 200 || resp.status >= 300) {
-          failures.push(`${url} → HTTP ${resp.status}`);
-          continue;
-        }
-        const text = resp.text;
-        if (typeof text === 'string' && text.trim().length > 0) return text;
-        failures.push(`${url} → 空响应`);
-      } catch (e) {
-        failures.push(`${url} → ${e instanceof Error ? e.message : String(e)}`);
-      }
-    }
-    throw new Error(`所有源均拉取失败（${failures.join('；')}）`);
+    return fetchMarketText(rawUrl);
   }
-
   /**
    * 取市场清单 JSON，带 TTL 去重：同一会话内重复打开面板 / 装卸不再重复全量拉取。
    * force=true 绕过缓存（webview 刷新按钮 → payload.refresh）；拉取失败不写缓存。
@@ -1841,7 +1820,7 @@ export class AppAPI {
         if (parent && parent !== root) {
           try { await adapter.mkdir(parent); } catch { /* 已存在忽略 */ }
         }
-        await adapter.write(fullPath, content);
+        await this.storage.atomicWriteText(fullPath, content);
         this.respond(id, { ok: true });
         return;
       }
@@ -1849,7 +1828,7 @@ export class AppAPI {
       if (type === 'file:delete') {
         const fullPath = resolveScrollPath(p.path);
         if (!fullPath.toLowerCase().endsWith('.md')) throw new Error('仅支持 .md 文件');
-        await adapter.remove(fullPath);
+        await this.storage.softDelete(fullPath);
         this.respond(id, { ok: true });
         return;
       }

@@ -163,10 +163,49 @@
   display: flex;
   justify-content: center;
   position: relative;
-  /* 底部留白：容纳厚度侧壁(8px)、bounce、焦散光斑与接触影，避免被容器底部裁切 */
+  /* 底部留白：容纳厚度侧壁(8px)、bounce 与接触影，避免被容器底部裁切 */
   margin-bottom: 40px;
   z-index: 30; /* 高于纸条卡片(z:20)，让纸条从设备后方「出纸口」吐出 */
   pointer-events: none; /* 机身外壳不拦截鼠标事件，让后方便签仍可被选中拖动 */
+}
+/* 机身浮动模式（工具栏入口显式开启，默认关）：视口层 translate，不进画布世界坐标，
+   画布平移/缩放、命中与导出均不受影响；仅点击开启后机身空白处才可拖动移位。 */
+.scroll-typewriter-feature.tw-float-mode .tw-beeper {
+  transform: translate(var(--tw-float-x, 0px), var(--tw-float-y, 0px));
+  /* 常驻合成层：避免拖拽首帧才提升图层造成一次卡顿 */
+  will-change: transform;
+}
+.scroll-typewriter-feature.tw-float-mode .tw-case,
+.scroll-typewriter-feature.tw-float-mode .tw-taiji-orb { cursor: grab; }
+.scroll-typewriter-feature.tw-float-dragging .tw-case,
+.scroll-typewriter-feature.tw-float-dragging .tw-taiji-orb { cursor: grabbing; }
+/* 拖拽态：只禁机身内部文本选中（不扫整棵画布的数百张卡/贴纸，避免起手一次样式重算） */
+.scroll-typewriter-feature.tw-dragging .tw-beeper,
+.scroll-typewriter-feature.tw-dragging .tw-beeper * {
+  -webkit-user-select: none;
+  user-select: none;
+}
+.scroll-typewriter-feature.tw-dragging .tw-case,
+.scroll-typewriter-feature.tw-dragging .tw-beeper .tw-taiji-orb { transition: none; }
+.scroll-typewriter-feature.tw-dragging .tw-case:hover { transform: none; }
+.scroll-typewriter-feature.tw-dragging .tw-rh { transition: none; }
+/* 拖拽期临时关掉机身内全部 backdrop-filter（暗色机壳 blur(20px) / 屏幕 blur(6px)
+   / 铭牌与明暗开关 blur(4px)）：带背景模糊的元素随 transform 移动时每帧都要重采样背后画布。
+   同时暂停铭牌红点的 tw-pulse 装饰动画（与太极印自转同理），松手即恢复。 */
+.scroll-typewriter-feature.tw-dragging .tw-case,
+.scroll-typewriter-feature.tw-dragging .tw-screen,
+.scroll-typewriter-feature.tw-dragging .tw-brand,
+.scroll-typewriter-feature.tw-dragging .tw-theme-switch {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.scroll-typewriter-feature.tw-dragging .tw-case-label .tw-dot { animation-play-state: paused; }
+/* 浮动模式下 .tw-beeper 带 transform，若太极印仍是 position:fixed，
+   Chromium 会把它放到与父级不同的合成层，拖动时机身先动、太极印滞后一帧以上。
+   改为 relative/absolute 同层平移：定位基准仍是 .tw-beeper 的 padding box，
+   视觉位置与原地收敛一致，但拖动与机身严格同步；不另设 will-change 徒增图层。 */
+.scroll-typewriter-feature.tw-float-mode .tw-beeper .tw-taiji-orb {
+  position: absolute;
 }
 /* 机身内部交互控件仍接收事件，避免 pointer-events:none 误伤按钮/输入框 */
 .tw-beeper button, .tw-beeper textarea, .tw-beeper input {
@@ -179,18 +218,21 @@
   width: 100%;
   max-width: 420px;
   margin: 0 auto;
+  /* 机身整体可点以收敛为太极印；.tw-beeper 外壳仍 pointer-events:none 只放行机身本体与内部控件 */
+  pointer-events: auto;
+  cursor: pointer;
   /* 根字号由 JS _observeScale 按 .tw-case 真实宽度写入内联 px 驱动；
      机身内尺寸一律 em 跟随，比例自洽（本环境 Electron 不支持 cqi，故不用容器查询） */
   font-size: var(--type-md);
   padding: 1.07em 1.6em 2.13em;
   border-radius: 1.6em;
   /* 玻璃通透外壳：亮色下更轻更透 */
-  background: linear-gradient(135deg,
+  background: linear-gradient(180deg,
     rgba(var(--pale-rgb), 0.38) 0%,
     rgba(var(--primary-rgb), 0.30) 45%,
     rgba(var(--bamboo-deep-rgb), 0.24) 100%);
-  -webkit-backdrop-filter: blur(20px) saturate(1.2) brightness(1.12);
-  backdrop-filter: blur(20px) saturate(1.2) brightness(1.12);
+  -webkit-backdrop-filter: blur(20px) saturate(1.2) brightness(1.04);
+  backdrop-filter: blur(20px) saturate(1.2) brightness(1.04);
   border: 1px solid rgba(var(--white-rgb), 0.55);
   box-shadow:
     /* A. 厚度侧壁（8px）：量感对齐暗色，颜色进一步调浅 */
@@ -208,13 +250,13 @@
     0 9px 8px -2px rgba(var(--deep-rgb), 0.08),
     0 14px 26px -4px rgba(var(--deep-rgb), 0.06),
     0 22px 50px -8px rgba(var(--deep-rgb), 0.04),
-    /* B. 顶边锐高光（外缘最顶细线，保留） */
-    inset 0 1px 0 rgba(var(--white-rgb), 0.42),
-    /* B. 正面柔光斜面倒角（16px：上/左受光保留，下/右暗面用浅绿保留厚度） */
-    inset 0 16px 22px -12px rgba(var(--white-rgb), 0.48),
-    inset 0 -16px 22px -12px rgba(var(--primary-rgb), 0.09),
-    inset 16px 0 22px -12px rgba(var(--white-rgb), 0.30),
-    inset -16px 0 22px -12px rgba(var(--primary-rgb), 0.07),
+    /* B. 顶边锐高光（顶光：加宽加强，让上缘受光更明确） */
+    inset 0 1px 0 rgba(var(--white-rgb), 0.62),
+    /* B. 正面柔光斜面倒角（顶光：上缘受光最强，左右对称且微弱，下缘收暗） */
+    inset 0 20px 26px -12px rgba(var(--white-rgb), 0.62),
+    inset 0 -18px 24px -12px rgba(var(--primary-rgb), 0.12),
+    inset 10px 0 18px -12px rgba(var(--white-rgb), 0.14),
+    inset -10px 0 18px -12px rgba(var(--white-rgb), 0.14),
     /* C. 底部内侧 bounce（桌面反射回底部的柔和亮带） */
     inset 0 -6px 8px -6px rgba(var(--white-rgb), 0.20),
     /* 内部透光与底部折射 */
@@ -234,7 +276,7 @@
   border-radius: inherit;
   background:
     /* 斜向镜面扫光：让绿玻璃表面有反射高光带（体积感关键） */
-    linear-gradient(110deg, transparent 32%, rgba(var(--white-rgb), 0.20) 48%, rgba(var(--white-rgb), 0.06) 60%, transparent 76%),
+    linear-gradient(180deg, transparent 32%, rgba(var(--white-rgb), 0.20) 48%, rgba(var(--white-rgb), 0.06) 60%, transparent 76%),
     repeating-linear-gradient(90deg,
       rgba(var(--white-rgb), 0.14) 0px,
       rgba(var(--white-rgb), 0.05) 1.5px,
@@ -242,13 +284,13 @@
       rgba(var(--black-rgb), 0.01) 5px,
       rgba(var(--black-rgb), 0.06) 7px,
       rgba(var(--black-rgb), 0.02) 9px),
-    radial-gradient(ellipse 60% 50% at 20% 15%, rgba(var(--white-rgb), 0.14), transparent 62%),
-    radial-gradient(ellipse 50% 55% at 85% 90%, rgba(var(--white-rgb), 0.08), transparent 62%);
+    radial-gradient(ellipse 60% 50% at 50% 0%, rgba(var(--white-rgb), 0.14), transparent 62%),
+    radial-gradient(ellipse 50% 55% at 50% 100%, rgba(var(--white-rgb), 0.08), transparent 62%);
   pointer-events: none;
   /* 边缘磨砂 mask：中心栏栅饱满，圆角/底边/顶边棱条渐隐，
      真实长虹玻璃边缘的磨砂过渡，避免条纹在圆角处硬截断 */
-  -webkit-mask-image: radial-gradient(ellipse 78% 72% at 50% 45%, black 55%, transparent 100%);
-          mask-image: radial-gradient(ellipse 78% 72% at 50% 45%, black 55%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 78% 72% at 50% 50%, black 55%, transparent 100%);
+          mask-image: radial-gradient(ellipse 78% 72% at 50% 50%, black 55%, transparent 100%);
   z-index: 0;
 }
 /* 票根式顶部 1px 渐变高光线：精致边缘光（取代原硬侧光） */
@@ -288,7 +330,7 @@
 /* 暗色模式：降低机身绿玻璃不透明度 + 降饱和，让背景透出，避免颜色太实 */
 .theme-dark .tw-case, :host(.dark) .tw-case {
   background:
-    linear-gradient(135deg,
+    linear-gradient(180deg,
       rgba(var(--pale-rgb), 0.30) 0%,
       rgba(var(--primary-rgb), 0.24) 45%,
       rgba(var(--bamboo-deep-rgb), 0.20) 100%);
@@ -310,11 +352,52 @@
     inset 0 1px 0 rgba(var(--white-rgb), 0.42),
     inset 0 16px 22px -12px rgba(var(--white-rgb), 0.48),
     inset 0 -16px 22px -12px rgba(var(--deep-rgb), 0.30),
-    inset 16px 0 22px -12px rgba(var(--white-rgb), 0.30),
-    inset -16px 0 22px -12px rgba(var(--deep-rgb), 0.26),
+    inset 10px 0 18px -12px rgba(var(--white-rgb), 0.16),
+    inset -10px 0 18px -12px rgba(var(--white-rgb), 0.16),
     inset 0 -6px 8px -6px rgba(var(--white-rgb), 0.18),
     inset 0 8px 24px rgba(var(--white-rgb), 0.14),
     inset 0 -14px 26px rgba(var(--primary-rgb), 0.14);
+}
+
+/* 亮色模式：实色玉壳，不用长虹玻璃竖棱与背模糊。
+   厚度侧壁、三层接触影、正面柔光倒角与顶部 1px 高光线沿用 .tw-case 基础规则不动；
+   暗色仍保留通透竖纹玻璃作为设备签名。 */
+:host(:not(.dark)) .tw-case, body:not(.dark) .tw-case {
+  /* 完全不透明 + oklab 插值：半透明填充会吃进背后网格底纹而显脏，sRGB 中点会掉饱和；
+     主色源为「浅竹青 + 主题主色」各半的高彩度深玉(C≈0.096 h145)，再与白混合。
+     两停点均匀线性渐变 32%→66%（去掉中间停点），L91.3→81.9、C0.031→0.062，
+     色相 145° 不变、上下均匀过渡且暗部仍通透，不会回到深绿发闷。 */
+  background: linear-gradient(in oklab 180deg,
+    color-mix(in oklab, rgb(var(--white-rgb)),
+      color-mix(in oklab, rgb(var(--pale-rgb)), rgb(var(--primary-rgb)) 50%) 32%) 0%,
+    color-mix(in oklab, rgb(var(--white-rgb)),
+      color-mix(in oklab, rgb(var(--pale-rgb)), rgb(var(--primary-rgb)) 50%) 66%) 100%);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* 顶缘漫反射 + 3.5% 程序化微噪点：消除实色渐层的平面/矢量感与 banding，
+   只在机壳大面积使用，不进入按钮与文字区 */
+:host(:not(.dark)) .tw-case::before, body:not(.dark) .tw-case::before {
+  background:
+    radial-gradient(ellipse 78% 52% at 50% 0%, rgba(var(--white-rgb), 0.46), transparent 72%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.035'/%3E%3C/svg%3E") repeat;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+/* 顶缘 1px 高光改手工挑色的浅玉实色，不叠半透明白以免吸走饱和度 */
+:host(:not(.dark)) .tw-case::after, body:not(.dark) .tw-case::after {
+  background: linear-gradient(90deg, transparent,
+    color-mix(in oklab, rgb(var(--jade-cream-rgb)), rgb(var(--primary-rgb)) 4%), transparent);
+}
+/* 铭牌与丝印阴刻：上暗下同色亮，服从左上光源；品牌牌加凹刻底与机壳拉开 */
+:host(:not(.dark)) .tw-brand, body:not(.dark) .tw-brand,
+:host(:not(.dark)) .tw-case-right, body:not(.dark) .tw-case-right {
+  text-shadow: 0 -1px 0 rgba(var(--bamboo-deep-rgb), 0.22), 0 1px 0 rgba(var(--white-rgb), 0.32);
+}
+:host(:not(.dark)) .tw-brand, body:not(.dark) .tw-brand {
+  background: rgba(var(--bamboo-deep-rgb), 0.14);
+  border-color: rgba(var(--bamboo-deep-rgb), 0.34);
+  color: rgb(var(--bamboo-deep-rgb));
 }
 
 /* 顶部标签：AUTO-FEED + SERIES 9000 5G */
@@ -331,7 +414,7 @@
   opacity: 0.95;
 }
 /* 标签两端文字禁止折行，避免窄设备下 "AUTO- FEED" 被截断 */
-.tw-case-label > span, .tw-case-label .tw-case-right { white-space: nowrap; }
+.tw-case-label > span, .tw-case-label .tw-brand, .tw-case-label .tw-case-right { white-space: nowrap; }
 .tw-case-label .tw-dot {
   display: inline-block;
   width: 0.4em; height: 0.4em;
@@ -349,7 +432,7 @@
   position: relative;
   padding: 0.93em 1.07em;
   border-radius: 0.8em;
-  background: linear-gradient(135deg, rgba(var(--white-rgb), 0.55), rgba(var(--pale-rgb), 0.72));
+  background: linear-gradient(180deg, rgba(var(--white-rgb), 0.55), rgba(var(--pale-rgb), 0.72));
   -webkit-backdrop-filter: blur(6px) saturate(1.0) brightness(1.05);
   backdrop-filter: blur(6px) saturate(1.0) brightness(1.05);
   /* 凹陷式：亮色下用深绿边 + 内凹阴影，强化"挖进机身"的体感 */
@@ -368,33 +451,31 @@
   margin-bottom: 1.6em;
 }
 
-/* 亮色模式：屏幕/标签在浅机身中减重（暗色模式保持原深色） */
+/* 亮色模式：不透明浅玉白内凹窗，带 6%~11% 主题色相（暖玉白底更温润，比纯绿屏耐看），
+   靠上暗下亮的凹陷内影与细深玉描边拉开层次，不用黑屏损坏竹林玉质 */
 :host(:not(.dark)) .tw-screen, body:not(.dark) .tw-screen {
-  background: linear-gradient(135deg, rgba(var(--white-rgb), 0.55), rgba(var(--pale-rgb), 0.72));
-  -webkit-backdrop-filter: blur(6px) saturate(1.0) brightness(1.05);
-  backdrop-filter: blur(6px) saturate(1.0) brightness(1.05);
-  border: 1px solid rgba(var(--bamboo-deep-rgb), 0.28);
-  border-bottom: 1px solid rgba(var(--white-rgb), 0.5);
+  background: linear-gradient(in oklab 180deg,
+    color-mix(in oklab, rgb(var(--jade-cream-rgb)), rgb(var(--primary-rgb)) 6%) 0%,
+    color-mix(in oklab, rgb(var(--jade-cream-rgb)), rgb(var(--primary-rgb)) 11%) 100%);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 1px solid rgba(var(--bamboo-deep-rgb), 0.32);
+  border-bottom: 1px solid rgba(var(--white-rgb), 0.85);
   box-shadow:
-    /* 上内壁背光（孔的上沿没光） */
-    inset 0 9px 18px -4px rgba(var(--bamboo-deep-rgb), 0.22),
-    inset 0 22px 34px -16px rgba(var(--bamboo-deep-rgb), 0.16),
-    inset 10px 0 18px -8px rgba(var(--bamboo-deep-rgb), 0.10),
-    inset -10px 0 18px -8px rgba(var(--bamboo-deep-rgb), 0.10),
-    /* 下内壁受反光 */
-    inset 0 -3px 0 rgba(var(--white-rgb), 0.55),
-    inset 0 -24px 42px rgba(var(--primary-rgb), 0.12),
-    0 0 0 1px rgba(var(--bamboo-deep-rgb), 0.20);
-  }
-/* 亮色模式：系统消息浮层改用主题深色半透明底（随 --bamboo-deep-rgb 走色相），
-   既避免切换便签样式瞬间闪黑屏，又让浮层跟随主题而非固定绿 */
+    inset 0 7px 16px -4px rgba(var(--bamboo-deep-rgb), 0.26),
+    inset 0 18px 26px -16px rgba(var(--bamboo-deep-rgb), 0.16),
+    inset 0 -2px 0 rgba(var(--white-rgb), 0.90),
+    0 1px 0 rgba(var(--white-rgb), 0.55);
+}
+/* 亮色模式：系统消息浮层沿用主题深玉底 + 浅玉字 */
 :host(:not(.dark)) .tw-screen-msg, body:not(.dark) .tw-screen-msg {
-  background: rgba(var(--bamboo-deep-rgb), 0.72);
+  background: rgba(var(--bamboo-deep-rgb), 0.76);
+  color: rgb(var(--jade-cream-rgb));
 }
 
 /* 暗色模式：深色屏幕凹进机身（挖孔质感，光源在上方，加深） */
 .theme-dark .tw-screen, :host(.dark) .tw-screen {
-  background: linear-gradient(160deg, rgba(var(--black-rgb), 0.74), rgba(var(--deep-rgb), 0.86));
+  background: linear-gradient(180deg, rgba(var(--black-rgb), 0.74), rgba(var(--deep-rgb), 0.86));
   -webkit-backdrop-filter: blur(6px) saturate(1.3) brightness(0.78);
   backdrop-filter: blur(6px) saturate(1.3) brightness(0.78);
   border: 1px solid rgba(var(--black-rgb), 0.55);
@@ -415,27 +496,26 @@
 /* 暗色屏幕：隐藏右侧玻璃高光，避免凹陷玻璃被方向性照亮出现"右侧翘起" */
 .theme-dark .tw-screen-glare, :host(.dark) .tw-screen-glare { display: none; }
 
-:host(:not(.dark)) .tw-screen-top, body:not(.dark) .tw-screen-top {
-  color: rgba(var(--bamboo-deep-rgb), 0.72);
+:host(:not(.dark)) .tw-screen-top, body:not(.dark) .tw-screen-top,
+:host(:not(.dark)) .tw-screen-font, body:not(.dark) .tw-screen-font {
+  color: rgba(var(--bamboo-deep-rgb), 0.80);
+}
+:host(:not(.dark)) .tw-screen-font, body:not(.dark) .tw-screen-font {
+  opacity: 0.85;
 }
 
-/* 亮色模式：屏内文字改深绿可读，避免荧光绿在淡白绿背景上糊 */
+/* 亮色模式：浅玉白凹屏配深墨绿字，输入区透明不留浅绿方块 */
 :host(:not(.dark)) .tw-input, body:not(.dark) .tw-input {
   color: rgb(var(--bamboo-deep-rgb));
   caret-color: rgb(var(--bamboo-deep-rgb));
   text-shadow: none;
-  /* 亮色模式：给屏内输入区一块内屏底色，与外层玻璃分层（避免整屏糊成一体） */
-  background: rgba(var(--pale-rgb), 0.7);
+  background: transparent;
   border-radius: 0;
   padding: 0.53em 0.67em;
-  box-shadow:
-    inset 0 3px 6px -2px rgba(var(--bamboo-deep-rgb), 0.14),
-    inset 0 -2px 4px -2px rgba(var(--white-rgb), 0.75),
-    0 0 0 1px rgba(var(--primary-rgb), 0.15);
+  box-shadow: none;
 }
-:host(:not(.dark)) .tw-screen-font, body:not(.dark) .tw-screen-font {
-  color: rgb(var(--bamboo-deep-rgb));
-  opacity: 0.85;
+:host(:not(.dark)) .tw-input::placeholder, body:not(.dark) .tw-input::placeholder {
+  color: rgba(var(--bamboo-deep-rgb), 0.5);
 }
 
 :host(:not(.dark)) .tw-case-label, body:not(.dark) .tw-case-label {
@@ -450,14 +530,15 @@
   color: rgba(var(--bamboo-deep-rgb), 0.9);
 }
 
+/* 顶光：屏幕玻璃高光收在顶部中央，不再从右侧斜扫 */
 .tw-screen-glare {
   position: absolute;
-  top: 0; right: 0;
-  width: 66%; height: 100%;
-  background: linear-gradient(to left, rgba(var(--white-rgb),0.08), rgba(var(--white-rgb),0.02) 55%, transparent);
+  top: 0; left: 0; right: 0;
+  width: 100%; height: 34%;
+  background: linear-gradient(180deg, rgba(var(--white-rgb), 0.16), transparent);
   pointer-events: none;
+  border-top-left-radius: 0.8em;
   border-top-right-radius: 0.8em;
-  border-bottom-right-radius: 0.8em;
   mix-blend-mode: screen;
 }
 .tw-screen-top {
@@ -564,7 +645,27 @@
   justify-content: space-between;
   gap: 0.53em;
   margin: 0 0.27em;
-  transform: translateY(-0.8em);
+  /* 凹槽甲板连同三绿键/黄键整体下移：从 -0.8em → -0.49em → -0.18em（每次约 0.31em ≈ 5px），
+     与上方屏幕拉开呼吸间距、同时不贴机壳下缘；按钮不单独设 top，避免 em 基准不一致。 */
+  transform: translateY(-0.18em);
+  /* 嵌入式控制甲板：两端半圆胶囊槽，上缘暗、下缘亮（凹陷），与凸起的机壳材质形成装配分区。
+     不设定位/z-index，让机壳竖纹层(.tw-case::before)照常透在槽里，保留长虹玻璃统一质感。
+     在基础之上叠一层极淡横向棱光（96deg，周期 9px 与机壳竖棱同源），
+     让槽内玻璃感比周围略清晰一点，但不做深槽/实底。 */
+  padding: 0.42em 0.95em;
+  border-radius: var(--radius-pill);
+  background:
+    repeating-linear-gradient(90deg,
+      rgba(var(--white-rgb), 0.06) 0px,
+      transparent 1.5px,
+      rgba(var(--black-rgb), 0.035) 5px,
+      transparent 9px),
+    linear-gradient(180deg,
+      rgba(var(--bamboo-deep-rgb), 0.18) 0%,
+      rgba(var(--white-rgb), 0.16) 100%);
+  box-shadow:
+    inset 0 1px 2px rgba(var(--bamboo-deep-rgb), 0.30),
+    inset 0 -1px 0 rgba(var(--white-rgb), 0.58);
 }
 .tw-keys-left { display: flex; gap: 0.93em; }
 .tw-rbtn {
@@ -580,22 +681,22 @@
   /* 干净玻璃球：高光点 + 顶面玻璃反光 + 底部细反光 + 球面本体（左上受光→右下背光） */
   border: 0.07em solid rgba(var(--white-rgb), 0.34);
   background:
-    radial-gradient(circle at 33% 27%,
+    radial-gradient(circle at 50% 22%,
       rgba(var(--white-rgb), 0.85) 0%,
       rgba(var(--white-rgb), 0.5) 9%,
       rgba(var(--white-rgb), 0.18) 20%,
       transparent 34%),
-    radial-gradient(ellipse 48% 30% at 39% 28%,
+    radial-gradient(ellipse 48% 30% at 50% 20%,
       rgba(var(--white-rgb), 0.55) 0%,
       rgba(var(--white-rgb), 0.14) 42%,
       transparent 66%),
-    radial-gradient(ellipse 62% 24% at 52% 95%,
+    radial-gradient(ellipse 62% 24% at 50% 95%,
       rgba(var(--white-rgb), 0.16) 0%,
       transparent 60%),
-    radial-gradient(circle at 36% 32%,
-      color-mix(in srgb, rgb(var(--primary-rgb)), white 56%) 0%,
+    radial-gradient(circle at 50% 22%,
+      color-mix(in oklch, rgb(var(--primary-rgb)), white 34%) 0%,
       rgb(var(--primary-rgb)) 56%,
-      color-mix(in srgb, rgb(var(--primary-rgb)), black 40%) 100%);
+      color-mix(in oklch, rgb(var(--primary-rgb)), black 40%) 100%);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   color: var(--white);
@@ -624,17 +725,6 @@
 #twFont:hover { color: var(--white); }
 #twClear:hover { color: rgb(var(--danger-rgb)); }
 
-.tw-grill { display: none; flex-direction: column; gap: 0.27em; opacity: 0.2; }
-.tw-grill i { display: block; width: 3.2em; height: 0.13em; border-radius: 0.13em; background: var(--black); }
-@media (min-width: 768px)        {
-
-
-
-
-
-
- .tw-grill { display: flex; } }
-
 /* 橙色 PRINT 大钮 */
 .tw-print {
   font-size: calc(var(--tw-scale, 1) * 28px); /* lint-disable: R2 */
@@ -649,23 +739,23 @@
   border-radius: 50%;
   /* 干净玻璃球：高光点 + 顶面玻璃反光 + 底部细反光 + 球面本体 */
   background:
-    radial-gradient(circle at 33% 27%,
+    radial-gradient(circle at 50% 22%,
       rgba(var(--white-rgb), 0.85) 0%,
       rgba(var(--white-rgb), 0.5) 9%,
       rgba(var(--white-rgb), 0.18) 20%,
       transparent 34%),
-    radial-gradient(ellipse 48% 30% at 39% 28%,
+    radial-gradient(ellipse 48% 30% at 50% 20%,
       rgba(var(--white-rgb), 0.55) 0%,
       rgba(var(--white-rgb), 0.14) 42%,
       transparent 66%),
-    radial-gradient(ellipse 62% 24% at 52% 95%,
+    radial-gradient(ellipse 62% 24% at 50% 95%,
       rgba(var(--white-rgb), 0.16) 0%,
       transparent 60%),
-    radial-gradient(circle at 36% 32%,
-      color-mix(in srgb, rgb(var(--gold-rgb)), white 78%) 0%,
-      color-mix(in srgb, rgb(var(--gold-rgb)), white 50%) 46%,
-      color-mix(in srgb, rgb(var(--gold-rgb)), white 34%) 70%,
-      color-mix(in srgb, rgb(var(--gold-rgb)), black 18%) 100%);
+    radial-gradient(circle at 50% 22%,
+      color-mix(in oklch, rgb(var(--gold-rgb)), white 46%) 0%,
+      color-mix(in oklch, rgb(var(--gold-rgb)), white 30%) 46%,
+      color-mix(in oklch, rgb(var(--gold-rgb)), white 18%) 70%,
+      color-mix(in oklch, rgb(var(--gold-rgb)), black 18%) 100%);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   color: var(--white);
@@ -677,47 +767,94 @@
     0 0 0.5em rgba(var(--gold-rgb), 0.30);
   transition: filter var(--duration-instant), transform var(--duration-instant);
 }
-/* 亮色模式：绿色按钮井口压淡 */
-:host(:not(.dark)) .tw-rbtn {
+/* 亮色模式：按钮井口提对比，让圆球确凿「镶在凹槽里」（与 PRINT 同构三环） */
+:host(:not(.dark)) .tw-rbtn, body:not(.dark) .tw-rbtn {
   box-shadow:
-    0 0 0 0.07em rgba(var(--surface-deep-rgb), 0.20),
-    0 0 0 0.11em rgba(var(--surface-deep-rgb), 0.10),
-    0 0 0 0.16em rgba(var(--white-rgb), 0.18),
-    0 0.09em 0.22em rgba(var(--black-rgb), 0.18),
-    0 0 0.5em rgba(var(--primary-rgb), 0.10);
+    0 0 0 0.07em rgba(var(--surface-deep-rgb), 0.34),
+    0 0 0 0.11em rgba(var(--surface-deep-rgb), 0.16),
+    0 0 0 0.16em rgba(var(--white-rgb), 0.28),
+    0 0.09em 0.22em rgba(var(--black-rgb), 0.20),
+    0 0 0.5em rgba(var(--primary-rgb), 0.12);
 }
 
-/* 亮色模式：PRINT 钮井口压淡，避免黄球边缘显脏 */
+/* 亮色模式：PRINT 钮井口与绿键同构（0.07/0.11/0.16em 三环、无 inset 内影），
+   仅保留金色外发光差异；内影会让黄球显「凹进去」，与绿球「凸在槽里」不一致。
+   金球底色偏亮，图标改深墨色以达 ≥3:1（暗色仍保持白图标） */
 :host(:not(.dark)) .tw-print, body:not(.dark) .tw-print {
+  color: rgb(var(--surface-deep-rgb));
   box-shadow:
-    0 0 0 0.1em rgba(var(--surface-deep-rgb), 0.24),
-    0 0 0 0.17em rgba(var(--surface-deep-rgb), 0.08),
-    0 0 0 0.24em rgba(var(--white-rgb), 0.08),
-    inset 0 0.14em 0.28em -0.07em rgba(var(--black-rgb), 0.10),
-    inset 0 -0.07em 0.14em -0.07em rgba(var(--black-rgb), 0.12),
-    0 0 0.69em rgba(var(--gold-rgb), 0.26);
+    0 0 0 0.07em rgba(var(--surface-deep-rgb), 0.34),
+    0 0 0 0.11em rgba(var(--surface-deep-rgb), 0.16),
+    0 0 0 0.16em rgba(var(--white-rgb), 0.28),
+    0 0.09em 0.22em rgba(var(--black-rgb), 0.20),
+    0 0 0.5em rgba(var(--gold-rgb), 0.24);
+}
+/* 亮色按下态：沿用压淡井口，不跳回暗色深井 */
+:host(:not(.dark)) .tw-rbtn:active, body:not(.dark) .tw-rbtn:active {
+  transform: translateY(0.13em);
+  box-shadow:
+    0 0 0 0.07em rgba(var(--surface-deep-rgb), 0.28),
+    0 0 0 0.11em rgba(var(--surface-deep-rgb), 0.12),
+    inset 0 0.18em 0.4em rgba(var(--surface-deep-rgb), 0.24),
+    0 0 0.3em rgba(var(--primary-rgb), 0.14);
+}
+:host(:not(.dark)) .tw-print:active, body:not(.dark) .tw-print:active {
+  transform: translateY(0.13em);
+  box-shadow:
+    0 0 0 0.07em rgba(var(--surface-deep-rgb), 0.28),
+    0 0 0 0.11em rgba(var(--surface-deep-rgb), 0.12),
+    inset 0 0.18em 0.4em rgba(var(--surface-deep-rgb), 0.24),
+    0 0 0.3em rgba(var(--gold-rgb), 0.16);
+}
+/* 系统「减少透明度」：关掉背模糊并收淡暗色长虹玻璃纹。
+   亮色玉壳本身已完全不透明、无 backdrop-filter，天然满足 reduced-transparency，
+   故不再覆写亮色机壳 background —— 旧兜底(pale .92→primary .72→bamboo-deep .62)
+   在系统开启「降低透明度」时会盖掉主亮色玉阶，让下半部变成深绿发闷。 */
+@media (prefers-reduced-transparency: reduce) {
+  .tw-case, .tw-screen, .tw-zoom-bar, .tw-beeper .tw-taiji-orb {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  :host(.dark) .tw-case::before, body.dark .tw-case::before { opacity: 0.25; }
 }
 .tw-print svg { width: 0.72em; height: 0.72em; }
 .tw-print:hover { filter: brightness(1.1); }
 .tw-print:active { transform: translateY(0.13em); box-shadow: 0 0 0 0.07em rgba(var(--deep-rgb), 0.80), 0 0 0 0.1em rgba(var(--deep-rgb), 0.45), 0 0 0 0.14em rgba(var(--white-rgb), 0.12), inset 0 0.28em 0.69em rgba(var(--black-rgb), 0.30); }
 
+/* 三枚绿键 + PRINT 黄键：各加一圈嵌入凹槽（上暗下亮服从顶光）。
+   位移统一加在 .tw-controls 甲板上，按钮与凹槽环一起下移，不会再出现「按钮走了槽没走」。 */
+.tw-rbtn, .tw-print { position: relative; }
+.tw-rbtn::before, .tw-print::before {
+  content: "";
+  position: absolute;
+  inset: -0.22em;
+  z-index: -1;
+  border-radius: 50%;
+  background: linear-gradient(180deg,
+    rgba(var(--bamboo-deep-rgb), 0.42) 0%,
+    rgba(var(--bamboo-deep-rgb), 0.16) 52%,
+    rgba(var(--white-rgb), 0.58) 100%);
+  -webkit-mask-image: radial-gradient(circle, transparent 0 70%, var(--black) 71% 100%);
+  mask-image: radial-gradient(circle, transparent 0 70%, var(--black) 71% 100%);
+  pointer-events: none;
+}
 
 /* 暗色模式：按钮恢复饱和实色，并加深井口让凹槽更明显 */
 body.dark .tw-rbtn, :host(.dark) .tw-rbtn {
   background:
-    radial-gradient(circle at 33% 27%,
+    radial-gradient(circle at 50% 22%,
       rgba(var(--white-rgb), 0.82) 0%,
       rgba(var(--white-rgb), 0.45) 9%,
       rgba(var(--white-rgb), 0.14) 20%,
       transparent 34%),
-    radial-gradient(ellipse 48% 30% at 39% 28%,
+    radial-gradient(ellipse 48% 30% at 50% 20%,
       rgba(var(--white-rgb), 0.42) 0%,
       rgba(var(--white-rgb), 0.08) 42%,
       transparent 66%),
-    radial-gradient(ellipse 62% 24% at 52% 95%,
+    radial-gradient(ellipse 62% 24% at 50% 95%,
       rgba(var(--white-rgb), 0.12) 0%,
       transparent 60%),
-    radial-gradient(circle at 36% 32%,
+    radial-gradient(circle at 50% 22%,
       color-mix(in srgb, rgb(var(--primary-rgb)), white 34%) 0%,
       rgb(var(--primary-rgb)) 46%,
       color-mix(in srgb, rgb(var(--primary-rgb)), black 30%) 78%,
@@ -730,18 +867,18 @@ body.dark .tw-rbtn, :host(.dark) .tw-rbtn {
 }
 body.dark .tw-print, :host(.dark) .tw-print {
   background:
-    radial-gradient(circle at 30% 22%,
+    radial-gradient(circle at 50% 20%,
       rgba(var(--white-rgb), 0.95) 0%,
       rgba(var(--white-rgb), 0.5) 6%,
       transparent 14%),
-    radial-gradient(ellipse 44% 28% at 37% 25%,
+    radial-gradient(ellipse 44% 28% at 50% 18%,
       rgba(var(--white-rgb), 0.68) 0%,
       rgba(var(--white-rgb), 0.12) 42%,
       transparent 62%),
-    radial-gradient(ellipse 62% 24% at 52% 95%,
+    radial-gradient(ellipse 62% 24% at 50% 95%,
       rgba(var(--white-rgb), 0.12) 0%,
       transparent 60%),
-    radial-gradient(circle at 36% 32%,
+    radial-gradient(circle at 50% 22%,
       color-mix(in srgb, rgb(var(--gold-rgb)), white 72%) 0%,
       color-mix(in srgb, rgb(var(--gold-rgb)), white 52%) 46%,
       color-mix(in srgb, rgb(var(--gold-rgb)), white 28%) 70%,
@@ -803,6 +940,248 @@ body.dark .tw-print, :host(.dark) .tw-print {
     inset 0 3px 4px rgba(var(--black-rgb), 0.75),
     inset 0 -1px 1px rgba(var(--white-rgb), 0.12);
 }
+/* 「竹林中国」品牌标由 span 升为 button 以承载收敛点击：必须清掉原生按钮外观，
+   否则 macOS/Electron 下会渲染成黑色方角控件并撑高铭牌，盖掉原有凹刻药丸造型。
+   度量（padding / border-radius / font-size / 边框）仍完全沿用 .tw-brand 既有规则。 */
+.tw-brand {
+  -webkit-appearance: none;
+  appearance: none;
+  box-sizing: border-box;
+  /* 裸 <button> 会命中 base.css 的全局 min-touch-target(44px)，把凹刻药丸撑成黑方角高块；
+     与旁边 .tw-theme-switch 同样清零，保持原 span 的自然高度与度量。 */
+  min-width: 0;
+  min-height: 0;
+  font-family: inherit;
+  cursor: pointer;
+}
+/* 悬停只提亮，不覆写 background，保留亮色半透明绿底与暗色凹刻渐变 */
+.tw-brand:hover { filter: brightness(1.14); }
+.tw-brand:focus-visible { outline: 2px solid rgb(var(--bm-primary-rgb)); outline-offset: 2px; }
+
+/* ===== 机身方形态：点「竹林中国」= 手动切换成「窄边状态下的打字机」=====
+   与「点机壳空白处幻化为太极圆」是两条独立入口：铭牌只切长条 ↔ 窄边方壳，机壳空白才收敛。
+   几何完全复用窄栏自动 .tw-square：1:1 方壳、沿用常态 1.6em 圆角与 420px 上限，
+   屏幕 flex 填满；不另造方角外形，画布/便签/输入框与按键全部保持可操作。 */
+.scroll-typewriter-feature.tw-form-square .tw-case {
+  display: flex;
+  flex-direction: column;
+  aspect-ratio: 1 / 1;
+}
+/* 屏幕与输入区自适应填满机壳剩余高度：窄边方壳（.tw-square / .tw-form-square）
+   与拖拽自由塑形（.tw-free-form）共用同一套 flex 构图，避免拉高机壳后屏幕不动、
+   下方留一大块空白机壳。 .tw-input 在输入区内 position:absolute; inset:0 自动跟随。 */
+.tw-case.tw-square .tw-screen,
+.tw-case.tw-free-form .tw-screen,
+.scroll-typewriter-feature.tw-form-square .tw-case .tw-screen {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.tw-case.tw-square .tw-screen-input-wrap,
+.tw-case.tw-free-form .tw-screen-input-wrap,
+.scroll-typewriter-feature.tw-form-square .tw-case .tw-screen-input-wrap {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 5.4em;
+}
+/* 自适应形态下屏幕底边与控制槽上沿对齐：底距收成与控制槽左右外距同一 0.27em，
+   并取消控制槽基础上移，避免拉高后屏幕与按键槽之间错位出一条固定高度的玻璃带。 */
+.tw-case.tw-square .tw-screen,
+.tw-case.tw-free-form .tw-screen,
+.scroll-typewriter-feature.tw-form-square .tw-case .tw-screen {
+  margin-bottom: 0.27em;
+}
+.tw-case.tw-square .tw-controls,
+.tw-case.tw-free-form .tw-controls,
+.scroll-typewriter-feature.tw-form-square .tw-case .tw-controls {
+  transform: none;
+}
+
+/* ===== 机壳边缘自由塑形：四边+四角 8 枚透明把手 =====
+   把手贴在 .tw-case 外侧 8px（不压住铭牌与按键），靠近边缘即出现对应光标与极淡高亮；
+   .tw-free-form 由 JS 在拖出自由尺寸时加上，解除 1:1 aspect-ratio，改由内联宽高驱动。 */
+.tw-case.tw-free-form {
+  display: flex;
+  flex-direction: column;
+  aspect-ratio: auto;
+  max-width: none;
+  /* 只隔离内部布局，不用 paint 裁剪：外侧把手与右挂旋钮仍须可见可点 */
+  contain: layout;
+}
+.tw-case.tw-resizing { transition: none; }
+.tw-case.tw-resizing:hover { transform: none; }
+.tw-resize-handles {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  pointer-events: none;
+}
+.tw-rh {
+  position: absolute;
+  display: block;
+  pointer-events: auto;
+  border-radius: var(--radius-3xs);
+  transition: background var(--duration-fast) ease;
+}
+.tw-rh:hover, .tw-case.tw-resizing .tw-rh:hover {
+  background: rgba(var(--primary-rgb), 0.22);
+}
+.tw-rh-n { top: -8px; left: 16px; right: 16px; height: 8px; cursor: ns-resize; }
+.tw-rh-s { bottom: -8px; left: 16px; right: 16px; height: 8px; cursor: ns-resize; }
+.tw-rh-w { left: -8px; top: 16px; bottom: 16px; width: 8px; cursor: ew-resize; }
+.tw-rh-e { right: -8px; top: 16px; bottom: 16px; width: 8px; cursor: ew-resize; }
+.tw-rh-nw { top: -8px; left: -8px; width: 16px; height: 16px; cursor: nwse-resize; }
+.tw-rh-ne { top: -8px; right: -8px; width: 16px; height: 16px; cursor: nesw-resize; }
+.tw-rh-sw { bottom: -8px; left: -8px; width: 16px; height: 16px; cursor: nesw-resize; }
+.tw-rh-se { bottom: -8px; right: -8px; width: 16px; height: 16px; cursor: nwse-resize; }
+
+/* ===== 点机壳空白处幻化为底部中心的玉质太极印：只收机身本体，画布与便签原样保留 ===== */
+.scroll-typewriter-feature.tw-collapsed .tw-beeper { z-index: 9500; }
+.scroll-typewriter-feature.tw-collapsed .tw-beeper > .tw-case {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 220ms ease, visibility 0s linear 220ms;
+}
+.scroll-typewriter-feature.tw-collapsed .tw-beeper > .tw-case {
+  transform: scale(0.86);
+  transform-origin: center bottom;
+  transition: opacity 220ms ease, transform 220ms ease, visibility 0s linear 220ms;
+}
+/* 收敛态进入拖拽：立即结束 220ms 缩放/淡出过渡并把隐藏机壳移出合成树，
+   太极圆拖动不再背负带 20px 模糊与多层阴影的透明外壳；松手仍保持隐藏。 */
+.scroll-typewriter-feature.tw-dragging .tw-beeper > .tw-case { transition: none; }
+.scroll-typewriter-feature.tw-dragging.tw-collapsed .tw-beeper > .tw-case { display: none; }
+/* 定位改与 .tw-scroll-locdots（position:fixed; bottom:14px）同一视口基准，
+   球底距底 40px、三点顶距底 22px，留 18px 呼吸间距；不再受 .tw-beeper 的 margin-bottom 折算。 */
+.tw-beeper .tw-taiji-orb {
+  position: fixed;
+  left: 50%;
+  top: auto;
+  bottom: calc(var(--space-32) + var(--space-8));
+  z-index: 45;
+  width: 76px;
+  height: 76px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: radial-gradient(circle at 50% 20%,
+    rgba(var(--white-rgb), 0.96) 0%,
+    rgba(var(--jade-cream-rgb), 0.92) 42%,
+    rgba(var(--bm-primary-rgb), 0.36) 100%);
+  box-shadow:
+    inset 0 1px 2px rgba(var(--white-rgb), 0.9),
+    inset 0 -2px 5px rgba(var(--bamboo-deep-rgb), 0.28),
+    0 0 0 1px rgba(var(--white-rgb), 0.45),
+    0 4px 16px rgba(var(--black-rgb), 0.32);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  /* 只做水平居中：Y 轴不能再有 -50%，否则会把 bottom 定位的球上推半个球高(38px) */
+  transform: translateX(-50%) scale(0.72);
+  visibility: hidden;
+  pointer-events: none;
+  cursor: pointer;
+  transition: opacity 220ms ease, transform 220ms ease, visibility 0s linear 220ms;
+}
+.tw-taiji-orb svg { width: 60px; height: 60px; display: block; }
+.tw-taiji-orb .tw-taiji-field { fill: rgba(var(--white-rgb), 0.88); }
+.tw-taiji-orb .tw-taiji-yin { fill: rgba(var(--bamboo-deep-rgb), 0.88); }
+.tw-taiji-orb .tw-taiji-eye-light { fill: rgba(var(--white-rgb), 0.96); }
+.tw-taiji-orb .tw-taiji-eye-dark { fill: rgba(var(--bamboo-deep-rgb), 0.88); }
+.tw-taiji-orb:hover {
+  box-shadow:
+    inset 0 1px 2px rgba(var(--white-rgb), 0.95),
+    inset 0 -2px 5px rgba(var(--bamboo-deep-rgb), 0.28),
+    0 0 0 1px rgba(var(--white-rgb), 0.6),
+    0 6px 20px rgba(var(--bm-primary-rgb), 0.45);
+}
+.tw-taiji-orb:focus-visible { outline: 2px solid rgb(var(--bm-primary-rgb)); outline-offset: 2px; }
+
+/* 亮色模式：玉质太极印按「语义轮廓 + 玉质渐层 + 分层同色相投影」三层呈现。
+   3:1 轮廓对比由渐层外缘自然收深承担（3.30:1），描边只做极轻釉口，避免硬深线；
+   单层纯黑投影易灰脏，改为 x=y/2 同光源、低 alpha 逐级递减的五层色相影。 */
+:host(:not(.dark)) .tw-beeper .tw-taiji-orb,
+body:not(.dark) .tw-beeper .tw-taiji-orb {
+  box-sizing: border-box;
+  background: radial-gradient(120% 120% at 50% 18%,
+    rgb(var(--jade-cream-rgb)) 0%,
+    rgba(var(--bm-primary-rgb), 0.16) 42%,
+    rgba(var(--bamboo-deep-rgb), 0.34) 76%,
+    rgba(var(--bamboo-deep-rgb), 0.64) 100%);
+  /* 极轻玉边仅作釉口收束，不再是一圈硬深线；3:1 轮廓对比由渐层外缘(3.30:1)承担 */
+  border: 1px solid rgba(var(--bamboo-deep-rgb), 0.32);
+  box-shadow:
+    0 1px 1px rgba(var(--bamboo-deep-rgb), 0.12),
+    0 2px 2px rgba(var(--bamboo-deep-rgb), 0.10),
+    0 4px 4px rgba(var(--bamboo-deep-rgb), 0.09),
+    0 8px 8px rgba(var(--bamboo-deep-rgb), 0.07),
+    0 16px 16px rgba(var(--bamboo-deep-rgb), 0.05),
+    inset 0 1px 1px rgba(var(--white-rgb), 0.85),
+    inset 0 -2px 5px rgba(var(--bamboo-deep-rgb), 0.12);
+}
+/* 亮色 SVG：阴鱼用深玉而非近黑，阳鱼用暖玉白而非纯白，避免硬黑斑与洗白 */
+:host(:not(.dark)) .tw-taiji-orb .tw-taiji-field,
+body:not(.dark) .tw-taiji-orb .tw-taiji-field,
+:host(:not(.dark)) .tw-taiji-orb .tw-taiji-eye-light,
+body:not(.dark) .tw-taiji-orb .tw-taiji-eye-light {
+  fill: rgb(var(--jade-cream-rgb));
+}
+:host(:not(.dark)) .tw-taiji-orb .tw-taiji-yin,
+body:not(.dark) .tw-taiji-orb .tw-taiji-yin,
+:host(:not(.dark)) .tw-taiji-orb .tw-taiji-eye-dark,
+body:not(.dark) .tw-taiji-orb .tw-taiji-eye-dark {
+  fill: rgba(var(--bamboo-deep-rgb), 0.80);
+}
+/* Hover 抬升一级：偏移与模糊增大、单层 alpha 略降，不动画分层阴影 */
+:host(:not(.dark)) .tw-beeper .tw-taiji-orb:hover,
+body:not(.dark) .tw-beeper .tw-taiji-orb:hover {
+  box-shadow:
+    0 2px 2px rgba(var(--bamboo-deep-rgb), 0.09),
+    0 4px 4px rgba(var(--bamboo-deep-rgb), 0.09),
+    0 8px 8px rgba(var(--bamboo-deep-rgb), 0.08),
+    0 16px 16px rgba(var(--bamboo-deep-rgb), 0.06),
+    0 24px 24px rgba(var(--bamboo-deep-rgb), 0.04),
+    inset 0 1px 1px rgba(var(--white-rgb), 0.95),
+    inset 0 -2px 5px rgba(var(--bamboo-deep-rgb), 0.14);
+}
+/* 双色焦点环（W3C C40）：深玉外环 + 玉白内环，在任意浅底上保证 ≥3:1 */
+:host(:not(.dark)) .tw-beeper .tw-taiji-orb:focus-visible,
+body:not(.dark) .tw-beeper .tw-taiji-orb:focus-visible {
+  outline: 3px solid rgb(var(--bamboo-deep-rgb));
+  outline-offset: 3px;
+}
+@media (forced-colors: active) {
+  .tw-beeper .tw-taiji-orb { border: 1px solid ButtonText; box-shadow: none; }
+}
+@media (prefers-contrast: more) {
+  .tw-beeper .tw-taiji-orb { border-color: rgb(var(--bamboo-deep-rgb)); }
+}
+.scroll-typewriter-feature.tw-collapsed .tw-taiji-orb {
+  opacity: 1;
+  transform: translateX(-50%) scale(1);
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity 220ms ease, transform 220ms ease, visibility 0s;
+}
+@keyframes tw-taiji-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.scroll-typewriter-feature.tw-collapsed .tw-taiji-orb svg {
+  animation: tw-taiji-spin 16s linear infinite;
+}
+/* 直接操纵（拖动机身/太极印）期间暂停装饰性自转：省掉「移动父层 + 自转子层」的双重合成，
+   也让被抓住的球体在视觉上定住、更跟手；用 paused 保留当前角度，松手自动续转不跳变。 */
+.scroll-typewriter-feature.tw-dragging .tw-taiji-orb svg {
+  animation-play-state: paused;
+}
+@media (prefers-reduced-motion: reduce) {
+  .scroll-typewriter-feature.tw-collapsed .tw-taiji-orb svg { animation: none; }
+}
+
 /* ===== 机身明暗开关（控制 Obsidian 亮/暗，紧邻「竹林中国」品牌标）=====
    对齐准则：与 .tw-brand 取**同一套度量**，让它视觉上是「同一枚铭牌的延伸」——
      · font-size 同为 0.82em  → em 基准与品牌牌一致（原先用 inherit 取标签行的
@@ -1026,6 +1405,10 @@ body.dark .tw-print, :host(.dark) .tw-print {
    「切口与机身内缘对齐」这一类问题从根上消失（旧平盘的裁剪逻辑已随之删除）。 */
 .tw-knob {
   position: absolute;
+  /* 必须高于 .tw-resize-handles(z:12)：右侧塑形把手贴机壳外侧 8px，
+     与旋钮向右突出的齿轮命中区重叠；旋钮在下方时点齿轮右半边会变成塑形拖拽、
+     滚轮拨档也失效。提到把手之上后，旋钮全域点/滚轮都归切档，把手仍覆盖其余右边缘。 */
+  z-index: 20;
   top: 50%;                  /* 机身垂直居中（介于屏幕与按键之间） */
   /* button 不继承 font-size（UA 默认 13.333px），必须显式继承机身字号，
      否则 em 基准错、齿轮尺寸对不上 */
@@ -1046,18 +1429,36 @@ body.dark .tw-print, :host(.dark) .tw-print {
   pointer-events: auto;      /* .tw-beeper 整体 pointer-events:none，旋钮要单独放行 */
   -webkit-tap-highlight-color: transparent;
 }
-/* 贴合影：齿轮左缘压住机身边缘处的一小片暗影，交代它是「装在机身侧面」而不是飘着 */
+/* 贴合影：顶光下齿轮正下方的一小片接触影，交代它是「装在机身侧面」而不是飘着 */
 .tw-knob::before {
   content: "";
   position: absolute;
-  left: 0.82em; top: 50%;
-  width: 0.6em; height: 2.3em;
-  transform: translateY(-50%);
-  background: radial-gradient(ellipse 48% 50% at 80% 50%, rgba(24, 6, 4, .45), transparent 76%);
+  left: 1.2em; top: 100%;
+  width: 1.05em; height: 0.35em;
+  background: radial-gradient(ellipse 50% 50% at 50% 0%, rgba(24, 6, 4, .45), transparent 76%);
   pointer-events: none;
 }
 /* 按下反馈：模式切换拨轮不需要 scale 缩放（缩放会导致镜面高光带跳位，且拨轮不是按压键）。
    保留纯净的定位 transform，不做视觉形变。 */
+/* 三档刻度：贴在齿轮左侧的机壳边缘，让「机器有档位」可见（不依赖 JS 状态） */
+.tw-knob-ticks {
+  position: absolute;
+  left: 0.15em;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 0.28em;
+  pointer-events: none;
+}
+.tw-knob-ticks i {
+  display: block;
+  width: 0.18em;
+  height: 0.06em;
+  border-radius: 999em;
+  background: rgba(var(--bamboo-deep-rgb), 0.45);
+  box-shadow: 0 1px 0 rgba(var(--white-rgb), 0.28);
+}
 /* 竖齿轮本体：立着的轮（轮缘朝前），直径 2.7em、轮厚 1.05em
    left 1.2em = 机身外缘（见 .tw-knob 的盒宽拆分），左缘与机身相切，不做安装件 */
 .tw-knob-wheel {
@@ -1182,37 +1583,9 @@ body.dark .tw-print, :host(.dark) .tw-print {
       #bd4a2e 62%, #9a2c18 86%, #731c0e 100%);
 }
 
-/* 桌面阴影/反射 */
-.tw-desk-shadow {
-  position: absolute;
-  left: 1.07em; right: 1.07em; bottom: -1.07em;
-  height: 2.13em;
-  /* 栏栅透光焦散：竖向条纹光斑（周期 9px 呼应棱条）+ 柔和彩色光晕 + 投影 */
-  background:
-    repeating-linear-gradient(90deg,
-      rgba(var(--primary-rgb), 0.06) 0px,
-      transparent 2px,
-      rgba(var(--primary-rgb), 0.04) 5px,
-      transparent 9px),
-    radial-gradient(ellipse 60% 65% at 35% 50%, rgba(var(--primary-rgb), 0.07), transparent 72%),
-    radial-gradient(ellipse 45% 55% at 70% 50%, rgba(var(--pale-rgb), 0.04), transparent 70%),
-    radial-gradient(ellipse at center, rgba(var(--deep-rgb), 0.04), transparent 75%);
-  filter: blur(8px);
-  border-radius: 50%;
-  z-index: -1;
-}
-/* 暗色模式：桌面投影转深黑（下沉），避免浅绿光晕在暗背景上发亮 */
-.theme-dark .tw-desk-shadow, :host(.dark) .tw-desk-shadow {
-  background:
-    repeating-linear-gradient(90deg,
-      rgba(var(--black-rgb), 0.10) 0px,
-      transparent 2px,
-      rgba(var(--black-rgb), 0.06) 5px,
-      transparent 9px),
-    radial-gradient(ellipse 60% 65% at 35% 50%, rgba(var(--black-rgb), 0.18), transparent 72%),
-    radial-gradient(ellipse 45% 55% at 70% 50%, rgba(var(--green-very-bright-rgb), 0.05), transparent 70%),
-    radial-gradient(ellipse at center, rgba(var(--black-rgb), 0.22), transparent 75%);
-}
+/* 机身独立桌面投影层已完全移除：暗色下它与 .tw-case 的厚度接触影
+   叠加成机身底部一道额外暗带，亮色下也无独立存在必要。机身落地感仍由 .tw-case
+   自身的 8px 厚度侧壁 + 三层接触影承担，.tw-beeper 的 margin-bottom 为其留位。 */
 
 /* ===== 整篇预览弹窗（写作档专用，#twPaper 触发）=====
    【跟随主题】与类型菜单 .tw-level-menu 同一套 house style：浅色=浅色纸面+深墨字，

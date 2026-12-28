@@ -296,3 +296,30 @@ test('syncGridBg 把 --tw-bg-x/y/s 注册为 inherits:false，且只注册一次
     global.CSS = saved;
   }
 });
+
+test('viewportCenter 传 root 时返回窗口几何中心，不随平移/缩放漂移', () => {
+  [{ x: 0, y: 0, scale: 1 }, { x: -370, y: 210, scale: 1.25 }, { x: 900, y: -640, scale: 0.4 }]
+    .forEach((o) => {
+      const { CanvasViewport, canvas, ctrl } = setup(o);
+      const root = document.createElement('div');
+      Object.defineProperty(root, 'clientWidth', { value: 1000, configurable: true });
+      Object.defineProperty(root, 'clientHeight', { value: 900, configurable: true });
+      root.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 900 });
+      const c = CanvasViewport.viewportCenter(canvas, ctrl._canvasOffset, root);
+      expect(c.x).toBeCloseTo(500, 6);
+      expect(c.y).toBeCloseTo(450, 6);
+    });
+});
+
+test('fitView 传 root 时把内容居中到窗口几何中心（仍按画布可用区算缩放）', () => {
+  const { CanvasViewport } = setup();
+  const canvas = document.createElement('div');
+  Object.defineProperty(canvas, 'clientWidth', { value: 900, configurable: true });
+  Object.defineProperty(canvas, 'clientHeight', { value: 600, configurable: true });
+  Object.defineProperty(canvas, 'offsetLeft', { value: 50, configurable: true });
+  Object.defineProperty(canvas, 'offsetTop', { value: 0, configurable: true });
+  const root = { clientWidth: 1000, clientHeight: 900 };
+  const v = CanvasViewport.fitView(canvas, { minX: 100, minY: 100, maxX: 300, maxY: 200 }, { root });
+  expect(50 + v.x + 200).toBe(500);  // 窗口水平中心
+  expect(0 + v.y + 150).toBe(450);   // 窗口垂直中心
+});

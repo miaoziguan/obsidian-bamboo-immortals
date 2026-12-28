@@ -165,3 +165,4 @@ describe('移动端防误触：触屏不做「双击空白 = 全图归位」', (
     expect(t._centerView).toHaveBeenCalled();
   });
 });
+

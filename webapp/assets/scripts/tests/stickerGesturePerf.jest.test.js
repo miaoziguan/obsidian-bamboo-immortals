@@ -4,6 +4,11 @@ const { loadModule } = require('./__helpers__/testUtils.js');
 // 以便 .bm-sticker.dragging { filter:none } 生效（避免每帧重栅格化 drop-shadow）。
 const { MaterialMarket } = loadModule('handlers/features/materialMarket.js', ['MaterialMarket'], {
   byId: (id) => document.getElementById(id),
+  ModePolicy: { snapObjects: () => true },
+  CanvasViewport: { scaleOf: () => 1 },
+  ObjectSnap: loadModule('handlers/features/objectSnap.js', ['ObjectSnap']).ObjectSnap,
+  GridSnap: loadModule('handlers/features/gridSnap.js', ['GridSnap']).GridSnap,
+  SnapResolver: loadModule('handlers/features/snapResolver.js', ['SnapResolver']).SnapResolver,
 });
 
 describe('贴纸旋转 / 缩放手势的 .dragging 开关（清 drop-shadow 防掉帧）', () => {
@@ -109,5 +114,32 @@ describe('贴纸旋转 / 缩放手势的 .dragging 开关（清 drop-shadow 防�
 
     document.dispatchEvent(new Event('pointerup'));
     expect(el.classList.contains('dragging')).toBe(false);
+  });
+
+  test('贴纸缩放接入对齐物体参考线，命中显示、松手清空', () => {
+    const el = document.createElement('div');
+    el.className = 'bm-sticker';
+    const handle = document.createElement('button');
+    handle.className = 'bm-sticker-resize';
+    el.appendChild(handle);
+    document.body.appendChild(el);
+    const rec = { x: 0, y: 0, w: 120, h: 120, parentId: null };
+    const other = { el: document.createElement('div'), parentId: null, x: 200, y: 0, w: 100, h: 100 };
+    const ctrl = {
+      _zTop: 0, _mode: 'notes', _snapObjects: true,
+      _state: { mountedCards: new Map() },
+      _canvasOffset: { x: 0, y: 0, scale: 1 },
+      _geo: { get: () => null },
+      _materialMarket: { _canvasStickers: [other] },
+      _showSnapGuides: jest.fn(),
+      _hideSnapGuides: jest.fn(),
+    };
+    MaterialMarket._makeStickerResizable(ctrl, el, rec);
+    handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 0, clientY: 0 }));
+    document.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 80, clientY: 0 }));
+    expect(ctrl._showSnapGuides).toHaveBeenCalled();
+    expect(ctrl._showSnapGuides.mock.calls[ctrl._showSnapGuides.mock.calls.length - 1][0][0].axis).toBe('x');
+    document.dispatchEvent(new Event('pointerup'));
+    expect(ctrl._hideSnapGuides).toHaveBeenCalled();
   });
 });

@@ -148,12 +148,21 @@ describe('点空白取消选中（含 canvas 之外的空白区域）', () => {
     expect(card.classList.contains('selected')).toBe(false);
   });
 
-  test('回归：点 canvas 之外的空白（机身区/wrap 背景）也能取消选中', () => {
+  test('回归：点 canvas 之外的空白（wrap 背景）也能取消选中', () => {
+    const { Tw, card } = setup();
+    select(Tw, [card]);
+    const blank = document.createElement('div');
+    Tw._el.appendChild(blank);
+    blank.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    expect(Tw._selected.size).toBe(0);              // 旧实现挂 canvas，此断言会失败（正是本 bug）
+    expect(card.classList.contains('selected')).toBe(false);
+  });
+
+  test('机身是收敛入口，点机身不触发画布清选', () => {
     const { Tw, card, beeper } = setup();
     select(Tw, [card]);
     beeper.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
-    expect(Tw._selected.size).toBe(0);              // 旧实现挂 canvas，此断言会失败（正是本 bug）
-    expect(card.classList.contains('selected')).toBe(false);
+    expect(Tw._selected.size).toBe(1);
   });
 
   test('点功能根自身（最外层空白）也能取消选中', () => {

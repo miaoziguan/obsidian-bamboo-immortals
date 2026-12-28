@@ -1,5 +1,5 @@
 /**
- * gridSnap — 便签档「磁吸网格」的落位吸附（默认关，显式开关）。
+ * gridSnap — 便签/写作两档「磁吸网格」的落位吸附（默认关，显式开关；导图档不开放）。
  *
  * 网格真源：scroll-pager.css 的 .tw-bg-grid::before 用 24px 世界格，
  * CanvasViewport.syncGridBg 把 --tw-bg-x/y/s 同步成同一相位，因此吸附刻度

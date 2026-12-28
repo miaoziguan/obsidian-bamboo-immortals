@@ -1570,7 +1570,7 @@ export default class BambooReviewPlugin extends Plugin {
    *  先从 bamboo-review/_settings_safe.json 自动恢复并回写 data.json，恢复不了才暂停保存）。 */
   async loadSettings(): Promise<void> {
     const { settings, loadFailed } = resolveLoadedSettings(
-      await this.loadData(), DEFAULT_SETTINGS as BambooReviewSettings
+      await this.loadData(), DEFAULT_SETTINGS
     );
     this.settings = settings;
     if (loadFailed) {
@@ -1624,7 +1624,7 @@ export default class BambooReviewPlugin extends Plugin {
       const saved = await readSettingsSafeCopy(this.settingsStorage(base), p);
       if (!saved) continue;
       try {
-        this.settings = resolveLoadedSettings(saved, DEFAULT_SETTINGS as BambooReviewSettings).settings;
+        this.settings = resolveLoadedSettings(saved, DEFAULT_SETTINGS).settings;
         await this.saveData(this.settings);
         return true;
       } catch { /* 继续试下一个候选 */ }

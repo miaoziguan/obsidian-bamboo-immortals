@@ -23,7 +23,7 @@ _b1mod('handlers/features/CardViewManager.js', 'CardViewManager');
 _b1mod('handlers/features/CardInteractions.js', 'CardInteractions');
 _b1mod('handlers/features/ModeController.js', 'ModeController');
 _b1mod('handlers/features/PersistenceCoordinator.js', 'PersistenceCoordinator');
-_b1mod('handlers/features/SelectionScale.js', 'SelectionScale');
+_b1mod('handlers/features/selectionScale.js', 'SelectionScale');
 _b1mod('handlers/features/objectSnap.js', 'ObjectSnap');
 _b1mod('handlers/features/modePolicy.js', 'ModePolicy');
 _b1mod('services/CanvasViewport.js', 'CanvasViewport');

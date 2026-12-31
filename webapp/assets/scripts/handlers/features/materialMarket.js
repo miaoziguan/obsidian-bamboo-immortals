@@ -154,7 +154,7 @@ export const MaterialMarket = {
     });
   },
 
-  /** 货架折叠态就地切换：只切按钮与 display:contents 容器的类，绝不重建轨道 innerHTML/SVG。
+  /** 货架折叠态就地切换：只切按钮与卡片行容器的类，绝不重建轨道 innerHTML/SVG。
    *  筛选态下货架恒展开，不镜像折叠类，避免「有命中却仍显示收起态」。 */
   _syncShelfSeriesCollapsed(key, collapsed) {
     const track = this._shelfTrackEl;
@@ -845,7 +845,7 @@ export const MaterialMarket = {
         '<span class="bm-shelf-series-count">' + items.length + '</span>' +
         '<span class="bm-market-group-arrow" aria-hidden="true"></span>' +
         '</button>';
-      // 卡片包一层 display:contents 容器：视觉上仍是扁平单排，折叠时只切容器 is-collapsed
+      // 卡片包一层 flex 行容器（与轨道同 gap/align-items，视觉仍是扁平单排）：折叠时只切容器 is-collapsed
       const cards = items.map((m) => this._marketCardHtml(m, nextSeq(), appVer, esc, true)).join('');
       return tag + '<div class="bm-shelf-series-items' + (collapsed ? ' is-collapsed' : '') + '" data-series="' + keyAttr + '">' + cards + '</div>';
     }).join('');

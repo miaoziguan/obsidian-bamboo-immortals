@@ -3259,9 +3259,13 @@
 }
 .bm-shelf-series.is-collapsed { opacity: .75; }
 .bm-shelf-series.is-collapsed .bm-market-group-arrow { transform: rotate(0); }
-/* 卡片容器：display:contents 保持扁平单排视觉，折叠时整组 display:none，
-   点击系列名无需重建轨道 innerHTML / 重新解析内联 SVG */
-.bm-shelf-series-items { display: contents; }
+/* 卡片容器：2026-12-31 Obsidian 1.11.4 审核告警 css-display-contents（部分支持）
+   曾把本容器设为 display:contents 以扁平化单排，自我纠错：改用与原轨道同 gap/align-items
+   的 flex 行容器，视觉完全一致，折叠仍只切 is-collapsed 类、零 innerHTML/SVG 重建。 */
+.bm-shelf-series-items {
+  display: flex; flex-direction: row; align-items: stretch;
+  flex: 0 0 auto; gap: var(--space-8);
+}
 .bm-shelf-series-items.is-collapsed { display: none; }
 .bm-shelf-series .bm-market-group-arrow { flex: 0 0 auto; margin-top: 2px; }
 /* 与抽屉组头同口径：系列名（竖排）+ 组内数量 */

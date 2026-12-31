@@ -600,8 +600,13 @@ describe('下挂横向货架：CSS 锚定与横向轨道契约', () => {
     expect(seriesName).toMatch(/text-overflow:\s*ellipsis/);
     expect(ruleOf('.bm-shelf-series-count')).toMatch(/flex:\s*0 0 auto/);
     expect(css).toMatch(/\.bm-shelf-series \.bm-market-group-arrow\s*\{[^}]*flex:\s*0 0 auto/);
-    // 卡片容器 display:contents 保持扁平单排，折叠只切容器 is-collapsed（零 innerHTML 重建）
-    expect(ruleOf('.bm-shelf-series-items')).toMatch(/display:\s*contents/);
+    // 卡片容器用与轨道同 gap/align-items 的 flex 行保持扁平单排（避开 Obsidian 1.11.4 对
+    // display:contents 的部分支持告警），折叠仍只切容器 is-collapsed（零 innerHTML 重建）
+    expect(ruleOf('.bm-shelf-series-items')).toMatch(/display:\s*flex/);
+    expect(ruleOf('.bm-shelf-series-items')).toMatch(/flex-direction:\s*row/);
+    expect(ruleOf('.bm-shelf-series-items')).toMatch(/align-items:\s*stretch/);
+    expect(ruleOf('.bm-shelf-series-items')).toMatch(/gap:\s*var\(--space-8\)/);
+    expect(ruleOf('.bm-shelf-series-items')).not.toMatch(/display:\s*contents/);
     expect(ruleOf('.bm-shelf-series-items.is-collapsed')).toMatch(/display:\s*none/);
   });
 });

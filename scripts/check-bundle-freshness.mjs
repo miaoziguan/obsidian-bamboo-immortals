@@ -7,7 +7,9 @@
  * 「损坏文件隔离留档」这个防数据丢失的机制从产物中消失了，而发现方式是人工。
  * 当时 preflight 全绿：所有闸门看的都是源码，没有一个看产物。
  *
- * 做法：维护「必须出现在产物中的字符串字面量」清单，缺失即失败。
+ * 做法：维护「必须出现在产物中的字符串字面量」清单，缺失即失败；
+ * 同时对 4 个产物（gzip 包装的先解包）跑边界禁区扫描，真实密钥 / 用户 vault
+ * 绝对路径一旦混入即失败（规则与 pre-commit 共用 scripts/boundary-patterns.mjs）。
  *
  * 为什么只查字面量、不查函数名（重要，踩过）：esbuild 会 minify 重命名标识符，
  * 函数名 / 局部变量名在产物里根本不存在，选它们会恒红或恒绿地骗人。
@@ -25,28 +27,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { EXPECT } from './bundle-freshness-expect.mjs';
+import { scanBoundaryText } from './boundary-patterns.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-
-/**
- * 产物 → 必须出现的字面量。每条都要能回答「它消失了我怎么知道」。
- */
-const EXPECT = {
-  'main.js': [
-    // quarantineCorruptFile 的路径模板 `${path}.corrupt-${stamp}`：损坏文件隔离留档。
-    // 它曾从产物中消失过一次（7116613c），后果是防数据丢失机制静默失效且无人察觉。
-    '.corrupt-',
-    // app:ready 版本协商读取的 payload 键。曾长期「定义了但没人读」，是装饰品。
-    'protocolVersion',
-  ],
-  'webapp/app.html': [
-    'protocolVersion',
-    // 协议注册表的补登记项（曾 8 个类型两边都漏登）；兼作「webapp 产物确实重建过」的探针
-    'app:revealed',
-  ],
-  'webapp/scroll.html': ['protocolVersion'],
-  'webapp/archive.html': ['protocolVersion'],
-};
 
 /** 取出产物的可检索文本：自包含 HTML 先解 gz 内联载荷 */
 function readableText(rel) {
@@ -70,10 +54,12 @@ for (const [rel, needles] of Object.entries(EXPECT)) {
   const text = readableText(rel);
   const missing = needles.filter((n) => !text.includes(n));
   if (missing.length) failures.push(`${rel} —— 缺失 ${missing.join(', ')}`);
+  // 产物侧边界：真实密钥 / 用户 vault 绝对路径绝不进产物（测试桩只在 tests/）
+  for (const hit of scanBoundaryText(text)) failures.push(`${rel} —— 边界禁区命中 ${hit}`);
 }
 
 if (failures.length) {
-  console.error('[bundle-freshness] ❌ 产物与源码不一致：关键实现未进产物。');
+  console.error('[bundle-freshness] ❌ 产物与源码不一致或命中边界禁区。');
   for (const f of failures) console.error(`  ${f}`);
   console.error('  修复：重新构建（npm run build / ./sync.sh）后再提交产物。');
   process.exit(1);

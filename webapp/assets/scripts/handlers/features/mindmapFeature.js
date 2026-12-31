@@ -151,7 +151,7 @@ export const MindmapFeature = {
       </div>
       <div class="tw-mm-empty" hidden>
         <p class="tw-mm-empty-title">思维子弹还是空的</p>
-        <p class="tw-mm-empty-sub">输入文字按回车打印子弹 · Shift+双击空白落点新建<br>拖节点自由移动 · 拖右侧圆点（或按住 Shift/Alt 拖节点）连线，拖到空白松手自动新建子弹<br>Shift+空白拖拽框选 · Delete 删除选中<br>从便签复制后在画布粘贴（Ctrl/⌘+V）可从便签导入</p>
+        <p class="tw-mm-empty-sub">输入文字按回车打印子弹 · Shift+双击空白落点新建<br>拖节点自由移动 · Alt+拖节点复制 · 拖右侧圆点（或按住 Shift 拖节点）连线，拖到空白松手自动新建子弹<br>Shift+空白拖拽框选 · Delete 删除选中<br>从便签复制后在画布粘贴（Ctrl/⌘+V）可从便签导入</p>
       </div>`;
     // 【必须插在机身之前】wrap 是列向 flex：画布(flex:1) → 机身(flex:none) → [导图层]。
     // 若把导图层 append 在机身后，隐藏画布后顺序就变成「机身 → 导图层」，机身会被顶到顶部。
@@ -177,12 +177,20 @@ export const MindmapFeature = {
       removeLink: (f, t) => { let r; this._mutate(() => { r = MindmapDoc.removeLink(this._links, f, t); this._links = r; }); },  // 删线可撤销（B1）
       removeLinksOf: (id) => { this._links = this._links.filter((l) => l.from !== id && l.to !== id); },
       onChange: () => this._scheduleSave(),
-      // 剔除后节点可能离屏卸载：连线端点优先用实时 DOM 几何，离屏时回退 _nodeGeo 缓存（见 _cullView）
+      // 剔除后节点可能离屏卸载：连线端点优先用实时 DOM 几何，离屏时回退 _nodeGeo 缓存（见 _cullView）。
+      // 拖动期只对「被拖节点」用 _nodeGeo 缓存 + 位移推导（transform 不改变 offset*，不脏布局）；
+      // 非拖动节点仍取实时 DOM 几何，避免缓存陈旧导致无关连线端点跳动。
       getGeom: (id) => {
+        const off = this._dragOffsets && this._dragOffsets.get(id);
+        if (off) {
+          const g0 = this._nodeGeo.get(id);
+          if (g0) return { cx: g0.cx + off.dx, cy: g0.cy + off.dy, hw: g0.hw, hh: g0.hh, rot: g0.rot };
+        }
         const el = this._els.get(id);
         if (el && el.parentNode) return this._geoOf(el);
         return this._nodeGeo.get(id) || null;
       },
+      isDragging: () => !!this._dragOffsets,
       // 连线剔除：两端都不在视口时不绘制该连线（配合节点剔除，渲染成本真正随视野封顶）。
       // 【漏画根因】旧实现只读 _visibleIds（上次 cull 的快照）：手工拉线只 render 不 cull、
       // 节点刚拖进视口时快照过时 → 新连线两端被误判「都不可见」而不画，动一下画布 cull 后才出现。
@@ -263,7 +271,9 @@ export const MindmapFeature = {
       // 文件组入口（导图档）：原右上角角控件已撤，改为缩放条入口 + 右侧文件组抽屉；
       // 抽屉归宿主 ctrl（TypewriterFeature）统一管理，导图这条 bar 只转发开合与开合态。
       onDocGroups: () => { if (mm._ctrl && typeof mm._ctrl._toggleDocDrawer === 'function') mm._ctrl._toggleDocDrawer(); },
-      isDocGroupsActive: () => !!(mm._ctrl && mm._ctrl._docPanel && mm._ctrl._docPanel.classList.contains('is-open')),
+      isDocGroupsActive: () => !!(mm._ctrl && (typeof mm._ctrl._isDocGroupsOpen === 'function'
+        ? mm._ctrl._isDocGroupsOpen()
+        : (mm._ctrl._docPanel && mm._ctrl._docPanel.classList.contains('is-open')))),
     });
   },
 
@@ -918,33 +928,47 @@ export const MindmapFeature = {
     t.style.overflowY = need > MAX ? 'auto' : 'hidden';
   },
 
+  /** 节点在层根坐标系中的屏幕矩形：纯数学（几何缓存 + view），平移期零 DOM 布局读取。
+   *  与组件渲染同一口径：canvas 的 translate(x,y) scale(s) + transform-origin 0 0。 */
+  _nodeScreenRect(id, dx, dy) {
+    const g = this._nodeGeo && this._nodeGeo.get(id);
+    if (!g) return null;
+    const v = this._view || { x: 0, y: 0, scale: 1 };
+    const s = CanvasViewport.scaleOf(v);
+    let w = g.hw * 2, h = g.hh * 2;
+    const rad = (Number(g.rot) || 0) * Math.PI / 180;
+    if (rad) {
+      const c = Math.abs(Math.cos(rad)), sn = Math.abs(Math.sin(rad));
+      const rw = w * c + h * sn, rh = w * sn + h * c;
+      w = rw; h = rh;
+    }
+    const cx = v.x + s * (g.cx + (dx || 0)), cy = v.y + s * (g.cy + (dy || 0));
+    const r2 = (n) => Math.round(n * 100) / 100;   // 消除旋转三角函数的浮点尾差
+    return { left: r2(cx - s * w / 2), top: r2(cy - s * h / 2), width: r2(s * w), height: r2(s * h) };
+  },
+
   /** 把某个节点的备注卡片贴到该节点下方（空间不够翻到上方），水平夹紧在画布内；
    *  同时给出箭头朝向（data-side）与指向节点的水平偏移（--caret-x），让它看起来「长在节点上」。
-   *  所有坐标都相对画布层（this._el）换算，平移/缩放/拖动后重算即跟随。 */
+   *  【长看着手】坐标由 _nodeScreenRect 纯数学推导，绝不读 getBoundingClientRect / offsetHeight，
+   *  消除平移期每帧「写 transform 后读 rect」的强制同步布局；几何口径仍与 PNG 导出共用 noteCardBox。 */
   _positionNoteCard(id) {
     const card = this._noteCards && this._noteCards.get(id);
     if (!card || !card.box) return;
     const box = card.box;
-    const el = this._els.get(id);
-    if (!el) return;
-    const lr = this._el.getBoundingClientRect();
-    const r = el.getBoundingClientRect();
+    const off = this._dragOffsets && this._dragOffsets.get(id);
+    const local = this._nodeScreenRect(id, off ? off.dx : 0, off ? off.dy : 0);
+    if (!local) return;
     // 节点整颗在视野外 → 卡片只隐藏、不卸载：逻辑上仍算「已展开」（_isNoteOpen 看 card.open），
     // 平移回来立刻重现。不能只在 x 上夹紧 —— 那会把视野外的卡片按到画布左右边缘，
     // 看起来像一堆无主笔记贴在边框上（「一键展开全部」时的典型观感问题）。
-    // 几何口径与 PNG 导出共用 mindmapNoteCard.noteCardBox，避免两处定位漂移。
-    const local = {
-      left: r.left - lr.left, top: r.top - lr.top,
-      width: r.width, height: r.height,
-    };
     local.right = local.left + local.width;
     local.bottom = local.top + local.height;
-    const vp = {
-      left: 0, top: 0, right: lr.width, bottom: lr.height,
-      clientWidth: this._el.clientWidth || 0,
-      clientHeight: this._el.clientHeight || 0,
-    };
-    const pos = noteCardBox(local, vp, 0, box.offsetHeight || 150);
+    const vw = this._vpW || this._el.clientWidth || 0;
+    const vh = this._vpH || this._el.clientHeight || 0;
+    const vp = { left: 0, top: 0, right: vw, bottom: vh, clientWidth: vw, clientHeight: vh };
+    // 卡高在展开/输入自动增高时失效重测，平移期始终命中缓存
+    const cardH = card.h || (card.h = box.offsetHeight || 150);
+    const pos = noteCardBox(local, vp, 0, cardH);
     if (pos.hidden) { box.hidden = true; return; }
     box.hidden = false;
     box.style.width = pos.width + 'px';
@@ -984,6 +1008,7 @@ export const MindmapFeature = {
     card.box.hidden = false;
     if (el._noteMark) { el._noteMark.classList.add('is-open'); el._noteMark.title = '收起节点笔记'; }
     this._autoGrowNote(card.input);
+    card.h = 0;   // 内容/高度变化 → 备注卡高度缓存失效
     this._positionNoteCard(nid);
     if (opts && opts.focus) {
       card.input.focus();
@@ -1167,7 +1192,12 @@ export const MindmapFeature = {
       }
     });
     // 输入时自动增高，并保持卡片在视口内
-    input.addEventListener('input', () => { this._autoGrowNote(input); this._positionNoteCard(id); });
+    input.addEventListener('input', () => {
+      this._autoGrowNote(input);
+      const c = this._noteCards && this._noteCards.get(id);
+      if (c) c.h = 0;   // 输入自动增高 → 备注卡高度缓存失效
+      this._positionNoteCard(id);
+    });
     // 失焦只静默保存，不折叠（点画布其他处 / 平移画布后卡片保持展开）
     input.addEventListener('blur', () => {
       if (this._noteDragKeep) return;   // 正在拖动这张卡片所属的节点：保持展开，卡片跟手移动
@@ -1345,6 +1375,8 @@ export const MindmapFeature = {
     // 便签/写作档切档一直有 reset（ModeController 7 处），导图此前是唯一漏掉的。
     if (this._undoStack) this._undoStack.reset();
     this.render();
+    // 换组=换文档：按新组节点包围盒居中，不沿用目标组存档的旧 view（同便签/写作切组口径）
+    if (this._canvas && this._geo) this._centerView();
     this._applyStyleClass();
   },
   /** 新建空白组并切换过去 */
@@ -1852,6 +1884,9 @@ export const MindmapFeature = {
     if (!n || !el) return;
     el.style.left = Math.round(n.x) + 'px';
     el.style.top = Math.round(n.y) + 'px';
+    // 位置变更后同步几何缓存：拖动期 getGeom 用缓存推导连线端点，陈旧缓存会让连线跳回旧坐标
+    const g = this._nodeGeo && this._nodeGeo.get(id);
+    if (g) this._nodeGeo.set(id, Object.assign({}, g, { cx: Math.round(n.x) + g.hw, cy: Math.round(n.y) + g.hh }));
     // 备注卡片正挂在被移动的这颗子弹上时，同步跟随（拖动/重排/撤销都会走到这里）
     if (this._isNoteOpen(id)) this._positionNoteCard(id);
   },
@@ -1892,10 +1927,17 @@ export const MindmapFeature = {
     };
   },
 
-  /** 剔除调度（rAF 节流）：每次平移/缩放只重算一次可见集 */
-  _scheduleCull() {
+  /** 剔除调度（rAF 节流）：每次平移/缩放只重算一次可见集。
+   *  panning=true 时传 _cullView：纯平移只重测新挂载节点、可见集无变化不重画连线，
+   *  与便签/写作 updateCulling 的「仅 changed 才重画」口径对齐。 */
+  _scheduleCull(panning) {
+    // 同帧内若先有平移调度、后有结构变更调度，按「非平移」从严执行
+    this._cullPanning = this._cullRaf ? (this._cullPanning && !!panning) : !!panning;
     if (this._cullRaf) return;
-    this._cullRaf = requestAnimationFrame(() => { this._cullRaf = 0; this._cullView(); });
+    this._cullRaf = requestAnimationFrame(() => {
+      this._cullRaf = 0;
+      this._cullView({ panning: this._cullPanning });
+    });
   },
 
   /** 视口剔除：仅挂载「可见（含外扩边距）+ 被 pin（选中/编辑/拖拽）」的子弹，其余卸载但保留几何缓存供连线绘制。
@@ -1933,11 +1975,13 @@ export const MindmapFeature = {
     return this._nodeMap.get(id) || null;
   },
 
-  _cullView() {
+  _cullView(opts) {
     if (!this._canvas || !this._view || !this._active) return;
     const s = CanvasViewport.scaleOf(this._view);
     const cw = this._canvas.clientWidth, ch = this._canvas.clientHeight;
     if (!cw || !ch) return;
+    // 视口尺寸每帧只读一次并缓存给备注卡定位，避免重复读 clientWidth/clientHeight
+    this._vpW = cw; this._vpH = ch;
     const M = this._CULL_MARGIN / s;                 // 屏幕 px 外扩 → 画布坐标
     const vx0 = -this._view.x / s - M, vy0 = -this._view.y / s - M;
     const vx1 = (cw - this._view.x) / s + M, vy1 = (ch - this._view.y) / s + M;
@@ -1948,28 +1992,42 @@ export const MindmapFeature = {
     if (this._editId) pin.add(this._editId);
     if (this._dragSet) this._dragSet.forEach((id) => pin.add(id));
     if (this._noteCards) this._noteCards.forEach((_, id) => pin.add(id));   // 展开备注的节点保活：卡片靠其 DOM 定位
+    const panning = !!(opts && opts.panning);
+    // 纯平移时，节点与连线在画布内的局部坐标完全不变（只有视口窗口在世界坐标里移动）；
+    // 因此仅在挂载集变化时补测新节点 + 重画连线，避免每帧全量 _batchMeasure + render 拖慢跟手。
+    const mount = (n) => {
+      const el = this._mountNode(n, true);
+      if (panning && el) this._nodeGeo.set(n.id, this._geoOf(el));
+      return true;
+    };
     // 小图门控：节点少时不剔除，避免无谓的挂载/卸载抖动（仍走批量测量，统一路径）
     if (this._nodes.length <= this._CULL_MIN_NODES) {
-      for (const n of this._nodes) if (!this._els.get(n.id)) this._mountNode(n, true);
-      this._batchMeasure();
+      let changed = false;
+      for (const n of this._nodes) if (!this._els.get(n.id)) changed = mount(n) || changed;
       this._visibleIds = null;
-      this._linkLayer.render();
-      this._paintSelection();
+      if (!panning || changed) {
+        if (!panning) this._batchMeasure();
+        this._linkLayer.render();
+        this._paintSelection();
+      }
       return;
     }
     this._ensureSpatial();
     const vis = this._visibleIds = this._spatial.queryRect(vx0, vy0, vx1, vy1);
     // 挂载：可见节点（含外扩边距区） + pin 集（选中/编辑/拖拽保活）；skipMeasure：几何留到 _batchMeasure 合并成一次重排
-    vis.forEach((id) => { if (!this._els.get(id)) { const n = this._nodeById(id); if (n) this._mountNode(n, true); } });
-    pin.forEach((id) => { if (!vis.has(id) && !this._els.get(id)) { const n = this._nodeById(id); if (n) this._mountNode(n, true); } });
-    // 批量测量：所有已挂载节点一次性读几何（仅 1 次强制重排），替代每个节点各 1 次 → 消除平移时的反复重排抖动
-    this._batchMeasure();
+    let changed = false;
+    vis.forEach((id) => { if (!this._els.get(id)) { const n = this._nodeById(id); if (n) changed = mount(n) || changed; } });
+    pin.forEach((id) => { if (!vis.has(id) && !this._els.get(id)) { const n = this._nodeById(id); if (n) changed = mount(n) || changed; } });
+    // 非平移：批量测量所有已挂载节点一次性读几何（仅 1 次强制重排）
+    if (!panning) this._batchMeasure();
     // 卸载：仅遍历「已挂载」集合（体积≈可见数，与总量 N 解耦），不在可见/选中集的一律卸载（skipGeo：几何已批量缓存，连线按缓存绘制）
     for (const id of this._els.keys()) {
-      if (!vis.has(id) && !pin.has(id)) this._unmountNode(id, true);
+      if (!vis.has(id) && !pin.has(id)) { this._unmountNode(id, true); changed = true; }
     }
-    this._linkLayer.render();
-    this._paintSelection();
+    if (!panning || changed) {
+      this._linkLayer.render();
+      this._paintSelection();
+    }
   },
 
   /** 批量刷新所有已挂载节点的几何缓存：一次强制重排供剔除 + 连线层统一取用（避免逐节点测量触发 K 次重排） */
@@ -2047,6 +2105,12 @@ export const MindmapFeature = {
     if (this._ctrl && typeof this._ctrl._refreshScreenMeta === 'function') this._ctrl._refreshScreenMeta();
   },
 
+  /** 视野应用契约（三模式统一）：只写 transform / 非继承 CSS 变量 / 缓存可推导的附属物，
+   *  绝不在渲染路径读 getBoundingClientRect / offset*（读写交替 = 强制同步布局）。
+   *  纯平移（scale 不变）再叠加两项：_cullView 快速路径 + 平移 LOD（.is-panning 关装饰与 hover 命中）。
+   *  【未来扩容门槛】节点稳定 >500 且连线 >400、或上述优化后真实文档仍持续 <50fps 时，
+   *  按 Obsidian Canvas 社区验证过的路线加 LOD 位图代理（缩小时用低分辨率场景代理），
+   *  在此之前不替换 DOM + CSS transform 渲染栈。 */
   _applyView() {
     if (!this._canvas || !this._view) return;
     // 与便签画布同一约定：translate(平移) scale(缩放)，transform-origin 已在 CSS(.tw-mm-canvas) 定为 0 0
@@ -2058,20 +2122,32 @@ export const MindmapFeature = {
     this._canvas.style.setProperty('--tw-sel-hairline', String(1 / s) + 'px');
     // 平移/缩放时让备注卡片跟随节点：必须在写入 transform **之后**重算，
     // 否则每帧都按旧变换定位、永远落后一步（表现为「卡片不跟着动」）。
-    if (this._noteCards && this._noteCards.size) this._noteCards.forEach((_, id) => this._positionNoteCard(id));
+    // 层根 rect 一帧只读一次复用给所有备注卡，避免每张卡重复读同一元素触发同步布局。
+    // 备注卡纯数学定位：_applyView 全程零 DOM 布局读取
+    if (this._noteCards && this._noteCards.size) {
+      this._noteCards.forEach((_, id) => this._positionNoteCard(id));
+    }
     this._updateToolbar();    // 平移时让工具条跟着选中节点走
-    // 缩放/平移后同步缩放控件的百分比显示
-    if (this._zoomUI && typeof this._zoomUI.sync === 'function') this._zoomUI.sync();
-    this._scheduleCull();     // 视口变化 → rAF 节流后重算可见集（节点/连线剔除）
+    // 平移不改 scale：缩放百分比与按钮高亮不变，仅缩放变化时才同步控件
+    if (this._zoomUI && typeof this._zoomUI.sync === 'function' && s !== this._lastZoomUiScale) {
+      this._lastZoomUiScale = s;
+      this._zoomUI.sync();
+    }
+    // 纯平移（scale 不变）：节点与连线局部坐标不变，交给 _cullView 快速路径；
+    // 缩放仍走全量测量/重画（选中描边发丝线宽随 scale 变化）
+    const scaleChanged = this._lastAppliedScale !== s;
+    this._lastAppliedScale = s;
+    this._scheduleCull(!scaleChanged);
   },
 
   /** 写入视野（含缩放）并落盘：唯一入口，避免各处只改 x/y 把缩放抹掉。
    *  视野变化不入撤销栈（不 push），也不进快照（见 _snapshot）—— 撤销编辑不会连带跳视野。 */
-  _setView(x, y, scale) {
+  _setView(x, y, scale, opts) {
     const s = CanvasViewport.clamp(scale == null ? CanvasViewport.scaleOf(this._view) : scale);
     this._view = { x, y, scale: s };
     this._applyView();
-    this._scheduleSave();
+    // 平移/捏合期间跳过每帧防抖定时器，松手/捏合结束由 onPanEnd/onPinchEnd 统一落盘一次
+    if (!(opts && opts.silent)) this._scheduleSave();
   },
 
   /** 以屏幕点为焦点缩放（Excalidraw 手感：该点下方内容不动）。 */
@@ -2192,25 +2268,32 @@ export const MindmapFeature = {
     });
 
     // 平移 / 双指捏合 / 空白判定：统一接管（C3）；模式专属的「节点/连线拖拽 / 框选」经 onEmptyPointerDown 注入
+    let panning = false;
     this._gestureDetach = CanvasGestures.attach(layer, {
       isActive: () => this._active,
       state: hand.state,
       getView: () => { const v = this._view || { x: 0, y: 0, scale: 1 }; return { x: v.x, y: v.y, scale: CanvasViewport.scaleOf(v) }; },
-      setView: (v) => this._setView(v.x, v.y, v.scale),
+      setView: (v) => this._setView(v.x, v.y, v.scale, { silent: panning }),
       getScale: () => CanvasViewport.scaleOf(this._view || { x: 0, y: 0 }),
       zoomAt: (cx, cy, f) => this._zoomAt(cx, cy, f),
       panBy: (dx, dy) => { const v = this._view || { x: 0, y: 0 }; this._setView(v.x + dx, v.y + dy, null); },
       onBeforePan: () => this._clearMultiSel(),
       onPanStart: () => {
+        panning = true;
+        CanvasViewport.setInteracting && CanvasViewport.setInteracting({ ctrl: this._ctrl || this }, true);
         this._select(null);
         if (this._toolbar) this._toolbar.hidden = true;
         layer.classList.add('is-panning');
       },
       onPanEnd: () => {
+        panning = false;
+        CanvasViewport.setInteracting && CanvasViewport.setInteracting({ ctrl: this._ctrl || this }, false);
         layer.classList.remove('is-panning');
         this._scheduleSave();
         this._updateToolbar();
       },
+      onPinchStart: () => { panning = true; CanvasViewport.setInteracting && CanvasViewport.setInteracting({ ctrl: this._ctrl || this }, true); layer.classList.add('is-panning'); },
+      onPinchEnd: () => { panning = false; CanvasViewport.setInteracting && CanvasViewport.setInteracting({ ctrl: this._ctrl || this }, false); layer.classList.remove('is-panning'); this._scheduleSave(); },
       // 【对齐 Excalidraw】第二指落下：取消进行中的节点拖拽，让位给捏合（避免拖节点与缩放打架）；框选一并取消
       onPinchWillStart: () => {
         if (typeof this._cancelMarquee === 'function') this._cancelMarquee();
@@ -2263,10 +2346,11 @@ export const MindmapFeature = {
     if (nodeEl && this._editId === nodeEl.dataset.id) return;   // 编辑中的节点：指针留给文本
     // 连线两种起手都行：
     //   ① 拖节点上的连线锚点（最直观）
-    //   ② 按住 Shift/Alt 从节点本体拖出（锚点太小时更稳）
-    // 否则纯拖节点本体 = 自由移动
+    //   ② 按住 Shift 从节点本体拖出（锚点太小时更稳）
+    // Alt 让位给「拖动复制」（三模式统一），故不再兼作连线键。
     if (portEl && nodeEl) { this._linkLayer.startConnect(nodeEl, e); return; }
-    if (nodeEl && (e.shiftKey || e.altKey)) { this._linkLayer.startConnect(nodeEl, e); return; }
+    if (nodeEl && e.shiftKey) { this._linkLayer.startConnect(nodeEl, e); return; }
+    if (nodeEl && e.altKey) { this._beginAltCopyDrag(e, nodeEl); return; }
     if (nodeEl) {
       const id = nodeEl.dataset.id;
       // 按下的节点已在框选集合内 → 整体拖动所有选中节点，不清空多选；否则按单选处理
@@ -2303,41 +2387,59 @@ export const MindmapFeature = {
   /** 拖动子弹 = 自由移动：落盘坐标，连线实时跟随。
    *  若按下的节点属于当前框选集合，则整体拖动所有选中子弹（同一位移）；否则只拖这一颗。
    *  单颗拖动时：松手若「丢」在另一颗子弹上，则建立连线（拖动的那颗弹回原位），否则正常落位。 */
-  _beginMoveDrag(e, nodeEl) {
+  _beginMoveDrag(e, nodeEl, opts) {
     e.preventDefault();
+    const skipUndo = !!(opts && opts.skipUndo);
+    const noDropLink = !!(opts && opts.noDropLink);
+    if (skipUndo) this._altCopySkipUndo = true;
     const id = nodeEl.dataset.id;
     // 拖动的是「备注卡片所属节点」时，先于 blur 置位：避免按下瞬间 blur 把卡片关掉（否则看不到跟随效果）
     this._noteDragKeep = this._isNoteOpen(id);
     const dragSet = (this._selSet && this._selSet.has(id)) ? this._selSet : null;
     this._dragSet = dragSet;   // 拖拽中的节点 pin，避免被剔除卸载
     this._select(id);   // 单选高亮（不清除 _selSet，多选框仍保留）
-    const x0 = e.clientX, y0 = e.clientY;
+    const x0 = (opts && Number.isFinite(opts.startX)) ? opts.startX : e.clientX;
+    const y0 = (opts && Number.isFinite(opts.startY)) ? opts.startY : e.clientY;
     const dragPointerId = e.pointerId;   // 【对齐 Excalidraw】只认起始这一根手指；第二指落下交给捏合，不驱动节点拖拽
     // setPointerCapture 锁定起始指针：确保拖拽只跟自己的手指、且移出元素/iframe 也不丢事件（Excalidraw 同款）
     const captureEl = this._canvas || nodeEl;   // 画布本身不会被设 pointerEvents:none，作为捕获目标最稳
     if (captureEl && captureEl.setPointerCapture && dragPointerId != null) {
       try { captureEl.setPointerCapture(dragPointerId); } catch (_) {}
     }
-    // 记录每个被拖节点的初始坐标
+    // 记录每个被拖节点的初始坐标与几何缓存（拖动期只写 transform，left/top 留到松手提交）
     const starts = new Map();
+    const addStart = (nid, el) => {
+      const g = (this._nodeGeo && this._nodeGeo.get(nid)) || (this._geoOf ? this._geoOf(el) : null);
+      starts.set(nid, { el, left: parseFloat(el.style.left) || 0, top: parseFloat(el.style.top) || 0, g });
+    };
     if (dragSet) {
-      dragSet.forEach((nid) => {
-        const el = this._els.get(nid);
-        if (el) starts.set(nid, { el, left: parseFloat(el.style.left) || 0, top: parseFloat(el.style.top) || 0 });
-      });
+      dragSet.forEach((nid) => { const el = this._els.get(nid); if (el) addStart(nid, el); });
     } else {
-      starts.set(id, { el: nodeEl, left: parseFloat(nodeEl.style.left) || 0, top: parseFloat(nodeEl.style.top) || 0 });
+      addStart(id, nodeEl);
     }
+    // 拖动位移映射：getGeom / _positionNoteCard 据此纯数学推导连线端点与备注卡，零 DOM 布局读取
+    this._dragOffsets = new Map();
+    const interactCtx = { ctrl: this._ctrl || this };
+    CanvasViewport.setInteracting && CanvasViewport.setInteracting(interactCtx, true);   // 交互期临时关毛玻璃
+    // 按下即预提升合成层（will-change + is-dragging），首帧 transform 不必等建层
+    starts.forEach((s) => {
+      s.el.classList.add('is-dragging');
+      s.el.style.willChange = 'transform';
+    });
     let moved = false;
     let dropTargetEl = null;   // 拖放连线的目标高亮
     let raf = 0;              // rAF 节流：把「连线重绘 + 命中测试」合并到每帧一次，避免 pointermove 高频抖动/回流
     let lastEv = null;
-    let curDx = 0, curDy = 0;   // 最近一次位移：flush 时统一写位置，节点与连线严格同帧
+    let lastHintAt = 0;
+    let curDx = 0, curDy = 0;   // 最近一次位移：flush 时统一写 transform，节点与连线严格同帧
     // 单颗拖动时让被拖元素对命中测试透明，便于检测「丢在谁身上」
     if (!dragSet) nodeEl.style.pointerEvents = 'none';
     if (this._toolbar) this._toolbar.hidden = true;   // 拖拽时收起浮动工具条，落点后再出现
     const updateDropHint = (ev) => {
       if (dragSet) return;
+      const now = (typeof performance !== 'undefined') ? performance.now() : Date.now();
+      if (now - lastHintAt < 60) return;   // 60ms 节流：避免 elementFromPoint 触发同步命中/布局拖慢跟手
+      lastHintAt = now;
       const under = this._elementFromPoint(ev.clientX, ev.clientY);
       const tgt = under && under.closest('.tw-mm-node');
       const tid = tgt && tgt.dataset.id;
@@ -2348,31 +2450,57 @@ export const MindmapFeature = {
         if (dropTargetEl) dropTargetEl.classList.add('is-drop-target');
       }
     };
-    const flush = () => {        // 每帧一次：先写节点位置，再同帧画连线 + 命中测试（节点与连线严格同帧，消除滞后）
+    // 只写 inline transform（合成层），不读布局、不写继承型 CSS 变量。
+    // 在 pointermove 同步调用：节点零延迟贴手，昂贵的连线/备注卡/命中仍收敛到 rAF 每帧一次。
+    const applyNodeTransform = () => {
+      const tr = `translate(${curDx}px, ${curDy}px)`;
+      starts.forEach((s) => { s.el.style.transform = tr; });
+    };
+    const flush = () => {        // 每帧一次：连线 / 备注卡 / 命中按最新位移同帧跟随
       raf = 0;
-      starts.forEach((s) => {
-        if (!s.el.classList.contains('is-dragging')) s.el.classList.add('is-dragging');
-        s.el.style.left = (s.left + curDx) + 'px';
-        s.el.style.top = (s.top + curDy) + 'px';
-      });
-      // 拖动中让备注卡片实时跟手（位置写完后再量，读到的是本帧新坐标）
+      applyNodeTransform();
+      starts.forEach((s, nid) => { this._dragOffsets.set(nid, { dx: curDx, dy: curDy }); });
+      // 备注卡与连线端点统一按「原几何 + 位移」推导，绝不读 DOM 布局（跳过 O(L²) 跳线）
       if (this._noteCards && this._noteCards.size) this._noteCards.forEach((_, nid) => this._positionNoteCard(nid));
-      this._linkLayer.render();
+      // 连线增量更新：只重算与被拖节点相连的少数边，全图其余连线 DOM 一字不动
+      this._linkLayer.render({ dirtyIds: this._dragOffsets ? new Set(this._dragOffsets.keys()) : null });
       if (lastEv) updateDropHint(lastEv);
+    };
+    // 收尾落位：先提交 left/top 再清 transform（顺序反了会闪回），并解除拖动位移映射
+    const clearDragVisual = (commitPos) => {
+      starts.forEach((s, nid) => {
+        if (commitPos) {
+          const nx = s.left + curDx, ny = s.top + curDy;
+          s.el.style.left = nx + 'px';
+          s.el.style.top = ny + 'px';
+          const g = this._nodeGeo && this._nodeGeo.get(nid);
+          if (g) this._nodeGeo.set(nid, Object.assign({}, g, { cx: nx + g.hw, cy: ny + g.hh }));
+        }
+        s.el.style.transform = '';   // 先写 left/top 再清 transform，避免视觉闪回
+        s.el.style.willChange = '';
+        s.el.classList.remove('is-dragging');
+      });
+      this._dragOffsets = null;
     };
     const move = (ev) => {
       if (ev.pointerId !== dragPointerId) return;   // 第二指（捏合）的事件不驱动节点拖拽，避免拖节点与缩放打架
+      // 高刷鼠标/触控板下浏览器会把一帧内多次 pointermove 合并派发；取合并事件里的最后一个原始采样，
+      // 让节点贴到最新光标位置而不是滞后一个合并周期（不读布局，成本可忽略）。
+      const raw = (typeof ev.getCoalescedEvents === 'function') ? ev.getCoalescedEvents() : null;
+      const pt = (raw && raw.length) ? raw[raw.length - 1] : ev;
       // 缩放后「屏幕位移 ≠ 画布位移」：必须除以缩放比，否则放大后拖不动、缩小后拖过头
       const s = CanvasViewport.scaleOf(this._view);
-      const dx = (ev.clientX - x0) / s, dy = (ev.clientY - y0) / s;
-      if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+      const dx = (pt.clientX - x0) / s, dy = (pt.clientY - y0) / s;
+      // 起拖阈值用屏幕 px 且收窄到 2px：原先按画布坐标 3px，缩小到 50% 时等效 6px 屏幕死区，起步显滞后
+      if (!moved && Math.abs(pt.clientX - x0) + Math.abs(pt.clientY - y0) < 2) return;
       moved = true;
       // 一旦真的拖动过，本次按下的双击基准作废：否则「拖到边缘松手 → 立刻在附近再按一下」
       // 会被 _onEmptyPointerDown 的 450ms / 12px 双击判定命中（触屏连点与手指抖动极易满足），
       // 接着走 _handleDoubleTap → _centerView 把全部子弹重新居中 = 用户眼中的「重新排版」。
       this._lastDown = null;
-      curDx = dx; curDy = dy;   // 只记录位移；位置写入 + 连线重绘都落到 flush 同一帧（节点与连线同步，无滞后）
-      lastEv = ev;
+      curDx = dx; curDy = dy;
+      applyNodeTransform();   // 合成层 transform 同步贴手，不等下一帧 rAF
+      lastEv = pt;
       if (!raf) raf = requestAnimationFrame(flush);
     };
     const up = (ev) => finishDrag(ev, true);
@@ -2383,41 +2511,42 @@ export const MindmapFeature = {
       document.removeEventListener('pointercancel', up);
       this._dragSet = null;
       this._noteDragKeep = false;
+      this._altCopySkipUndo = false;
+      CanvasViewport.setInteracting && CanvasViewport.setInteracting(interactCtx, false);
       if (raf) { cancelAnimationFrame(raf); raf = 0; }   // 丢弃未执行的重绘
-      if (commit && moved) flush();   // 补一次最终「写位置 + 画连线」（用最新 curDx/curDy），保证后续 elementFromPoint/setPos 读到终态
       if (dropTargetEl) { dropTargetEl.classList.remove('is-drop-target'); dropTargetEl = null; }
       if (!dragSet) nodeEl.style.pointerEvents = '';
       if (captureEl && captureEl.releasePointerCapture && dragPointerId != null && captureEl.hasPointerCapture && captureEl.hasPointerCapture(dragPointerId)) {
         try { captureEl.releasePointerCapture(dragPointerId); } catch (_) {}
       }
-      // 拖放连线：单颗拖动且松手落在另一颗子弹上 → 连线并弹回原位
-      if (commit && !dragSet && moved) {
+      // 拖放连线：单颗拖动且松手落在另一颗子弹上 → 连线并弹回原位（Alt 复制的副本不参与）
+      let dropTargetId = null;
+      if (commit && !dragSet && moved && !noDropLink) {
         const under = this._elementFromPoint(ev.clientX, ev.clientY);
         const tgt = under && under.closest('.tw-mm-node');
         const tid = tgt && tgt.dataset.id;
-        if (tid && tid !== id) {
-          const s0 = starts.get(id);
-          if (s0) s0.el.classList.remove('is-dragging');   // B4：本分支提前 return，会漏清拖拽态类
-          let added = false;
-          this._mutate(() => {   // 连线 + 弹回原位 一并留档（B1）
-            const next = MindmapDoc.addLink(this._nodes, this._links, id, tid);
-            this._nodes = MindmapDoc.setPos(this._nodes, id, s0.left, s0.top);  // 弹回原位，避免叠在目标上
-            if (next) { this._links = next; added = true; }
-          });
-          this._scheduleSave();
-          this.renderNodes([id]);
-          this._updateToolbar();
-          this._msg(added ? '已连线' : '已相连');
-          this._nodeDragCancel = null;
-          return;
-        }
+        if (tid && tid !== id) dropTargetId = tid;
+      }
+      clearDragVisual(!dropTargetId);   // 有落点目标→弹回原位；否则提交新位置到 left/top
+      if (dropTargetId) {
+        const s0 = starts.get(id);
+        let added = false;
+        this._mutate(() => {   // 连线 + 原位留档（B1）
+          const next = MindmapDoc.addLink(this._nodes, this._links, id, dropTargetId);
+          this._nodes = MindmapDoc.setPos(this._nodes, id, s0.left, s0.top);
+          if (next) { this._links = next; added = true; }
+        });
+        this._scheduleSave();
+        this.renderNodes([id]);
+        this._updateToolbar();
+        this._msg(added ? '已连线' : '已相连');
+        this._nodeDragCancel = null;
+        return;
       }
       this._mutate(() => {
         starts.forEach((s, nid) => {
-          s.el.classList.remove('is-dragging');
           if (moved) {
-            this._nodes = MindmapDoc.setPos(this._nodes, nid,
-              parseFloat(s.el.style.left) || 0, parseFloat(s.el.style.top) || 0);
+            this._nodes = MindmapDoc.setPos(this._nodes, nid, s.left + curDx, s.top + curDy);
           }
         });
       });
@@ -2432,19 +2561,15 @@ export const MindmapFeature = {
       document.removeEventListener('pointercancel', up);
       this._dragSet = null;
       this._noteDragKeep = false;
+      this._altCopySkipUndo = false;
+      CanvasViewport.setInteracting && CanvasViewport.setInteracting(interactCtx, false);
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
-      if (moved) flush();   // 提交当前拖到的位置（不回弹），让位给捏合后节点停在原地
-      // 【位置即数据】被打断的拖拽也必须把 DOM 终态写回模型：
-      // flush() 只写 el.style.left/top，若不在模型里落位，之后任何 _placeNode
-      // （剔除后重挂载 / render / 撤销重放）都会按旧坐标把子弹摆回，用户看到的就是
-      // 「拖到边缘一放手，子弹自己弹回原位 / 整图重新排版」。
-      // 触屏拖到画布边缘时第二指（掌根）落下会走这条路径，桌面端（无第二指针）基本不可达。
+      // 【位置即数据】被打断的拖拽也必须把当前位置落进模型，否则后续 _placeNode 会弹回旧坐标
+      clearDragVisual(true);
       if (moved) {
         this._mutate(() => {
           starts.forEach((s, nid) => {
-            s.el.classList.remove('is-dragging');
-            this._nodes = MindmapDoc.setPos(this._nodes, nid,
-              parseFloat(s.el.style.left) || 0, parseFloat(s.el.style.top) || 0);
+            this._nodes = MindmapDoc.setPos(this._nodes, nid, s.left + curDx, s.top + curDy);
           });
         });
         this._scheduleSave();
@@ -2457,7 +2582,17 @@ export const MindmapFeature = {
       }
       this._nodeDragCancel = null;
     };
-    document.addEventListener('pointermove', move);
+    // Alt 待命阶段已积累的位移立即应用：副本从光标下连续起步，无「先出结果再拖」的断裂
+    if (opts && Number.isFinite(opts.startX)) {
+      const s0 = CanvasViewport.scaleOf(this._view);
+      curDx = (e.clientX - x0) / s0;
+      curDy = (e.clientY - y0) / s0;
+      moved = true;
+      this._lastDown = null;
+      flush();
+    }
+    // passive: true：move 不调用 preventDefault，让合成器线程无需等主线程即可先走输入路径
+    document.addEventListener('pointermove', move, { passive: true });
     document.addEventListener('pointerup', up);
     document.addEventListener('pointercancel', up);
     this._nodeDragCancel = cancel;   // 供 onPinchWillStart 取消进行中的拖拽（对齐 Excalidraw：第二指落下 → 节点拖拽让位给捏合）
@@ -2748,7 +2883,8 @@ export const MindmapFeature = {
    * 导致这些最核心的编辑不可撤销（与 _initUndo 注释声明的契约相悖）。
    */
   _mutate(fn) {
-    if (this._undoStack) this._undoStack.push();
+    // Alt 拖动复制：克隆前已压一次撤销栈，后续拖动提交不再重复留档（复制+移动=一步撤销）
+    if (this._undoStack && !this._altCopySkipUndo) this._undoStack.push();
     fn();
     this._spatialDirty = true;   // 结构变更 → 索引待重建（剔除/框选下次查询前惰性 O(N) 一次）
   },
@@ -2972,19 +3108,15 @@ export const MindmapFeature = {
 
   // ===== 复制（Cmd/Ctrl+D）：单/多选复制，并复制涉及选中集合的连线 =====
 
-  _duplicateSel() {
-    const ids = this.getSelectedIds();
-    if (!ids.length) return;
-    if (this._nodes.length + ids.length > this.NODE_CAP) {
-      this._msg('复制后超过软上限（' + this.NODE_CAP + '），继续可能拖慢');
-    }
+  /** 克隆一批节点（含内部连线），位移 (dx,dy) 由调用方决定；返回 oldId→newId 映射与新 id 列表 */
+  _cloneNodes(ids, dx, dy) {
     const newIds = [];
     const map = new Map();          // oldId → newId
     this._mutate(() => {
       ids.forEach((oid) => {
         const on = this._nodeById(oid);
         if (!on) return;
-        this._nodes = MindmapDoc.addNode(this._nodes, on.text || '', on.x + 30, on.y + 36, on.color || '', on.note || '');
+        this._nodes = MindmapDoc.addNode(this._nodes, on.text || '', on.x + dx, on.y + dy, on.color || '', on.note || '');
         const nid = this._nodes[this._nodes.length - 1].id;
         map.set(oid, nid);
         newIds.push(nid);
@@ -3003,7 +3135,11 @@ export const MindmapFeature = {
       this._scheduleSave();
       this._linkLayer.render();
     });
-    // 选中新副本
+    return { map, newIds };
+  },
+
+  /** 把高亮迁移到新副本（单选 / 多选统一，避免旧节点残留高亮） */
+  _selectClonedIds(newIds) {
     if (newIds.length === 1) {
       this._select(newIds[0]);
     } else if (newIds.length) {
@@ -3015,6 +3151,59 @@ export const MindmapFeature = {
       newIds.forEach((id) => { const el = this._els.get(id); if (el) el.classList.add('is-multi-sel'); });
       this._updateToolbar();
     }
+  },
+
+  _duplicateSel() {
+    const ids = this.getSelectedIds();
+    if (!ids.length) return;
+    if (this._nodes.length + ids.length > this.NODE_CAP) {
+      this._msg('复制后超过软上限（' + this.NODE_CAP + '），继续可能拖慢');
+    }
+    const { newIds } = this._cloneNodes(ids, 30, 36);
+    this._selectClonedIds(newIds);
+  },
+
+  /** Alt 拖动复制的「待命」阶段：与便签/写作同口径——按下 Alt 不立刻克隆，
+   *  真正移动超过 3px 才克隆并起拖，副本从按下点连续跟随光标；Alt+单击不产生副本。 */
+  _beginAltCopyDrag(e, nodeEl) {
+    if (e.button != null && e.button !== 0) return;
+    e.preventDefault();
+    const pointerId = e.pointerId;
+    const startX = e.clientX, startY = e.clientY;
+    let active = true;
+    const cleanup = () => {
+      document.removeEventListener('pointermove', onMove);
+      document.removeEventListener('pointerup', onUp);
+      document.removeEventListener('pointercancel', onUp);
+      if (this._nodeDragCancel === cancel) this._nodeDragCancel = null;
+    };
+    const onMove = (ev) => {
+      if (!active || (pointerId != null && ev.pointerId !== pointerId)) return;
+      if (Math.abs(ev.clientX - startX) < 3 && Math.abs(ev.clientY - startY) < 3) return;
+      active = false;
+      cleanup();
+      this._altDragCopy(ev, nodeEl, { startX, startY });
+    };
+    const onUp = () => { active = false; cleanup(); };
+    const cancel = () => { active = false; cleanup(); };
+    this._nodeDragCancel = cancel;
+    document.addEventListener('pointermove', onMove);
+    document.addEventListener('pointerup', onUp);
+    document.addEventListener('pointercancel', onUp);
+  },
+
+  /** Alt 拖动复制：就地克隆选中节点（同坐标、含内部连线）并让副本立刻跟随拖动，
+   *  原件不动；克隆前一步撤销，拖动提交不再重复压栈，故 Cmd+Z 一次撤回整次复制+移动。 */
+  _altDragCopy(e, nodeEl, opts) {
+    const id = nodeEl.dataset.id;
+    const ids = (this._selSet && this._selSet.has(id)) ? Array.from(this._selSet) : [id];
+    if (this._nodes.length + ids.length > this.NODE_CAP) {
+      this._msg('复制后超过软上限（' + this.NODE_CAP + '），继续可能拖慢');
+    }
+    const { map, newIds } = this._cloneNodes(ids, 0, 0);
+    this._selectClonedIds(newIds);
+    const primary = this._els.get(map.get(id));
+    if (primary) this._beginMoveDrag(e, primary, { skipUndo: true, noDropLink: true, startX: opts && opts.startX, startY: opts && opts.startY });
   },
 
   /** 命中测试：优先走 shadowRoot.elementFromPoint（画中卷运行在 Shadow DOM 内，

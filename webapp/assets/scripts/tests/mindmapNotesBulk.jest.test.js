@@ -15,6 +15,7 @@ const { loadModule } = require('./__helpers__/testUtils');
 
 // _positionNoteCard 的几何口径已抽到共享纯函数；测试里注入真实实现，继续锁定原行为
 global.noteCardBox = loadModule('handlers/features/mindmapNoteCard.js', ['noteCardBox']).noteCardBox;
+global.CanvasViewport = { scaleOf: (v) => (v && v.scale != null ? v.scale : 1) };
 const { MindmapFeature } = loadModule('handlers/features/mindmapFeature.js', ['MindmapFeature']);
 const { CanvasZoomUI } = loadModule('services/CanvasZoomUI.js', ['CanvasZoomUI']);
 
@@ -144,26 +145,28 @@ describe('备注卡片的「逻辑展开」与「视野内可见」解耦', () =
     expect(mm._isNoteOpen('a')).toBe(true);
   });
 
-  test('节点整颗在视野外 → 只隐藏卡片，不把 x 夹到画布边缘', () => {
+  test('节点整颗在视野外 → 只隐藏卡片，不把 x 夹到画布边缘（纯数学定位，零 DOM 布局读）', () => {
     const layer = document.createElement('div');
-    layer.getBoundingClientRect = () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 });
+    layer.getBoundingClientRect = () => { throw new Error('平移期不应读层根 rect'); };
     Object.defineProperty(layer, 'clientWidth', { value: 800 });
     Object.defineProperty(layer, 'clientHeight', { value: 600 });
     const el = document.createElement('div');
-    // 完全在右侧视野外：旧实现会把 left 夹到 800-320-8 → 边框上多出一张无主卡片
-    el.getBoundingClientRect = () => ({ left: 2000, top: 300, right: 2100, bottom: 340, width: 100, height: 40 });
+    el.getBoundingClientRect = () => { throw new Error('平移期不应读节点 rect'); };
     const box = document.createElement('div');
+    // 完全在右侧视野外（屏幕 left=2000, top=300, 100×40）：旧实现会把 left 夹到 800-320-8 → 边框上多出一张无主卡片
+    const geo = new Map([['a', { cx: 2050, cy: 320, hw: 50, hh: 20, rot: 0 }]]);
     const mm = {
-      _el: layer,
-      _els: new Map([['a', el]]),
+      _el: layer, _view: { x: 0, y: 0, scale: 1 }, _vpW: 800, _vpH: 600,
+      _els: new Map([['a', el]]), _nodeGeo: geo,
       _noteCards: new Map([['a', { box, input: {}, open: true }]]),
+      _nodeScreenRect: MindmapFeature._nodeScreenRect,
     };
     MindmapFeature._positionNoteCard.call(mm, 'a');
     expect(box.hidden).toBe(true);
     expect(box.style.left).toBe('');
 
-    // 平移回来 → 同一张卡片重新出现并落位
-    el.getBoundingClientRect = () => ({ left: 100, top: 100, right: 200, bottom: 140, width: 100, height: 40 });
+    // 平移回来（view.x = -1900 → 节点屏幕 left=100）→ 同一张卡片重新出现并落位
+    mm._view = { x: -1900, y: 0, scale: 1 };
     MindmapFeature._positionNoteCard.call(mm, 'a');
     expect(box.hidden).toBe(false);
     expect(box.style.left).not.toBe('');

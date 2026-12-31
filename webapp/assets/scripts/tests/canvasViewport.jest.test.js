@@ -253,8 +253,8 @@ test('读取缺失/损坏的 offset 时安全回退（缩放=1、平移=0）', (
   expect(CanvasViewport.getOffset(ctrl)).toEqual({ x: 0, y: 0 });
 });
 
-// 框选贴边自动平移的高频帧用 silent 跳过无关同步与保存；transform / 底纹 / 剔除仍照常执行
-test('set/apply 的 silent 选项只跳过 _syncZoomUI 与 _scheduleSave', () => {
+// 平移高频帧：silent 跳过 _scheduleSave；_syncZoomUI 只在 scale 变化时调用，transform / 底纹 / 剔除照常
+test('set 的 silent 跳过 _scheduleSave，_syncZoomUI 仅在 scale 变化时调用', () => {
   const { CanvasViewport, ctx, ctrl, canvas } = setup({ x: -1937, y: -2589, scale: 1 });
   const syncUI = jest.fn(), save = jest.fn(), cull = jest.fn();
   ctrl._syncZoomUI = syncUI;
@@ -268,12 +268,16 @@ test('set/apply 的 silent 选项只跳过 _syncZoomUI 与 _scheduleSave', () =>
   expect(canvas.style.transform).toBe('translate(-1900px, -2580px) scale(1)');
   expect(ctrl._el.style.getPropertyValue('--tw-bg-x')).toBe('-1900px');
   expect(cull).toHaveBeenCalledTimes(1);
-  expect(syncUI).not.toHaveBeenCalled();
+  expect(syncUI).toHaveBeenCalledTimes(1);   // 首帧初始化缩放 UI
   expect(save).not.toHaveBeenCalled();
 
   CanvasViewport.set(ctx, -1880, -2560, 1);
-  expect(syncUI).toHaveBeenCalledTimes(1);
+  expect(syncUI).toHaveBeenCalledTimes(1);   // scale 未变，不重复刷
   expect(save).toHaveBeenCalledTimes(1);
+
+  CanvasViewport.set(ctx, -1880, -2560, 1.25);
+  expect(syncUI).toHaveBeenCalledTimes(2);   // scale 变化才刷
+  expect(save).toHaveBeenCalledTimes(2);
 });
 
 // 底纹相位变量每帧写，必须注册为「非继承」：否则继承型变量会失效层根下 16k 后代的样式

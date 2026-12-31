@@ -44,6 +44,7 @@ describe('素材市场重启恢复', () => {
     try {
       const ready = Promise.resolve();
       MaterialMarket._ensureDrawer = jest.fn();
+      MaterialMarket._ensureShelf = jest.fn();
       MaterialMarket._bindCanvasDrop = jest.fn();
       MaterialMarket._restoreInstalled = jest.fn(() => ready);
       MaterialMarket._restoreStickers = jest.fn(async () => {});

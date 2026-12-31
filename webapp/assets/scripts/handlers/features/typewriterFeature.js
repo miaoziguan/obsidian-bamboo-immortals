@@ -41,6 +41,8 @@ import { SelectionScale } from './selectionScale.js';
 import { SelectionAlign } from './selectionAlign.js';
 import { ModeController } from './ModeController.js';
 import { PersistenceCoordinator } from './PersistenceCoordinator.js';
+// 画布级文件组画廊（响应式网格 + 矢量缩略图，与右侧列表抽屉互为两种视图）
+import { DocGallery } from './docGallery.js';
 // 单张便签 → PNG（零依赖 SVG foreignObject；落盘由 bridge app:exportPng 完成）
 import { exportCardPng } from './exportPng.js';
 // 思维子弹（产品名，即原「思维导图」）是**独立文档**（自己的节点树 + 自己的视野），
@@ -294,6 +296,8 @@ export const TypewriterFeature = {
     this._restoring = false;           // 恢复进行中：期间禁止产出（restore 会用磁盘数据覆盖 _notes）
     this._pendingPrint = false;        // 恢复期间按过回车 → 恢复完成后补打一次
     this._lastCaseFontPx = null;       // 上一次写回机身的字号（RO 里做变化判定，避免回写自身触发循环）
+    this._zenLockedWidth = null;       // 一键全屏期间锁定的机身像素宽（退出后恢复自适应）
+    this._zenWorldCenter = null;       // 一键全屏冻结前视口中心的世界点（解冻后守恒重算视野）
     this._fitDone = false;             // 恢复后「把便签带进视野」自检（每次 mount 重置）
     this._fitRo = null;                // 画布尚未布局时延迟自检的一次性 ResizeObserver
     this._ro = null;                   // 联动缩放 ResizeObserver（_observeScale 创建，unmount/resetState 断开）
@@ -334,6 +338,13 @@ export const TypewriterFeature = {
     // 那时 ModeController 未必就绪）。
     this._docPanel = null;
     this._docGroupTitle = null;
+    this._docGalleryEl = null;          // 画布级文件组画廊（与 _docPanel 列表抽屉互为正交视图）
+    this._docGalleryView = 'gallery';   // 文件组视图偏好：gallery（默认）/ list
+    this._canvasLayersHidden = [];      // 画廊打开时暂隐的画布层，关闭时对称恢复
+    this._docGroupOrder = {};           // 自定义组顺序：{ notes:[id...], write:[...], mindmap:[...] }
+    this._docGroupColors = {};          // 用户自选卡片色：{ notes:{ [id]:'high'|'medium'|'low' }, ... }
+    this._docGalleryScroll = {};        // 画廊滚动位置记忆：{ notes:px, write:px, mindmap:px }
+    this._docGalleryScrollTimer = 0;
   },
 
   /** 接入画中卷功能舞台 */
@@ -447,6 +458,14 @@ export const TypewriterFeature = {
     if (this._selBoxEl) { this._selBoxEl.remove(); this._selBoxEl = null; }
     this._cancelSelBarTick();
     this._selBarGestureOff();   // 选中 ≥2 时挂的 pointer 监听，卸载时对称摘除
+    if (this._el && this._el.classList) this._el.classList.remove('tw-gallery-open');
+    if (this._docGalleryEl) {
+      this._docGalleryEl.remove();
+      this._docGalleryEl = null;
+    }
+    if (this._docGalleryScrollTimer) { try { clearTimeout(this._docGalleryScrollTimer); } catch (_) { /* 忽略 */ } this._docGalleryScrollTimer = 0; }
+    (this._canvasLayersHidden || []).forEach((layer) => { layer.hidden = false; });
+    this._canvasLayersHidden = [];
     this._closeSelAlignMenu();
     if (this._selAlignDocOff) { this._selAlignDocOff(); this._selAlignDocOff = null; }
     if (this._selAlignKeyOff) { this._selAlignKeyOff(); this._selAlignKeyOff = null; }
@@ -546,10 +565,14 @@ export const TypewriterFeature = {
     // tw-mode-notes / tw-mode-write 作用域后，首屏才不会丢样式（切档时由 setMode 负责）。
     this._refreshModeScope();
     this._observeScale();
+    // 全屏态重载 webapp 时补用宿主已发的机身锁定态
+    if (typeof ScrollManager !== 'undefined' && ScrollManager._zenFrameLock) this._setZenFrameLock(true);
     this._bindResizeHandles();
     this._bindFloatDrag();
     this._loadFreeFormSize();
     this._loadFloatMode();
+    this._loadDocGroupView();
+    this._loadDocGroupState();
     // 视口剔除（P8）：画布尺寸变化即重算挂载（离屏卡卸载、进屏卡重建）
     if (typeof ResizeObserver !== 'undefined' && this._canvas) {
       this._cullRo = new ResizeObserver(() => {
@@ -655,7 +678,7 @@ export const TypewriterFeature = {
       onMarket: () => MaterialMarket.toggle(),
       // 文件组入口（三档共用）：点击开/关右侧文件组抽屉；与素材市场抽屉互斥（打开其一自动收起另一个）
       onDocGroups: () => ctrl._toggleDocDrawer(),
-      isDocGroupsActive: () => !!(ctrl._docPanel && ctrl._docPanel.classList.contains('is-open')),
+      isDocGroupsActive: () => !!(typeof ctrl._isDocGroupsOpen === 'function' ? ctrl._isDocGroupsOpen() : (ctrl._docPanel && ctrl._docPanel.classList.contains('is-open'))),
       // 抓手（对齐 Excalidraw 手工具）：便签/写作档也装了 space-hand，这里给缩放条一个 hand 键；
       // 开启后单指拖空白/拖卡片都=平移（CanvasGestures 的 panIntent），关闭恢复框选/拖卡。
       onHand: () => ctrl._toggleHand(),
@@ -748,24 +771,344 @@ export const TypewriterFeature = {
     // 不再需要预留位计算/ResizeObserver 这一层。
   },
 
-  /** 文件组入口（三档共用）：展开 / 收起右侧文件组抽屉；展开时与素材市场抽屉互斥。 */
+  /** 文件组入口（三档共用）：默认展开画布级画廊；再点收起。画廊头部可切「列表」视图（右侧抽屉）。 */
   _toggleDocDrawer() {
     if (this._getDocKind() == null) return;
+    if (this._docGalleryEl && this._docGalleryEl.classList.contains('is-open')) {
+      this._hideDocGallery();
+      return;
+    }
     if (this._docPanel && this._docPanel.classList.contains('is-open')) {
       this._hideDocPanel();
       return;
     }
-    this._showDocPanel();
+    if (this._docGalleryView === 'list') this._showDocPanel();
+    else this._showDocGallery();
+  },
+
+  /** 画廊容器：与 _canvas / .tw-mm 同级、占满画布区域（flex:1），机身仍在下方 */
+  _ensureDocGallery() {
+    if (this._docGalleryEl || !this._el) return this._docGalleryEl;
+    const el = document.createElement('div');
+    el.className = 'tw-doc-gallery';
+    el.setAttribute('role', 'region');
+    el.setAttribute('aria-label', '文件组画廊');
+    el.addEventListener('pointerdown', (e) => e.stopPropagation());
+    el.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
+    const canvasLayer = this._el.querySelector('.tw-mm') || this._canvas;
+    if (canvasLayer && canvasLayer.parentNode === this._el) this._el.insertBefore(el, canvasLayer);
+    else this._el.appendChild(el);
+    this._docGalleryEl = el;
+    return el;
+  },
+
+  /** 打开画布画廊：暂隐当前画布层（不销毁 DOM）、与素材市场抽屉互斥、同步工具栏按钮 */
+  async _showDocGallery() {
+    if (this._getDocKind() == null) return;
+    this._docGalleryView = 'gallery';
+    this._persistDocGroupView('gallery');
+    if (this._materialMarket && typeof this._materialMarket.close === 'function') this._materialMarket.close();
+    if (this._docPanel) this._docPanel.classList.remove('is-open');
+    const el = this._ensureDocGallery();
+    // 只暂隐当前画布层（不销毁 DOM），**机身(.tw-beeper)保持可见**：画廊绝对定位铺满整个层根，
+    // 机身(z-index:30)浮在画廊上方 —— 打字机是出纸/打字的载体，不该被整块摘出去；
+    // 机身照常可见可点（点机壳收敛成太极印不影响画廊），旋钮也照常切档。
+    this._canvasLayersHidden = [];
+    [this._canvas].forEach((layer) => {
+      if (layer && !layer.hidden) { layer.hidden = true; this._canvasLayersHidden.push(layer); }
+    });
+    el.classList.add('is-open');
+    this._syncGalleryModeClasses();
+    this._syncGalleryBeeperReserve(el);
+    if (this._input && typeof this._input.blur === 'function') { try { this._input.blur(); } catch (_) { /* 忽略 */ } }
+    this._syncDocGroupButton(true);
+    await this._renderDocGallery();
+  },
+
+  /** 画廊打开期的状态类与遮挡：
+   *  - 导图层 .tw-mm-gallery-open：导图内容不显示但内部缩放工具栏保留；
+   *  - 画布层强制 hidden（切档时 setMode 会按新档重设 canvas.hidden，画廊开着时不能被揭开，
+   *    否则透明画廊底下会透出画布内容 —— 这是切档露画布的根因）。
+   *  机身不动：机壳照常可点（点机壳收敛成太极印不影响画廊），旋钮照常切档。 */
+  _syncGalleryModeClasses() {
+    const open = !!(this._docGalleryEl && this._docGalleryEl.classList.contains('is-open'));
+    if (this._el && this._el.classList) this._el.classList.toggle('tw-gallery-open', open);
+    const mmLayer = this._el && this._el.querySelector('.tw-mm');
+    if (mmLayer) mmLayer.classList.toggle('tw-mm-gallery-open', open);
+    if (open && this._canvas) {
+      if (!this._canvas.hidden) this._canvas.hidden = true;
+      if (Array.isArray(this._canvasLayersHidden) && this._canvasLayersHidden.indexOf(this._canvas) < 0) {
+        this._canvasLayersHidden.push(this._canvas);
+      }
+    }
+  },
+
+  /** 画廊铺满时把机身高度写进 --tw-gallery-beeper-h：正文底部按它留白，最后一行不被机身盖住 */
+  _syncGalleryBeeperReserve(el) {
+    const target = el || this._docGalleryEl;
+    const beeper = this._el && this._el.querySelector('.tw-beeper');
+    if (!target || !beeper) return;
+    const h = beeper.hidden ? 0 : Math.round(beeper.getBoundingClientRect().height || 0);
+    target.style.setProperty('--tw-gallery-beeper-h', h > 0 ? (h + 8) + 'px' : '0px');
+  },
+
+  /** 关闭画布画廊：对称恢复画布层并补一次剔除与连线重绘 */
+  _hideDocGallery() {
+    const body = this._docGalleryEl && this._docGalleryEl.querySelector('.tw-doc-gallery-body');
+    const kind = this._getDocKind();
+    if (body && kind && body.scrollTop) {
+      this._docGalleryScroll = Object.assign({}, this._docGalleryScroll || {}, { [kind]: Math.round(body.scrollTop) });
+      this._persistDocGalleryScroll();
+    }
+    if (this._docGalleryEl) this._docGalleryEl.classList.remove('is-open');
+    // 按当前档位恢复：画廊开着时可能拨档（notes→mindmap），切档后画布本就该保持隐藏，
+    // 不能盲设 hidden=false，否则导图档下会露出便签画布。
+    (this._canvasLayersHidden || []).forEach((layer) => {
+      if (layer === this._canvas) layer.hidden = (this._mode === 'mindmap');
+      else layer.hidden = false;
+    });
+    this._canvasLayersHidden = [];
+    this._syncGalleryModeClasses();
+    if (typeof this._scheduleCull === 'function') this._scheduleCull();
+    if (this._linkLayer && typeof this._linkLayer.render === 'function') this._linkLayer.render();
+    this._syncDocGroupButton(false);
+  },
+
+  /** 异步读取各组文档生成矢量缩略图（4 路并发限流），构建响应式网格 */
+  async _renderDocGallery() {
+    const el = this._ensureDocGallery();
+    const kind = this._getDocKind();
+    if (!el || !kind) { if (el) this._hideDocGallery(); return; }
+    let groups, curId, headText, fallback;
+    if (kind === 'mindmap') {
+      groups = await TypewriterStore.listMindmapGroups();
+      const cur = await TypewriterStore.getCurrentMindmapGroup();
+      curId = cur ? cur.id : null;
+      headText = '思维导图组'; fallback = '未命名思维导图';
+    } else if (kind === 'notes') {
+      groups = await TypewriterStore.listNotesGroups();
+      const cur = await TypewriterStore.getCurrentNotesGroup();
+      curId = cur ? cur.id : null;
+      headText = '便签组'; fallback = '未命名便签';
+    } else {
+      groups = await TypewriterStore.listWritingGroups();
+      const cur = await TypewriterStore.getCurrentWritingGroup();
+      curId = cur ? cur.id : null;
+      headText = '写作卡片组'; fallback = '未命名草稿';
+    }
+    if (!this._docGalleryEl || !this._docGalleryEl.classList.contains('is-open')) return;
+    groups = this._sortDocGroups(kind, groups || []);
+    const docs = new Map();
+    const queue = (groups || []).slice();
+    const worker = async () => {
+      while (queue.length) {
+        const g = queue.shift();
+        try {
+          const doc = kind === 'mindmap'
+            ? await TypewriterStore.loadMindmapGroupDoc(g.id)
+            : await TypewriterStore.loadDoc(kind, g.id);
+          docs.set(g.id, doc);
+        } catch (_) { docs.set(g.id, null); }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker));
+    if (!this._docGalleryEl || !this._docGalleryEl.classList.contains('is-open')) return;
+    const prevScroll = el.querySelector('.tw-doc-gallery-body');
+    const prevTop = prevScroll ? prevScroll.scrollTop : 0;
+    const built = DocGallery.buildGallery({
+      groups: groups || [], curId, kind, headText, fallback, view: 'gallery', docs,
+      colors: (this._docGroupColors || {})[kind] || {},
+      hasCustomOrder: this._hasDocGroupOrder(kind),
+      // 画廊点卡片 = 进入该组画布：先收起画廊露出画布，再切组/新建；
+      // 切组实现本身刻意不关面板（供右侧列表连续切换），故「回画布」由画廊入口负责。
+      onSwitchGroup: async (k, id) => {
+        this._hideDocGallery();
+        await this._switchDocGroup(k, id);
+      },
+      onCreate: async (k) => {
+        this._hideDocGallery();
+        await this._createDocGroup(k);
+      },
+      onRename: (k, id, nameEl) => this._beginRenameDoc(k, id, nameEl),
+      onDelete: (k, id, title) => this._deleteDocGroup(k, id, title),
+      onReorder: (k, ids) => this._reorderDocGroups(k, ids),
+      onResetOrder: (k) => this._resetDocGroupOrder(k),
+      onSetColor: (k, id, color) => this._setDocGroupColor(k, id, color),
+      onView: (v) => this._setDocGroupView(v),
+      onClose: () => this._hideDocGallery(),
+    });
+    // 保留容器自身的监听与 is-open，只换内部渲染内容
+    el.replaceChildren(...Array.from(built.el.childNodes));
+    if (built.body) {
+      // 同一次打开内的重渲保留当前滚动；首次打开则恢复上次记忆的位置
+      const saved = Number((this._docGalleryScroll || {})[kind]) || 0;
+      const top = prevTop || saved;
+      if (top) built.body.scrollTop = top;
+      if (typeof built.body.addEventListener === 'function') {
+        built.body.addEventListener('scroll', () => {
+          this._schedulePersistDocGalleryScroll(kind, built.body.scrollTop);
+        }, { passive: true });
+      }
+    }
+    this._syncGalleryModeClasses();
+    this._syncGalleryBeeperReserve(el);
+    this._syncDocGroupButton(true);
+  },
+
+  /** 画廊 ↔ 列表视图切换（偏好记住，下次点文件组入口直达上次视图） */
+  _setDocGroupView(view) {
+    this._docGalleryView = view === 'list' ? 'list' : 'gallery';
+    this._persistDocGroupView(this._docGalleryView);
+    if (this._docGalleryView === 'list') {
+      this._hideDocGallery();
+      this._showDocPanel();
+    } else {
+      if (this._docPanel) this._docPanel.classList.remove('is-open');
+      this._showDocGallery();
+    }
+  },
+
+  _persistDocGroupView(view) {
+    try {
+      const sm = (typeof window !== 'undefined') ? window.storageManager : null;
+      if (sm && typeof sm.putSetting === 'function') sm.putSetting('typewriter:docGroupView', view);
+    } catch (_) { /* 忽略 */ }
+  },
+
+  async _loadDocGroupView() {
+    try {
+      const sm = (typeof window !== 'undefined') ? window.storageManager : null;
+      if (sm && typeof sm.getSetting === 'function') {
+        const v = await sm.getSetting('typewriter:docGroupView');
+        if (v === 'gallery' || v === 'list') this._docGalleryView = v;
+      }
+    } catch (_) { /* 忽略 */ }
+  },
+
+  // ===== 文件组：自定义排序 / 恢复默认 / 画廊滚动记忆 =====
+
+  /** 读取持久化的自定义组顺序与画廊滚动位置（mount 时调用，失败静默） */
+  async _loadDocGroupState() {
+    try {
+      const sm = (typeof window !== 'undefined') ? window.storageManager : null;
+      if (!sm || typeof sm.getSetting !== 'function') return;
+      const [order, scroll, colors] = await Promise.all([
+        sm.getSetting('typewriter:docGroupOrder'),
+        sm.getSetting('typewriter:docGalleryScroll'),
+        sm.getSetting('typewriter:docGroupColors'),
+      ]);
+      if (order && typeof order === 'object' && !Array.isArray(order)) this._docGroupOrder = order;
+      if (scroll && typeof scroll === 'object' && !Array.isArray(scroll)) this._docGalleryScroll = scroll;
+      if (colors && typeof colors === 'object' && !Array.isArray(colors)) this._docGroupColors = colors;
+    } catch (_) { /* 忽略 */ }
+  },
+
+  /** 按自定义顺序排序组列表：自定义表里没有的（新建组等）按原顺序接在末尾 */
+  _sortDocGroups(kind, groups) {
+    const list = Array.isArray(groups) ? groups.slice() : [];
+    const order = this._docGroupOrder && this._docGroupOrder[kind];
+    if (!Array.isArray(order) || !order.length) return list;
+    const rank = new Map(order.map((id, i) => [String(id), i]));
+    const known = [];
+    const unknown = [];
+    list.forEach((g, i) => {
+      if (rank.has(String(g.id))) known.push({ g, r: rank.get(String(g.id)), i });
+      else unknown.push(g);
+    });
+    known.sort((a, b) => (a.r - b.r) || (a.i - b.i));
+    return known.map((x) => x.g).concat(unknown);
+  },
+
+  /** 该档位是否已有自定义顺序（决定是否显示「恢复默认排序」入口） */
+  _hasDocGroupOrder(kind) {
+    const order = this._docGroupOrder && this._docGroupOrder[kind];
+    return Array.isArray(order) && order.length > 0;
+  },
+
+  _persistDocGroupOrder() {
+    try {
+      const sm = (typeof window !== 'undefined') ? window.storageManager : null;
+      if (sm && typeof sm.putSetting === 'function') sm.putSetting('typewriter:docGroupOrder', this._docGroupOrder || {});
+    } catch (_) { /* 忽略 */ }
+  },
+
+  /** 拖拽排序落库：写入新顺序并刷新画廊/列表 */
+  async _reorderDocGroups(kind, ids) {
+    if (!Array.isArray(ids) || !ids.length) return;
+    this._docGroupOrder = Object.assign({}, this._docGroupOrder || {}, { [kind]: ids.slice() });
+    this._persistDocGroupOrder();
+    if (this._docGalleryEl && this._docGalleryEl.classList.contains('is-open')) await this._renderDocGallery();
+    else await this._renderDocPanel();
+  },
+
+  /** 恢复默认排序（按最近修改时间倒序）：清掉该档自定义表并刷新 */
+  async _resetDocGroupOrder(kind) {
+    if (this._docGroupOrder && this._docGroupOrder[kind]) {
+      delete this._docGroupOrder[kind];
+      this._persistDocGroupOrder();
+    }
+    if (this._docGalleryEl && this._docGalleryEl.classList.contains('is-open')) await this._renderDocGallery();
+    else await this._renderDocPanel();
+  },
+
+  _persistDocGalleryScroll() {
+    try {
+      const sm = (typeof window !== 'undefined') ? window.storageManager : null;
+      if (sm && typeof sm.putSetting === 'function') sm.putSetting('typewriter:docGalleryScroll', this._docGalleryScroll || {});
+    } catch (_) { /* 忽略 */ }
+  },
+
+  /** 用户自选卡片色（高/中/低）落盘：{ [kind]: { [id]: 'high'|'medium'|'low' } } */
+  _persistDocGroupColors() {
+    try {
+      const sm = (typeof window !== 'undefined') ? window.storageManager : null;
+      if (sm && typeof sm.putSetting === 'function') sm.putSetting('typewriter:docGroupColors', this._docGroupColors || {});
+    } catch (_) { /* 忽略 */ }
+  },
+
+  /** 设置/清除某组自选色（传空串=取消，回落主题派生档）；写盘并刷新当前打开的画廊或列表 */
+  async _setDocGroupColor(kind, id, color) {
+    if (!kind || !id) return;
+    const valid = (color === 'high' || color === 'medium' || color === 'low') ? color : '';
+    const all = Object.assign({}, this._docGroupColors || {});
+    const map = Object.assign({}, all[kind] || {});
+    if (valid) map[id] = valid; else delete map[id];
+    if (Object.keys(map).length) all[kind] = map; else delete all[kind];
+    this._docGroupColors = all;
+    this._persistDocGroupColors();
+    // 注意：不能走 _renderDocPanel（画廊开时它会转发回画廊），先判画廊、再判列表
+    if (this._docGalleryEl && this._docGalleryEl.classList.contains('is-open')) await this._renderDocGallery();
+    else if (this._docPanel && this._docPanel.classList.contains('is-open')) await this._renderDocPanel();
+  },
+
+  /** 滚动记忆：滚动后防抖落盘（300ms），关闭画廊时立即落盘 */
+  _schedulePersistDocGalleryScroll(kind, top) {
+    if (!kind) return;
+    this._docGalleryScroll = Object.assign({}, this._docGalleryScroll || {}, { [kind]: Math.max(0, Math.round(top) || 0) });
+    if (this._docGalleryScrollTimer) clearTimeout(this._docGalleryScrollTimer);
+    this._docGalleryScrollTimer = setTimeout(() => {
+      this._docGalleryScrollTimer = 0;
+      this._persistDocGalleryScroll();
+    }, 300);
+  },
+
+  /** 文件组入口开启态单一真源：列表抽屉 或 画布画廊 任一打开即为开（按钮高亮 / aria-pressed 用）。
+   *  只认 _docPanel 会让画廊打开时按钮被判回 inactive（CanvasZoomUI.sync 会重算）。 */
+  _isDocGroupsOpen() {
+    const panelOpen = !!(this._docPanel && this._docPanel.classList.contains('is-open'));
+    const galleryOpen = !!(this._docGalleryEl && this._docGalleryEl.classList.contains('is-open'));
+    return panelOpen || galleryOpen;
   },
 
   /** 文件组抽屉开合 ↔ 工具栏组入口按钮的 .active/aria-pressed 同步（同素材市场入口的颜色语义）。 */
   _syncDocGroupButton(open) {
     const root = this._el;
+    const on = (typeof open === 'boolean') ? open : !!this._isDocGroupsOpen();
     if (root) {
       const btns = root.querySelectorAll('.tw-zoom-docgroups');
       for (let i = 0; i < btns.length; i += 1) {
-        btns[i].classList.toggle('active', !!open);
-        btns[i].setAttribute('aria-pressed', open ? 'true' : 'false');
+        btns[i].classList.toggle('active', on);
+        btns[i].setAttribute('aria-pressed', on ? 'true' : 'false');
       }
     }
     if (this._zoomUI && typeof this._zoomUI.sync === 'function') this._zoomUI.sync();
@@ -2491,6 +2834,80 @@ export const TypewriterFeature = {
     }
   },
 
+  /** 冻结瞬间记录中心点锚（单栏折叠走此入口，不经过 _setZenFrameLock 的机身宽度锁定） */
+  _captureZenWorldCenter() {
+    this._zenWorldCenter = this._viewportWorldCenter();
+  },
+
+  /** 当前视口中心对应的世界坐标（与 _recenterNotes 的投影互为逆运算，供全屏前后守恒视角） */
+  _viewportWorldCenter() {
+    const el = this._el, canvas = this._canvas;
+    if (!el || !canvas) return null;
+    const RW = el.clientWidth || 0, RH = el.clientHeight || 0;
+    if (!RW || !RH) return null;
+    const ox = canvas.offsetLeft || 0, oy = canvas.offsetTop || 0;
+    const s = typeof CanvasViewport !== 'undefined' ? CanvasViewport.getScale(this) : 1;
+    const off = this._canvasOffset || { x: 0, y: 0 };
+    return { x: (RW / 2 - ox - off.x) / s, y: (RH / 2 - oy - off.y) / s, scale: s };
+  },
+
+  /** 全屏态下随手动平移/缩放刷新中心点锚（唯一写入口 CanvasViewport.set 调用）。
+   *  绝不在退出解冻时才重新采样：那时 postMessage 到达 iframe，布局已缩回原宽而 offset
+   *  尚未补偿，重新采样会把「漂移后的错误中心」当成基准固化。 */
+  _syncZenWorldCenter() {
+    if (typeof ScrollManager !== 'undefined' && ScrollManager._zenFrameLock) {
+      this._zenWorldCenter = this._viewportWorldCenter();
+    }
+  },
+
+  /** 一键全屏解冻（新容器尺寸稳定）后，让冻结前视口中心的世界点仍落在新视口中心。
+   *  与 Obsidian Canvas / Figma 的「中心点相机」同构：视口尺寸只参与投影，不写进相机状态，
+   *  于是手动平移过的视角也会随全屏平滑守恒，而非被一次性 recenter 拉回内容包围盒中心。 */
+  _restoreZenWorldCenter() {
+    const c = this._zenWorldCenter;
+    const el = this._el, canvas = this._canvas;
+    if (!c || !el || !canvas) return;
+    const RW = el.clientWidth || 0, RH = el.clientHeight || 0;
+    if (!RW || !RH) return;
+    const ox = canvas.offsetLeft || 0, oy = canvas.offsetTop || 0;
+    const nx = RW / 2 - ox - c.scale * c.x;
+    const ny = RH / 2 - oy - c.scale * c.y;
+    // 仍处全屏态（进入解冻）时保留锚点，供退出解冻再次守恒；退出解冻才清空
+    const stillZen = typeof ScrollManager !== 'undefined' && ScrollManager._zenFrameLock;
+    if (!stillZen) this._zenWorldCenter = null;
+    if (typeof CanvasViewport !== 'undefined') {
+      CanvasViewport.set({ state: this._state || {}, ctrl: this }, nx, ny, c.scale);
+    } else {
+      this._setCanvasOffset(nx, ny);
+    }
+  },
+
+  /** 一键全屏期间锁定机身像素宽：全屏只是放大画布，机身应保持进全屏前的尺寸，
+   *  不随容器变宽而放大（--tw-scale 与卡片字号不变、内容位置不漂移）。
+   *  仅锁自适应机身；手动塑形的 .tw-free-form 尺寸归用户掌控，不覆写。
+   *  退出全屏解冻后才解除锁定，避免在展开动画中先变宽再弹回。 */
+  _setZenFrameLock(on) {
+    const c = this._case;
+    if (!c) return;
+    // 仅在进入冻结时记录中心点锚；退出解冻时锚点已是全屏态的中心，
+    // 此刻 iframe 布局已缩回原宽而 offset 尚未补偿，重新采样会固化漂移。
+    if (on && this._zenWorldCenter == null) this._zenWorldCenter = this._viewportWorldCenter();
+    if (on) {
+      if (c.classList.contains('tw-free-form')) return;
+      if (this._zenLockedWidth == null) {
+        const w = c.getBoundingClientRect().width;
+        if (w > 0) this._zenLockedWidth = Math.round(w) + 'px';
+      }
+      if (this._zenLockedWidth) c.style.width = this._zenLockedWidth;
+    } else {
+      if (this._zenLockedWidth != null) {
+        c.style.width = '';
+        this._zenLockedWidth = null;
+      }
+      if (typeof this._applyScale === 'function') this._applyScale();
+    }
+  },
+
   /** 机身明暗开关：绑定点击并跟随主题变化同步状态。
    *  画中卷 iframe 内没有 store，bridge.js 的 theme:changed 走 else 分支无条件把 .dark
    *  同步到 <html>/<body>/#bamboo-shadow-host（见 bridge.js 的主题广播分支）；
@@ -2594,13 +3011,7 @@ export const TypewriterFeature = {
       brand.title = square ? '恢复长条机身' : '切换为方形机身';
       brand.setAttribute('aria-label', brand.title);
     }
-    if (square) {
-      if (typeof this._closeLightPanel === 'function') this._closeLightPanel();
-      if (typeof MaterialMarket !== 'undefined' && typeof MaterialMarket.close === 'function') {
-        MaterialMarket.close();
-      }
-      if (typeof this._hideDocPanel === 'function') this._hideDocPanel();
-    }
+    // 方形态只切机身外观，不关素材市场 / 文件组抽屉或画廊（与太极收敛同理）
   },
 
   /** 机壳空白 → 太极印收敛态切换：不改铭牌的方形态语义，展开即回到收敛前的形态 */
@@ -2613,13 +3024,8 @@ export const TypewriterFeature = {
       orb.setAttribute('aria-hidden', collapsed ? 'false' : 'true');
       orb.tabIndex = collapsed ? 0 : -1;
     }
-    if (collapsed) {
-      if (typeof this._closeLightPanel === 'function') this._closeLightPanel();
-      if (typeof MaterialMarket !== 'undefined' && typeof MaterialMarket.close === 'function') {
-        MaterialMarket.close();
-      }
-      if (typeof this._hideDocPanel === 'function') this._hideDocPanel();
-    }
+    // 收敛态只收机身本体（画布、便签与各面板原样保留）：
+    // 右侧竖抽屉、顶部横版货架、文件组画廊都与底部太极印不冲突，绝不顺带关闭。
   },
 
   /**
@@ -3863,7 +4269,7 @@ export const TypewriterFeature = {
     const ids = [];
     chunks.forEach((c) => {
       // skipWriteOrder：末尾 reflowWriteOrder 会统一刷一次，避免逐块全量刷新（O(K×N)）
-      const card = this._spawn(c.text, c.level, { skipEnsureVisible: true, skipWriteOrder: true });
+      const card = this._spawn(c.text, c.level, { skipEnsureVisible: true, skipWriteOrder: true, inPlace: true });
       if (card && card.dataset && card.dataset.id) ids.push(card.dataset.id);
     });
     // 默认进入「连线状态」：导入块按顺序连成链（含与上文的衔接），文章顺序即连线顺序。
@@ -3917,13 +4323,16 @@ export const TypewriterFeature = {
       if (typeof Toast !== 'undefined') Toast.showToast('请先输入文字', 'error');
       return;
     }
-    this._showScreenMsg('TRANSMITTING...', 1500);
-    // 吐纸音效（在用户手势内触发：点 PRINT / Cmd+Enter 已建立并 resume 音频上下文）
-    this._ensureAudio();
-    this._playFeedSound();
+    const o = opts || {};
+    // 原地粘贴不走打印仪式：不闪 TRANSMITTING、不放吐纸音效、不播 .tw-feed、不抢输入框焦点
+    if (!o.inPlace) {
+      this._showScreenMsg('TRANSMITTING...', 1500);
+      // 吐纸音效（在用户手势内触发：点 PRINT / Cmd+Enter 已建立并 resume 音频上下文）
+      this._ensureAudio();
+      this._playFeedSound();
+    }
     const canvas = this._canvas;
     // 同类型粘贴可带原卡样式覆盖（font/paper/fontScale/rot/zoom）；普通打字仍取全局档位
-    const o = opts || {};
     const font = o.font || FONTS.concat(MARKET_FONTS)[this._fontIdx];
     const paper = o.paper || PAPERS[this._paperIdx];
     const date = this._now();
@@ -3953,6 +4362,11 @@ export const TypewriterFeature = {
       // 锚点信息由 _spawnAnchorCard 给出：在屏取 DOM 实测值，离屏（被剔）取模型坐标 + 几何缓存高度。
       card.style.left = anchor.x + 'px';
       card.style.top = (anchor.y + (anchor.h || 0) + WRITE_FLOW_GAP) + 'px';
+      card.style.bottom = 'auto';
+    } else if (o.inPlace) {
+      // 原地粘贴：直接落在调用方算好的画布坐标，不经出纸口、不做叠纸错位
+      card.style.left = (Number.isFinite(o.x) ? o.x : 0) + 'px';
+      card.style.top = (Number.isFinite(o.y) ? o.y : 0) + 'px';
       card.style.bottom = 'auto';
     } else {
       const beeperEl = this._el.querySelector('.tw-beeper');
@@ -4016,20 +4430,22 @@ export const TypewriterFeature = {
     // 算出来的偏移会白校正一次。挪到下面文本写完之后（详见 write 分支内的调用）。
 
     // 吐纸入场：从打印口下方弹入就位（.tw-feed 关键帧在 base.css）。
-    // 仅新打的便签挂此 class；_restore 重建历史便签不挂，故重开不重放动画。
+    // 仅打字打印的新便签挂此 class；原地粘贴与 _restore 重建历史便签不挂，故不重放动画。
     // 【连线漂移根因】tw-feed 的 translateY(300px)→0 会改变 getBoundingClientRect，
     // 而连线端点正是读 rect（getGeom）；动画中途的重绘会把端点画在半空，动画结束后
     // 若不重绘，线就停在漂移位置（用户「动一下」触发重绘才归位）。故 animationend
     // 移除 class 后必须补测几何 + 重绘连线，让端点回到最终落位。
-    card.classList.add('tw-feed');
-    const onFeedEnd = (ev) => {
-      if (ev && (ev.target !== card || ev.animationName !== 'tw-feed')) return;
-      card.removeEventListener('animationend', onFeedEnd);
-      card.classList.remove('tw-feed');
-      if (typeof this._measureCard === 'function') this._measureCard(card);
-      if (typeof this._scheduleRenderLinks === 'function') this._scheduleRenderLinks();
-    };
-    card.addEventListener('animationend', onFeedEnd);
+    if (!o.inPlace) {
+      card.classList.add('tw-feed');
+      const onFeedEnd = (ev) => {
+        if (ev && (ev.target !== card || ev.animationName !== 'tw-feed')) return;
+        card.removeEventListener('animationend', onFeedEnd);
+        card.classList.remove('tw-feed');
+        if (typeof this._measureCard === 'function') this._measureCard(card);
+        if (typeof this._scheduleRenderLinks === 'function') this._scheduleRenderLinks();
+      };
+      card.addEventListener('animationend', onFeedEnd);
+    }
 
     const textEl = card.querySelector('.tw-card-text');
 
@@ -4047,15 +4463,20 @@ export const TypewriterFeature = {
     // 建卡时模型尚未 concat 本卡，写回文本后要补刷一次「转思维子弹」钮的可用态
     if (typeof this._refreshToMindmap === 'function') this._refreshToMindmap(card);
     // 新增卡片是结构性变更：跳过防抖立即落盘，避免「打完字立刻硬杀」丢掉整张新卡。
-    if (typeof this._flushSave === 'function') this._flushSave(); else this._scheduleSave();
+    // skipFlush：Alt 拖动复制批量克隆时由调用方在整批完成后统一落盘一次，避免逐张同步写盘。
+    if (!(opts && opts.skipFlush)) {
+      if (typeof this._flushSave === 'function') this._flushSave(); else this._scheduleSave();
+    }
     // 追加到文末的新卡多半在视野之外，且此刻文本刚落定、卡片才是最终高度 ——
     // 必须等到这里再校正，否则按空卡高度算是白校正一次（成文流会看着是断的）。
     // 批量导入时由调用方统一校正首块，避免逐张校正导致画布乱跳，故可跳过此处。
     if (this._mode === 'write' && !(opts && opts.skipEnsureVisible)) this._ensureCardVisible(card);
 
-    // 清空输入，便于连续生成
-    this._input.value = '';
-    this._input.focus();
+    // 清空输入，便于连续生成（原地粘贴不抢输入框焦点）
+    if (!o.inPlace && this._input) {
+      this._input.value = '';
+      if (typeof this._input.focus === 'function') this._input.focus();
+    }
 
     // 【出纸精度】便签档：文本落定后按真实高度重算落点，让卡片底部严格钉在出纸口
     // （机身顶边 + 极浅探入），避免高卡/矮卡因空卡高度偏差穿过机身下方。行业做法是
@@ -4566,7 +4987,8 @@ export const TypewriterFeature = {
   },
 
   /** 整体拖动入口：卡片与贴纸共用（统一选区），实际逻辑在 CardInteractions.startGroupDrag */
-  _startGroupDrag(e, primaryEl) { CardInteractions.startGroupDrag({ state: this._state, ctrl: this }, e, primaryEl); },
+  _startGroupDrag(e, primaryEl, opts) { CardInteractions.startGroupDrag({ state: this._state, ctrl: this }, e, primaryEl, opts); },
+  _altCopyDrag(e, primaryEl) { CardInteractions.beginAltCopyDrag({ state: this._state, ctrl: this }, e, primaryEl); },
 
   /** 删除当前选中的所有便签（级联删连线） */
     _deleteSelected() { const r = CardInteractions.deleteSelected({ state: this._state, ctrl: this }); this._updateSelBar(); return r; },
@@ -5826,41 +6248,106 @@ export const TypewriterFeature = {
     };
     document.addEventListener('copy', onCopy, true);
     document.addEventListener('paste', onPaste, true);
-    this._boardClipGuard = { onCopy, onPaste };
+    // 记录最后指针屏幕位置：Ctrl+V 是键盘事件、没有可靠光标坐标，
+    // 行业做法（Miro / tldraw paste-at-cursor）以最后指针为落点，画布外则回退视口中心。
+    const onPointerMove = (ev) => {
+      if (ev && Number.isFinite(ev.clientX) && Number.isFinite(ev.clientY)) {
+        this._lastPointerClient = { x: ev.clientX, y: ev.clientY };
+      }
+    };
+    document.addEventListener('pointermove', onPointerMove, true);
+    this._boardClipGuard = { onCopy, onPaste, onPointerMove };
   },
 
   _unbindBoardClipboard() {
     if (!this._boardClipGuard) return;
-    const { onCopy, onPaste } = this._boardClipGuard;
+    const { onCopy, onPaste, onPointerMove } = this._boardClipGuard;
     this._boardClipGuard = null;
+    this._lastPointerClient = null;
     if (typeof document !== 'undefined') {
       document.removeEventListener('copy', onCopy, true);
       document.removeEventListener('paste', onPaste, true);
+      if (onPointerMove) document.removeEventListener('pointermove', onPointerMove, true);
     }
   },
 
-  /** 写作档/便签档选区 → 剪贴板：plain = 卡片 Markdown，自定义类型 = 结构化卡片（组间保真）。
-   *  kind 记来源档位，目标档据此决定语义（便签→导图走播种，写作→导图走大纲解析）。 */
+  /** 原地粘贴落点（统一为画布内容坐标）：
+   *  最后指针在可见视口（层根窗口）内 → 该点内容坐标；否则 → 可见视口中心内容坐标。
+   *  ⚠️ viewportCenter 返回屏幕坐标，必须经 screenToCanvas 换算，绝不可直接当内容坐标返回；
+   *  可见性判定也须用不随画布 transform 漂移的层根窗口，而非变换后的 canvas rect。 */
+  _pasteAnchor() {
+    const canvas = this._canvas;
+    if (!canvas) return { x: 0, y: 0 };
+    const toContent = (clientX, clientY) => {
+      if (typeof CanvasViewport !== 'undefined' && typeof CanvasViewport.screenToCanvas === 'function') {
+        const c = CanvasViewport.screenToCanvas({ state: this._state, ctrl: this }, clientX, clientY);
+        if (c && Number.isFinite(c.x) && Number.isFinite(c.y)) return c;
+      }
+      return null;
+    };
+    const vr = (this._el && this._el.getBoundingClientRect) ? this._el.getBoundingClientRect() : canvas.getBoundingClientRect();
+    const p = this._lastPointerClient;
+    if (p && p.x >= vr.left && p.x <= vr.right && p.y >= vr.top && p.y <= vr.bottom) {
+      const c = toContent(p.x, p.y);
+      if (c) return c;
+    }
+    let center = null;
+    if (typeof CanvasViewport !== 'undefined' && typeof CanvasViewport.viewportCenter === 'function') {
+      center = CanvasViewport.viewportCenter(canvas, this._canvasOffset, this._el || null);
+    }
+    if (!center || !Number.isFinite(center.x) || !Number.isFinite(center.y)) {
+      center = { x: vr.left + (vr.width || 800) / 2, y: vr.top + (vr.height || 600) / 2 };
+    }
+    return toContent(center.x, center.y) || { x: 0, y: 0 };
+  },
+
+  /** 写作档/便签档选区 → 剪贴板：plain = 卡片 Markdown，自定义类型 = 结构化卡片 + 贴纸（组间保真）。
+   *  kind 记来源档位，目标档据此决定语义（便签→导图走播种，写作→导图走大纲解析）。
+   *  贴纸与卡片同进一条载荷：自由态带画布坐标，依附态带源卡 id + %/em 相对坐标，由粘贴端重映射。 */
   _onCardsBoardCopy(e, kind) {
     const dt = e && e.clipboardData;
     if (!dt || typeof dt.setData !== 'function') return false;
-    const ids = typeof this._selectedIds === 'function' ? this._selectedIds() : [];
-    if (!ids.length) return false;
+    const sel = (this._selected && this._selected.size) ? Array.from(this._selected) : null;
     const byId = new Map((this._notes || []).map((n) => [n.id, n]));
+    const ids = sel
+      ? sel.filter((c) => !(c.classList && c.classList.contains('bm-sticker')))
+          .map((c) => c.dataset && c.dataset.id).filter(Boolean)
+      : (typeof this._selectedIds === 'function' ? this._selectedIds() : []);
     const cards = ids.map((id) => byId.get(id)).filter(Boolean)
       .sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0));
-    if (!cards.length) return false;
+    const mm = this._materialMarket || null;
+    const stickers = (sel && mm && typeof mm.recForEl === 'function')
+      ? sel.filter((c) => c.classList && c.classList.contains('bm-sticker'))
+          .map((el) => mm.recForEl(el)).filter(Boolean)
+      : [];
+    if (!cards.length && !stickers.length) return false;
     e.preventDefault();
+    const geoOf = (id) => (this._geo && typeof this._geo.get === 'function') ? this._geo.get(id) : null;
     dt.setData('text/plain', cards.map((c) => c.text || '').join('\n\n'));
     dt.setData(BOARD_MIME, JSON.stringify({
       kind: kind || 'write',
-      cards: cards.map((c) => ({
-        text: c.text || '', level: c.level || 'p', font: c.font || '',
-        paper: c.paper || '', fontScale: c.fontScale || 1, rot: c.rot || 0,
-        zoom: c.zoom || 1, paperW: c.paperW || 1, x: c.x || 0, y: c.y || 0,
+      cards: cards.map((c) => {
+        const g = geoOf(c.id);
+        return {
+          id: c.id, text: c.text || '', level: c.level || 'p', font: c.font || '',
+          paper: c.paper || '', fontScale: c.fontScale || 1, rot: c.rot || 0,
+          zoom: c.zoom || 1, paperW: c.paperW || 1, x: c.x || 0, y: c.y || 0,
+          w: Number(g && g.w) || 340, h: Number(g && g.h) || 200,
+        };
+      }),
+      // 与 _saveStickers / captureState 同形，额外带 srcId 供粘贴端重映射依附关系
+      stickers: stickers.map((s) => ({
+        srcId: s.id, material: s.material,
+        x: Number(s.x) || 0, y: Number(s.y) || 0, w: Number(s.w) || 120, h: Number(s.h) || 120,
+        rot: Number(s.rot) || 0, fx: s.flipX ? 1 : 0, fy: s.flipY ? 1 : 0,
+        pid: s.parentId || null, rx: s.rx, ry: s.ry, rw: s.rw, rh: s.rh,
+        bh: s.behind ? 1 : 0,
       })),
     }));
-    this._showScreenMsg('已复制 ' + cards.length + (kind === 'notes' ? ' 张便签' : ' 张卡片'), 1400);
+    const parts = [];
+    if (cards.length) parts.push(cards.length + (kind === 'notes' ? ' 张便签' : ' 张卡片'));
+    if (stickers.length) parts.push(stickers.length + ' 张贴纸');
+    this._showScreenMsg('已复制 ' + parts.join(' + '), 1400);
     return true;
   },
 
@@ -5873,6 +6360,7 @@ export const TypewriterFeature = {
     const dt = e && e.clipboardData;
     if (!dt || typeof dt.getData !== 'function') return false;
     let chunks = [];
+    let stickers = [];
     let fromMindmap = false;
     let flatMindmapText = '';
     const raw = dt.getData(BOARD_MIME);
@@ -5903,15 +6391,18 @@ export const TypewriterFeature = {
         } else if (board && (board.kind === 'notes' || board.kind === 'write') && Array.isArray(board.cards)) {
           chunks = board.cards
             .map((c) => ({
-              text: String((c && c.text) || ''), level: (c && c.level) || 'p',
+              id: c && c.id, text: String((c && c.text) || ''), level: (c && c.level) || 'p',
               font: (c && c.font) || undefined,
               paper: (c && c.paper) || undefined,
               fontScale: Number(c && c.fontScale) || undefined,
               rot: Number(c && c.rot) || undefined,
               zoom: Number(c && c.zoom) || undefined,
               paperW: Number(c && c.paperW) || undefined,
+              x: Number(c && c.x), y: Number(c && c.y),
+              w: Number(c && c.w) || 340, h: Number(c && c.h) || 200,
             }))
             .filter((c) => c.text.trim());
+          if (Array.isArray(board.stickers)) stickers = board.stickers;
         }
       } catch (_) { /* 坏载荷退回纯文本 */ }
     }
@@ -5940,16 +6431,148 @@ export const TypewriterFeature = {
         chunks = plainLines.map((text) => { const d = WritingDoc.detectLevel(text); return { text: d.text, level: d.level }; });
       }
     }
-    if (!chunks.length) return false;
+    if (!chunks.length && !stickers.length) return false;
     e.preventDefault();
-    // 多张粘贴是一步可撤销操作：变更前留档一次（与写作档多块粘贴走 _importDraft 的 push 对齐；
-    // 单张走 _spawn 与打字出卡同样不入栈）。必须在 forEach 之前 push，入的是粘贴前快照。
-    if (chunks.length > 1 && this._undoStack) this._undoStack.push();
-    chunks.forEach((c) => this._spawn(c.text, c.level, {
-      font: c.font, paper: c.paper, fontScale: c.fontScale, rot: c.rot, zoom: c.zoom, paperW: c.paperW,
-    }));
-    this._showScreenMsg('已粘贴 ' + chunks.length + ' 张便签', 1600);
+    // 多张 / 含贴纸粘贴是一步可撤销操作：变更前留档一次；纯单张便签维持既有不入栈口径。
+    if ((chunks.length + stickers.length > 1 || stickers.length) && this._undoStack) this._undoStack.push();
+
+    // 原地落点：源选区包围盒中心对齐「最后指针 / 视口中心」+ 小幅偏移（让副本可辨、不叠死原件）。
+    // 多选只施加同一组 (dx,dy)，便签与自由贴纸的相对构图原样保留（行业共同做法）。
+    const anchor = (typeof this._pasteAnchor === 'function') ? this._pasteAnchor() : { x: 0, y: 0 };
+    const PASTE_NUDGE = 16;
+    const hasSrcPos = (c) => Number.isFinite(c.x) && Number.isFinite(c.y);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const include = (x, y, w, h) => {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      minX = Math.min(minX, x); minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x + (Number(w) || 0)); maxY = Math.max(maxY, y + (Number(h) || 0));
+    };
+    chunks.forEach((c) => include(c.x, c.y, c.w, c.h));
+    stickers.forEach((s) => {
+      if (s && !s.pid) include(Number(s.x), Number(s.y), Number(s.w), Number(s.h));
+    });
+    const haveBox = Number.isFinite(minX) && Number.isFinite(minY);
+    const dx = haveBox ? (anchor.x + PASTE_NUDGE - (minX + maxX) / 2) : 0;
+    const dy = haveBox ? (anchor.y + PASTE_NUDGE - (minY + maxY) / 2) : 0;
+    const idMap = new Map();
+    const created = [];
+    chunks.forEach((c, i) => {
+      const x = hasSrcPos(c) ? (c.x + dx) : (anchor.x + PASTE_NUDGE + i * 24);
+      const y = hasSrcPos(c) ? (c.y + dy) : (anchor.y + PASTE_NUDGE + i * 24);
+      const card = this._spawn(c.text, c.level, {
+        font: c.font, paper: c.paper, fontScale: c.fontScale, rot: c.rot, zoom: c.zoom, paperW: c.paperW,
+        inPlace: true, x, y,
+      });
+      if (card && card.classList) created.push(card);
+      if (c.id && card && card.dataset && card.dataset.id) idMap.set(String(c.id), card.dataset.id);
+    });
+    if (stickers.length && typeof this._pasteStickersInPlace === 'function') {
+      created.push(...this._pasteStickersInPlace(stickers, idMap, dx, dy));
+    }
+    // 行业共识：粘贴即选中，便于立刻微调
+    if (created.length) {
+      if (typeof this._clearSelection === 'function') this._clearSelection();
+      if (!this._selected) this._selected = new Set();
+      created.forEach((el) => { this._selected.add(el); if (el.classList) el.classList.add('selected'); });
+      if (typeof this._syncPaperGlowSelection === 'function') this._syncPaperGlowSelection(created, created.length > 1);
+      if (typeof this._updateSelBar === 'function') this._updateSelBar();
+    }
+    const parts = [];
+    if (chunks.length) parts.push(chunks.length + ' 张便签');
+    if (stickers.length) parts.push(stickers.length + ' 张贴纸');
+    this._showScreenMsg('已粘贴 ' + parts.join(' + '), 1600);
     return true;
+  },
+
+  /** 还原一批贴纸：新 id、依附 pid 映射到新父卡、自由态整体平移 (dx,dy)；
+   *  依附态保留 %/em 相对坐标，绝不覆写（延续「多选拖动贴纸弹飞」口径）。 */
+  _pasteStickersInPlace(list, idMap, dx, dy) {
+    const mm = this._materialMarket || null;
+    if (!mm || !Array.isArray(list) || !list.length) return [];
+    const r3 = (v) => Math.round((Number(v) || 0) * 1000) / 1000;
+    const arr = list.map((s) => ({
+      id: 'stk-' + Math.random().toString(36).slice(2, 9),
+      material: s && s.material,
+      x: Math.round((Number(s && s.x) || 0) + dx),
+      y: Math.round((Number(s && s.y) || 0) + dy),
+      z: 0,
+      w: Math.round(Number(s && s.w) || 120), h: Math.round(Number(s && s.h) || 120),
+      rot: Number(s && s.rot) || 0,
+      fx: s && s.fx ? 1 : 0, fy: s && s.fy ? 1 : 0,
+      pid: s && s.pid ? (idMap.get(String(s.pid)) || null) : null,
+      rx: r3(s && s.rx), ry: r3(s && s.ry), rw: r3(s && s.rw), rh: r3(s && s.rh),
+      bh: s && s.bh ? 1 : 0,
+    })).filter((s) => !!(mm._installed && mm._installed[s.material]));
+    if (!arr.length) return [];
+    const before = (mm._canvasStickers || []).length;
+    if (typeof mm._rebuildStickersFromArray === 'function') mm._rebuildStickersFromArray(arr, this);
+    if (typeof mm._saveStickers === 'function') mm._saveStickers();
+    return (mm._canvasStickers || []).slice(before).map((s) => s.el).filter(Boolean);
+  },
+
+  /** Alt 拖动复制：把当前选中集（卡片 + 自由贴纸）就地克隆一份（同坐标、新 id），
+   *  选中副本并返回与按下元素对应的主副本，交给 startGroupDrag 继续拖拽；原件不动。
+   *  复用 _spawn(inPlace) 与 _pasteStickersInPlace 两条既有还原通路，不另造序列化格式。
+   *  克隆前压一次撤销栈，拖拽首动的 startGroupDrag 传 skipUndo，使「复制+移动」为一步可撤销。 */
+  _altDragClone(primaryEl, opts) {
+    if (!primaryEl) return null;
+    if (!this._selected || !this._selected.size || !this._selected.has(primaryEl)) this._selectOnly(primaryEl);
+    const sel = Array.from(this._selected || []);
+    const byId = new Map((this._notes || []).map((n) => [n.id, n]));
+    const cards = sel.filter((el) => el.classList && el.classList.contains('tw-card') && el.dataset && el.dataset.id)
+      .map((el) => {
+        const n = byId.get(el.dataset.id);
+        if (!n) return null;
+        return {
+          srcId: n.id, text: n.text || '', level: n.level || 'p', font: n.font || '', paper: n.paper || '',
+          fontScale: n.fontScale || 1, rot: n.rot || 0, zoom: n.zoom || 1, paperW: n.paperW || 1,
+          x: parseFloat(el.style.left) || Number(n.x) || 0, y: parseFloat(el.style.top) || Number(n.y) || 0,
+        };
+      }).filter(Boolean);
+    const mm = this._materialMarket || null;
+    // 依附贴纸随父卡移动，不进统一选区；这里只克隆自由态贴纸，避免 % / em 相对坐标误当画布 px
+    const stickers = (mm && typeof mm.recForEl === 'function')
+      ? sel.filter((el) => el.classList && el.classList.contains('bm-sticker'))
+          .map((el) => mm.recForEl(el)).filter((s) => s && !s.parentId)
+      : [];
+    if (!cards.length && !stickers.length) return null;
+    if (this._undoStack) this._undoStack.push();
+    const idMap = new Map();
+    const createdCards = [], createdStickers = [];
+    cards.forEach((c) => {
+      const card = this._spawn(c.text, c.level, {
+        font: c.font, paper: c.paper, fontScale: c.fontScale, rot: c.rot, zoom: c.zoom, paperW: c.paperW,
+        inPlace: true, x: c.x, y: c.y,
+        // 原地克隆绝不平移视口（写作档按下瞬间跳视图会打断拖拽）、不逐张刷徽标/落盘
+        skipEnsureVisible: true, skipWriteOrder: true, skipFlush: true,
+      });
+      if (card && card.classList) { createdCards.push(card); idMap.set(String(c.srcId), card.dataset.id); }
+    });
+    if (stickers.length && typeof this._pasteStickersInPlace === 'function') {
+      createdStickers.push(...this._pasteStickersInPlace(stickers.map((s) => ({
+        srcId: s.id, material: s.material,
+        x: Number(s.x) || 0, y: Number(s.y) || 0, w: Number(s.w) || 120, h: Number(s.h) || 120,
+        rot: Number(s.rot) || 0, fx: s.flipX ? 1 : 0, fy: s.flipY ? 1 : 0,
+        pid: s.parentId || null, rx: s.rx, ry: s.ry, rw: s.rw, rh: s.rh, bh: s.behind ? 1 : 0,
+      })), idMap, 0, 0));
+    }
+    const created = createdCards.concat(createdStickers);
+    if (!created.length) return null;
+    // 整批一次顺序徽标刷新（写作档 seq/连线决定文章顺序）；落盘由 startGroupDrag 松手统一做，
+    // 避免「克隆时写一次 + 松手再写一次」拖慢起拖手感
+    if (this._mode === 'write' && typeof this._refreshWriteOrder === 'function') this._refreshWriteOrder();
+    if (!(opts && opts.skipFlush)) {
+      if (typeof this._flushSave === 'function') this._flushSave(); else this._scheduleSave();
+    }
+    if (typeof this._clearSelection === 'function') this._clearSelection();
+    if (!this._selected) this._selected = new Set();
+    created.forEach((el) => { this._selected.add(el); if (el.classList) el.classList.add('selected'); });
+    if (typeof this._syncPaperGlowSelection === 'function') this._syncPaperGlowSelection(created, created.length > 1);
+    if (typeof this._updateSelBar === 'function') this._updateSelBar();
+    // 主副本对应按下元素：卡片按 idMap，贴纸按原数组下标
+    const primaryCardId = primaryEl.dataset && primaryEl.dataset.id ? idMap.get(String(primaryEl.dataset.id)) : null;
+    return createdCards.find((el) => el.dataset && el.dataset.id === primaryCardId)
+      || createdStickers[stickers.findIndex((s) => s.el === primaryEl)] || created[0];
   },
 
   /** 写作画布直接粘贴出卡：不经输入框，追加到当前写作组文末。 */
@@ -5975,7 +6598,7 @@ export const TypewriterFeature = {
     }
     if (!chunks.length) return false;
     e.preventDefault();
-    if (chunks.length === 1) this._spawn(chunks[0].text, chunks[0].level);
+    if (chunks.length === 1) this._spawn(chunks[0].text, chunks[0].level, { inPlace: true });
     else this._importDraft(chunks);
     this._showScreenMsg('已粘贴 ' + chunks.length + ' 张卡片', 1600);
     return true;

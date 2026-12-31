@@ -318,3 +318,27 @@ describe('机身键三档永可用', () => {
     expect(Object.keys(seen)).toHaveLength(3);
   });
 });
+
+describe('素材市场随档位收起（便签专属）', () => {
+  test('离开便签档：收起素材市场（横版货架 / 竖抽屉）', async () => {
+    const ctrl = makeCtrl('notes');
+    ctrl._materialMarket = { close: jest.fn(() => ctrl.calls.push('marketClose')) };
+    await ModeController.setMode({ state: {}, ctrl }, 'write');
+    expect(ctrl._materialMarket.close).toHaveBeenCalledTimes(1);
+    expect(ctrl._mode).toBe('write');
+  });
+
+  test('便签 → 思维导图同样收起', async () => {
+    const ctrl = makeCtrl('notes');
+    ctrl._materialMarket = { close: jest.fn() };
+    await ModeController.setMode({ state: {}, ctrl }, 'mindmap');
+    expect(ctrl._materialMarket.close).toHaveBeenCalledTimes(1);
+  });
+
+  test('进入便签档不误关（ownsStickers 的档位不触发收起）', async () => {
+    const ctrl = makeCtrl('write');
+    ctrl._materialMarket = { close: jest.fn() };
+    await ModeController.setMode({ state: {}, ctrl }, 'notes');
+    expect(ctrl._materialMarket.close).not.toHaveBeenCalled();
+  });
+});

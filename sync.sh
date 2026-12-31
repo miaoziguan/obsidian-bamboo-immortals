@@ -1,7 +1,10 @@
 #!/bin/bash
 # 竹林修仙传 · 构建并部署到主 vault
 #
-# 只部署一个 vault：仓库同级的 obsidian-vault（即 /Users/pokerhu/Downloads/CJ/obsidian-vault）。
+# 【唯一写入 vault 通道】代码仓不追踪 vault 内容，vault 不反向污染源码；
+# 本脚本只做本地构建 + 同步，绝不执行 commit/tag/push/发版（顺序闸：镜像/备用通道
+# 绝不先于正式 Release 转正）。其它脚本一律不得写 vault。
+# 只部署一个 vault：仓库同级的 obsidian-vault（相对定位，不含用户绝对路径）。
 # 曾经的做法是扫描 Documents / Downloads / .nutstore 下所有装了本插件的 vault 批量推送，
 # 副作用有三个：每次全量复制 webapp/ 到多处、会把 webapp/ 里的临时文件一起带进别人的仓库、
 # 且改了哪一份很难一眼看清。现在只认主 vault；确实需要临时多推一个时显式传第二个参数：

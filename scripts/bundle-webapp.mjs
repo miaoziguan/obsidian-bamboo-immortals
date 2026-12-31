@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { wrapGzip } from "./wrap-gzip.mjs";
+import { assertCssBraces } from "./check-css-braces.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const webappDir = path.join(__dirname, "..", "webapp");
 const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf-8"));
@@ -100,8 +101,24 @@ async function buildSelfContainedHtml(htmlFile, outFile) {
     if (href.startsWith("http://") || href.startsWith("https://")) return tag;
     const clean = href.split("?")[0].replace(/^\.\//, "");
     const cssPath = path.join(webappDir, clean);
+    // 文件名同时进 HTML 属性与 CSS 分界注释：转义 */ 防提前闭合注释，转义 HTML 特殊字符防属性逃逸。
+    const cssLabel = clean
+      .replace(/\*\//g, "* /")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+    // 【拼接前花括号配对闸门】不配对直接 fail-fast，不让残缺 CSS 被内联进自包含 HTML。
+    // 必须在下方 try 之外：esbuild 压缩失败只会回退原始样式，不能把配对错误降级成警告。
+    let rawCss;
     try {
-      let css = fs.readFileSync(cssPath, "utf-8");
+      rawCss = fs.readFileSync(cssPath, "utf-8");
+    } catch (e) {
+      throw new Error(`[bundle] 无法读取 CSS ${clean} (${cssPath}): ${e.message}`);
+    }
+    assertCssBraces(rawCss, clean);
+    try {
+      let css = rawCss;
       // 将 url('../images/xxx') 转为 base64 data URI
       css = css.replace(/url\(['"]\.\.\/images\/([^'")]+)['"]\)/g, (_match, imgFile) => {
         const imgFullPath = path.join(webappDir, 'assets', 'images', imgFile);
@@ -133,8 +150,12 @@ async function buildSelfContainedHtml(htmlFile, outFile) {
         // 压缩失败不应阻断构建：回退原始样式，产物依旧可用（只是没省到体积）。
         console.warn(`[bundle] CSS 压缩失败，回退原始样式: ${clean} (${minErr.message})`);
       }
-      cssStats.min += Buffer.byteLength(css, "utf-8");
-      return `<style data-src="${clean}">\n${css}\n</style>`;
+      // 【分界注释】压缩会剥掉源码注释，故在压缩后补一对带源文件名的 BEGIN/END 注释：
+      // 产物 HTML 里多个 <style> 连续内联，exportPng 收集时又会拼成单份 CSS，
+      // 有文件名的分界注释才能一眼定位某条规则来自哪个源文件。
+      const inlined = `/* === BEGIN ${cssLabel} === */\n${css}\n/* === END ${cssLabel} === */`;
+      cssStats.min += Buffer.byteLength(inlined, "utf-8");
+      return `<style data-src="${cssLabel}">\n${inlined}\n</style>`;
     } catch (e) {
       console.warn(`[bundle] 无法内联 CSS: ${cssPath} (${e.message})`);
       return tag;

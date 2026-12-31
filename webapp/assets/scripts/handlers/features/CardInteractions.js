@@ -1071,6 +1071,13 @@ export const CardInteractions = {
       if (card.classList.contains('editing') && e.target.closest('.tw-card-text')) return;
       // Shift 点击 = 切换选中（不进入拖拽）；其余点击决定选择集
       if (e.shiftKey) { ctrl._toggleSelect(card); return; }
+      // Alt 拖动复制：先待命，真实拖动超过阈值才克隆并拖副本（Alt+单击不凭空多出一张）。
+      // 缩放手柄在 guardSel 内早退，故 Alt+缩放的锚点语义不受影响。
+      if (e.altKey && (typeof ctrl._altCopyDrag === 'function' || typeof ctrl._altDragClone === 'function')) {
+        if (typeof ctrl._altCopyDrag === 'function') ctrl._altCopyDrag(e, card);
+        else CardInteractions.beginAltCopyDrag(ctx, e, card);
+        return;
+      }
       if (!ctrl._selected || !ctrl._selected.has(card)) ctrl._selectOnly(card);
       else if (typeof ctrl._blurInput === 'function') ctrl._blurInput();
       // 拖动集合 = 当前选中集（卡片 + 贴纸，统一选区）；startGroupDrag 内部处理整体平移与分类型落盘
@@ -1079,14 +1086,50 @@ export const CardInteractions = {
     card.addEventListener('pointerdown', onDown);
   },
 
+  /** Alt 拖动复制的「待命」阶段：按下 Alt 不立刻克隆（否则 Alt+单击就凭空多出一张、
+   *  与拖拽手势割裂），等指针真正移动超过 4px 才克隆并把当前位移一次性交给 startGroupDrag，
+   *  副本从按下点连续跟随光标，无闪回、无「先出结果再拖」的断裂感。
+   *  未移动就抬手 = 普通单击，不产生副本。 */
+  beginAltCopyDrag(ctx, e, primaryEl) {
+    const ctrl = ctx.ctrl;
+    if (typeof ctrl._altDragClone !== 'function') return;
+    if (e.button != null && e.button !== 0) return;
+    e.preventDefault();   // 待命期就抑制选字/原生拖，避免真正起拖前已有文本选中
+    const pointerId = e.pointerId;
+    const startX = e.clientX, startY = e.clientY;
+    let active = true;
+    const cleanup = () => {
+      document.removeEventListener('pointermove', onMove);
+      document.removeEventListener('pointerup', onUp);
+      document.removeEventListener('pointercancel', onUp);
+      if (ctrl._cardGestureCancel === cancel) ctrl._cardGestureCancel = null;
+    };
+    const onMove = (ev) => {
+      if (!active || (pointerId != null && ev.pointerId !== pointerId)) return;
+      if (Math.abs(ev.clientX - startX) < 4 && Math.abs(ev.clientY - startY) < 4) return;
+      active = false;
+      cleanup();
+      const clone = ctrl._altDragClone(primaryEl, { skipFlush: true });
+      if (clone) CardInteractions.startGroupDrag(ctx, ev, clone, { skipUndo: true, startX, startY });
+    };
+    const onUp = () => { active = false; cleanup(); };
+    const cancel = () => { active = false; cleanup(); };
+    ctrl._cardGestureCancel = cancel;   // 第二指/捏合开始时取消待命
+    document.addEventListener('pointermove', onMove);
+    document.addEventListener('pointerup', onUp);
+    document.addEventListener('pointercancel', onUp);
+  },
+
   /**
    * 统一选区的「整体拖动」：拖动 primaryEl 时把当前选中集（卡片 + 贴纸）一起平移。
    * 坐标在 .tw-canvas 内容空间（含 transform 平移 / 缩放），屏幕位移需除以缩放比。
    * 落盘分流：卡片 → WritingDoc.setPos + _scheduleSave；贴纸 → rec.x/rec.y + _saveStickers。
    * 供卡片（makeDraggable）与贴纸（MaterialMarket._makeStickerDraggable）共用，保证混合选区一视同仁。
    */
-  startGroupDrag(ctx, e, primaryEl) {
+  startGroupDrag(ctx, e, primaryEl, opts) {
     const ctrl = ctx.ctrl;
+    const skipUndo = !!(opts && opts.skipUndo);   // Alt 拖动复制已在克隆前压栈，拖拽首动不重复留档
+    CanvasViewport.setInteracting && CanvasViewport.setInteracting(ctx, true);     // 交互期临时关毛玻璃，避免合成器每帧回读画布
     // 已有进行中的卡片手势（拖拽/缩放/旋转）：先取消，避免两套 document 监听并存
     // （第二根手指落在另一张卡上会再起一套 startGroupDrag → 两张卡一起跑）。
     if (typeof ctrl._cardGestureCancel === 'function') ctrl._cardGestureCancel();
@@ -1112,7 +1155,10 @@ export const CardInteractions = {
         }
       });
     }
-    let dragging = true, moved = false, startX = e.clientX, startY = e.clientY, dx = 0, dy = 0, raf = 0;
+    // Alt 拖动复制传入按下点坐标：首次起拖即按累计位移落位，副本直接在光标下连续跟随
+    const startX = (opts && Number.isFinite(opts.startX)) ? opts.startX : e.clientX;
+    const startY = (opts && Number.isFinite(opts.startY)) ? opts.startY : e.clientY;
+    let dragging = true, moved = false, dx = 0, dy = 0, raf = 0;
     let dragSet = Array.from(set).filter((el) => el === primaryEl || !isAttachedSticker(el)).map((el) => ({
       el,
       lx: parseFloat(el.style.left) || 0,
@@ -1199,7 +1245,7 @@ export const CardInteractions = {
       if (!moved && (Math.abs(ev.clientX - startX) > 4 || Math.abs(ev.clientY - startY) > 4)) {
         moved = true;
         ctrl._lastCardTap = null;   // 真拖拽：作废刚记录的「单击」，否则拖完快速点一下会被误判成双击编辑
-        if (ctrl._undoStack) ctrl._undoStack.push();   // 变更前留档：拖动位置可撤销（Cmd+Z 不再回退更早快照）
+        if (ctrl._undoStack && !skipUndo) ctrl._undoStack.push();   // 变更前留档：拖动位置可撤销（Cmd+Z 不再回退更早快照）
       }
       // 无限画布：坐标相对 .tw-canvas（含其 transform 平移），不 clamp。
       // 画布带缩放后「屏幕位移 ≠ 局部位移」：必须除以缩放比，否则放大后拖不动、缩小后拖过头。
@@ -1296,12 +1342,22 @@ export const CardInteractions = {
         try { captureEl.releasePointerCapture(dragPointerId); } catch (_) {}
       }
       if (ctrl._cardGestureCancel === cancel) ctrl._cardGestureCancel = null;
+      CanvasViewport.setInteracting && CanvasViewport.setInteracting(ctx, false);
       dragSet = null;
     };
     // 供「第二指落下 / 捏合开始」取消：复用收尾路径（提交当前位置、不回弹），让位给捏合
     const cancel = () => { if (dragging) onUp({ type: 'pointercancel', pointerId: dragPointerId }); };
     e.preventDefault();
     ctrl._cardGestureCancel = cancel;
+    // Alt 待命阶段已积累一段位移：此刻立即应用，副本从光标下连续起步（无需等下一帧 pointermove）
+    if (opts && Number.isFinite(opts.startX)) {
+      const s0 = CanvasViewport.getScale(ctrl);
+      dx = (e.clientX - startX) / s0;
+      dy = (e.clientY - startY) / s0;
+      moved = true;
+      ctrl._lastCardTap = null;
+      apply();
+    }
     document.addEventListener('pointermove', onMove);
     document.addEventListener('pointerup', onUp);
     document.addEventListener('pointercancel', onUp);
@@ -1474,6 +1530,7 @@ export const CardInteractions = {
     });
 
     // 平移 / 捏合 / 空白判定：统一接管；空缺点交给便签的「清选 + 框选」
+    let panning = false;
     const detach = CanvasGestures.attach(root, {
       isActive: () => ModePolicy.usesCardInteractions(ctrl._mode),
       state: hand.state,
@@ -1482,18 +1539,23 @@ export const CardInteractions = {
         y: CanvasViewport.getOffset(ctrl).y,
         scale: CanvasViewport.getScale(ctrl),
       }),
-      setView: (v) => CanvasViewport.set(ctx, v.x, v.y, v.scale),
+      // 平移/捏合期间只改视野不改文档数据：跳过每帧防抖定时器，松手/捏合结束统一落盘一次
+      setView: (v) => CanvasViewport.set(ctx, v.x, v.y, v.scale, { silent: panning }),
       getScale: () => CanvasViewport.getScale(ctrl),
       zoomAt: (cx, cy, f) => CanvasViewport.zoomAt(ctx, cx, cy, f),
       panBy: (dx, dy) => CanvasViewport.panBy(ctx, dx, dy),
       onPointerDownAny: () => { if (ctrl._pinOnly) ctrl._pinOnly(null); },   // 点空白清钉
       onBeforePan: () => { if (ctrl._clearSelection) ctrl._clearSelection(); },
       onPanStart: () => {
+        panning = true;
+        CanvasViewport.setInteracting && CanvasViewport.setInteracting({ ctrl }, true);
         ctrl._setLodDragging(true);                 // 平移期间降级（对标 tldraw 相机移动时简化）
         canvas.style.willChange = 'transform';      // 仅平移期间临时提升合成层，松手即撤
         root.classList.add('dragging');
       },
       onPanEnd: () => {
+        panning = false;
+        CanvasViewport.setInteracting && CanvasViewport.setInteracting({ ctrl }, false);
         ctrl._setLodDragging(false);                // 松手即恢复满细节
         root.classList.remove('dragging');
         canvas.style.willChange = '';               // 撤掉合成层提升，避免常驻巨型层拖垮整页合成器
@@ -1505,10 +1567,14 @@ export const CardInteractions = {
         if (ctrl._cancelMarquee) ctrl._cancelMarquee();
       },
       onPinchStart: () => {
+        panning = true;
+        CanvasViewport.setInteracting && CanvasViewport.setInteracting({ ctrl }, true);
         ctrl._setLodDragging(true);
         canvas.style.willChange = 'transform';
       },
       onPinchEnd: () => {
+        panning = false;
+        CanvasViewport.setInteracting && CanvasViewport.setInteracting({ ctrl }, false);
         ctrl._setLodDragging(false);
         canvas.style.willChange = '';
         ctrl._scheduleSave();

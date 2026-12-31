@@ -91,6 +91,27 @@ jobs:
       - name: Self-test the escaping gate (闸门自身可靠性)
         run: node scripts/check-html-escape.mjs --self-test
 
+      # 关键决策注释必须写齐「日期 + 事故现象 + 自我纠错」，防止踩过的坑被反复推翻
+      - name: Check comment discipline (关键决策注释三要素)
+        run: node scripts/check-comment-discipline.mjs
+
+      - name: Self-test the comment discipline gate (闸门自身可靠性)
+        run: node scripts/check-comment-discipline.mjs --self-test
+
+      # CSS 拼接前花括号配对：残缺样式会让它之后的所有规则被解析器吞掉
+      - name: Check CSS brace pairing (拼接前花括号配对)
+        run: node scripts/check-css-braces.mjs
+
+      - name: Self-test the CSS brace gate (闸门自身可靠性)
+        run: node scripts/check-css-braces.mjs --self-test
+
+      # 边界禁区：待提交文件与产物不得含真实密钥 / 用户 vault 绝对路径 / token 文件 / 顺序闸违例
+      - name: Check boundary rules (禁区与顺序闸)
+        run: node scripts/check-boundaries.mjs --markets
+
+      - name: Self-test the boundary gate (闸门自身可靠性)
+        run: node scripts/check-boundaries.mjs --self-test
+
       # 宿主侧 TS 的 ESLint（含类型感知规则 / no-floating-promises / 裸定时器禁用等）
       - name: ESLint (host TypeScript)
         run: npm run lint

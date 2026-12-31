@@ -159,10 +159,13 @@
   z-index: 20;
 }
 
+/* 拖动期视觉位置与数据位置分离：inline transform 只走合成层，left/top 留到松手提交；
+   will-change 在 pointerdown 即置位预建层，关投影/过渡绘制，拖动全程零布局重排。 */
 .tw-mm-node.is-dragging {
   cursor: grabbing;
-  opacity: 0.92;
-  box-shadow: var(--shadow-card);
+  will-change: transform;
+  box-shadow: none;
+  transition: none;
   z-index: 25;
 }
 
@@ -577,4 +580,23 @@
   background: var(--bamboo-primary);
   border-color: var(--bamboo-primary);
   color: var(--white);
+}
+
+/* 思维子弹档打开「文件画廊」：不能用 hidden 藏整层 .tw-mm —— 本档唯一的缩放工具栏
+   是 CanvasZoomUI 挂在其内部的直接子级，会被一并藏掉。改为只隐画布内容、留工具栏：
+   层本身退成透明不可命中，.tw-zoom-bar 恢复命中继续浮在画廊顶部。 */
+.tw-mm.tw-mm-gallery-open { pointer-events: none; }
+.tw-mm.tw-mm-gallery-open > *:not(.tw-zoom-bar) { display: none; }
+.tw-mm.tw-mm-gallery-open > .tw-zoom-bar { pointer-events: auto; }
+
+/* 平移期 LOD（对齐便签/写作 .tw-lod-drag 铁律：只关不参与布局的装饰与命中，
+   绝不 display:none 流内成员，避免节点几何缓存与连线端点失效）：
+   ① 摘掉每节点投影/过渡绘制；② 跳过连线 hover 命中测试（tldraw v4.4.0 Faster panning）。 */
+.tw-mm.is-panning .tw-mm-node {
+  box-shadow: none;
+  transition: none;
+}
+.tw-mm.is-panning .tw-link-hit,
+.tw-mm.is-panning .tw-link-anchor {
+  pointer-events: none;
 }

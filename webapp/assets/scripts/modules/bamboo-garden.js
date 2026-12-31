@@ -1,4 +1,5 @@
 import { byId, getStyleMount } from '../utils/domRef.js';
+import { HTMLUtils } from '../utils/htmlUtils.js';
 
 /**
  * 移动端（触摸且无 hover 的设备）检测：用于把满血动效竹林降级为静态绘制。
@@ -333,17 +334,21 @@ export const BambooGarden = {
             
             const lean = (Math.random() - 0.5) * 2;
             const nodeCount = Math.floor(height / 50);
+            // 竹节不再逐节生成 div（原先每根 9~15 个、66 根合计 ≈700 个节点：面板从 display:none
+            // 恢复可见时要逐个参与布局与绘制，是展开侧栏卡顿的大头之一）。改用 .bamboo-inner::before
+            // 一条重复线性渐变画完，节距（height/(count+1)）经 --node-gap 传入，DOM 节点归零。
+            const nodeGap = height / (nodeCount + 1);
             
             const layerMultiplier = width <= 2 ? 1.3 : (width <= 4 ? 1 : 0.8);
             const swaySpeed = (6 + Math.random() * 4) * layerMultiplier;
             // 原名 static：static 是严格模式保留字，而 ES module 恒为严格模式 ——
             // 该文件作为模块单独加载时会整段解析失败（生产包因 esbuild 重命名才侥幸没炸）。
             const isStaticOne = isStatic[i];
+            const innerAnim = isStaticOne ? '' : ` animation-name: bambooSway${i % 6}; animation-duration: ${swaySpeed}s;`;
             
             html += `
                 <div class="bamboo-stalk" style="left: ${num(left)}%; height: ${num(height)}px; width: ${num(width)}px; opacity: ${num(stalkOpacity)}; transform: rotate(${num(lean)}deg);">
-                    <div class="bamboo-inner" ${isStaticOne ? '' : `style="animation-name: bambooSway${i % 6}; animation-duration: ${swaySpeed}s;"`}>
-                        ${this.createBambooNodes(nodeCount, height)}
+                    <div class="bamboo-inner" style="--node-gap: ${num(nodeGap)}px;${HTMLUtils.escapeHtmlAttr(innerAnim)}">
                         ${this.createLeafCluster(height, isStaticOne)}
                     </div>
                 </div>
@@ -389,14 +394,8 @@ export const BambooGarden = {
         return mask;
     },
 
-    createBambooNodes(count, height) {
-        let html = '';
-        const spacing = height / (count + 1);
-        for (let i = 1; i <= count; i++) {
-            html += `<div style="position: absolute; left: -1px; right: -1px; top: ${i * spacing}px; height: 3px; background: hsla(calc(var(--accent-hue) + -9), 26%, 26%, 0.2); border-radius: 2px;"></div>`;
-        }
-        return html;
-    },
+    // 竹节绘制已迁到 CSS（bamboo-garden.css 的 .bamboo-inner::before，按 --node-gap 重复渐变），
+    // 不再逐节生成 div —— 见 createBambooStalks 里对节点数的说明。
 
     createLeafCluster(height, isStatic = false) {
         // 移动端：叶子全部静态，不挂 tremble 无限动画

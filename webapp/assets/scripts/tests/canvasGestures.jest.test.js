@@ -28,6 +28,7 @@ function firePointer(target, type, opts) {
   target.dispatchEvent(e);
   return e;
 }
+const flushFrame = () => new Promise((r) => setTimeout(r, 30));
 
 describe('CanvasKeys 共享键位（C2）', () => {
   test('⌘+= 触发 zoomByCenter(step) 且 stopImmediatePropagation 阻断同 target 后续监听', () => {
@@ -142,7 +143,7 @@ describe('CanvasGestures 共享手势（C3）', () => {
     host.remove();
   });
 
-  test('attach：左键空白→onEmptyPointerDown；空格+左键→平移（onBeforePan+setView+onPanEnd）', () => {
+  test('attach：左键空白→onEmptyPointerDown；空格+左键→平移（onBeforePan+setView+onPanEnd）', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const log = [];
@@ -173,6 +174,7 @@ describe('CanvasGestures 共享手势（C3）', () => {
     expect(log).toContain('beforePan');
     expect(log).toContain('panStart');
     firePointer(window, 'pointermove', { clientX: 150, clientY: 120 });
+    await flushFrame();   // startPan 已 rAF 合帧
     expect(log.some((l) => Array.isArray(l) && l[0] === 'setView' && l[1] === 50 && l[2] === 20)).toBe(true);
     firePointer(window, 'pointerup', { clientX: 150, clientY: 120 });
     expect(log).toContain('panEnd');
@@ -217,7 +219,7 @@ describe('CanvasGestures 共享手势（C3）', () => {
       isActive: () => true,
       state: hand.state,
       getView: () => view,
-      setView: (v) => { view = v; log.push(['setView']); },
+      setView: (v) => { view = v; log.push(['setView', v.x, v.y]); },
       getScale: () => view.scale,
       zoomAt: () => log.push(['zoom']),
       panBy: () => {},
@@ -263,7 +265,7 @@ describe('抓手/空格态下的平移优先级（对齐 Excalidraw 手工具）
       isActive: () => true,
       state: hand.state,
       getView: () => view,
-      setView: (v) => { view = v; log.push(['setView']); },
+      setView: (v) => { view = v; log.push(['setView', v.x, v.y]); },
       getScale: () => view.scale,
       zoomAt: () => {},
       panBy: () => {},
@@ -274,7 +276,7 @@ describe('抓手/空格态下的平移优先级（对齐 Excalidraw 手工具）
     return { log, hand, detach };
   }
 
-  test('handTool 开启：抓在卡片上 → 平移（不触发框选/清选）', () => {
+  test('handTool 开启：抓在卡片上 → 平移（不触发框选/清选）', async () => {
     const { host, card } = makeHost();
     const { log, hand, detach } = setup(host);
     hand.toggleHand();   // state.handTool = true
@@ -283,6 +285,7 @@ describe('抓手/空格态下的平移优先级（对齐 Excalidraw 手工具）
     expect(log).not.toContain('empty');
     log.length = 0;
     firePointer(window, 'pointermove', { pointerId: 1, clientX: 150, clientY: 120 });
+    await flushFrame();
     expect(log.some((l) => Array.isArray(l) && l[0] === 'setView')).toBe(true);
     firePointer(window, 'pointerup', { pointerId: 1 });
     detach(); hand.destroy(); host.remove();
@@ -307,13 +310,14 @@ describe('抓手/空格态下的平移优先级（对齐 Excalidraw 手工具）
     detach(); hand.destroy(); host.remove();
   });
 
-  test('中键抓在卡片上 → 平移（不触发框选），无需开抓手', () => {
+  test('中键抓在卡片上 → 平移（不触发框选），无需开抓手', async () => {
     const { host, card } = makeHost();
     const { log, hand, detach } = setup(host);
     firePointer(card, 'pointerdown', { pointerId: 1, pointerType: 'mouse', button: 1, clientX: 100, clientY: 100 });
     expect(log).toContain('beforePan');
     expect(log).not.toContain('empty');
     firePointer(window, 'pointermove', { pointerId: 1, clientX: 150, clientY: 120 });
+    await flushFrame();
     expect(log.some((l) => Array.isArray(l) && l[0] === 'setView')).toBe(true);
     firePointer(window, 'pointerup', { pointerId: 1 });
     expect(log).toContain('panEnd');
@@ -329,6 +333,30 @@ describe('抓手/空格态下的平移优先级（对齐 Excalidraw 手工具）
     log.length = 0;
     firePointer(host, 'pointerdown', { pointerId: 2, pointerType: 'touch', button: 0, clientX: 200, clientY: 200 });
     expect(log).toContain('panEnd');   // 起捏合时平移被结束
+    detach(); hand.destroy(); host.remove();
+  });
+
+  test('startPan rAF 合帧：一帧内多次 pointermove 只应用一次，松手补终态不丢最后一帧', async () => {
+    const { host, card } = makeHost();
+    const { log, hand, detach } = setup(host);
+    hand.toggleHand();
+    firePointer(card, 'pointerdown', { pointerId: 1, pointerType: 'touch', button: 0, clientX: 100, clientY: 100 });
+    log.length = 0;
+    // 同一帧内 5 次高频 pointermove（模拟 120~240Hz 触控板）
+    for (let i = 1; i <= 5; i++) {
+      firePointer(window, 'pointermove', { pointerId: 1, clientX: 100 + i * 10, clientY: 100 + i * 5 });
+    }
+    expect(log.filter((l) => Array.isArray(l) && l[0] === 'setView')).toHaveLength(0);
+    await flushFrame();
+    const applied = log.filter((l) => Array.isArray(l) && l[0] === 'setView');
+    expect(applied).toHaveLength(1);
+    expect(applied[0]).toEqual(['setView', 50, 25]);   // 只取最新坐标
+    // 松手前又来一帧未及渲染的位移 → 松手立即补一次终态
+    log.length = 0;
+    firePointer(window, 'pointermove', { pointerId: 1, clientX: 180, clientY: 140 });
+    firePointer(window, 'pointerup', { pointerId: 1 });
+    expect(log.filter((l) => Array.isArray(l) && l[0] === 'setView')).toEqual([['setView', 80, 40]]);
+    expect(log).toContain('panEnd');
     detach(); hand.destroy(); host.remove();
   });
 });

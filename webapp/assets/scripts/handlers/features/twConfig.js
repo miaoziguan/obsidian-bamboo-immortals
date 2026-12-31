@@ -12,7 +12,15 @@
 // —— 内联单色 SVG 图标（stroke=currentColor，跟随按钮配色） ——
 export const ICON_LAYERS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/><path d="M3 17.5l9 5 9-5"/></svg>`;
 export const ICON_FONT = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M12 6v13"/></svg>`;
+// 头部图标族（素材市场 / 文件管理共用同一语言：viewBox 24、stroke 2、圆头圆角、currentColor）
+export const ICON_SHELF = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="5" height="12" rx="1.5"/><rect x="9.5" y="6" width="5" height="12" rx="1.5"/><rect x="16" y="6" width="5" height="12" rx="1.5"/></svg>`;
+export const ICON_REFRESH = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>`;
+export const ICON_CLOSE = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" x2="6" y1="6" y2="18"/><line x1="6" x2="18" y1="6" y2="18"/></svg>`;
 export const ICON_GRID = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>`;
+export const ICON_LIST = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>`;
+// 一键折叠全部系列：双箭头朝右（与 .bm-market-group-arrow 折叠态同语言）；
+// 全部已折叠时 CSS 旋转 90° 变朝下（展开全部），与组头箭头完全同源。
+export const ICON_COLLAPSE_ALL = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/><polyline points="3 6 9 12 3 18"/></svg>`;
 export const ICON_PRINT = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2"/><path d="M4 14h16"/><path d="M9 9V4h6v5"/></svg>`;
 export const ICON_X = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.875" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(0.8) translate(-12 -12)"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></g></svg>`;
 export const ICON_FONT_DOWN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5 8.4 4.5 12.8 19.5"/><path d="M5.7 13.8h5.4"/><path d="M17.3 7v7.2"/><path d="m14.7 14.2 2.6 2.8 2.6-2.8"/></svg>`;
@@ -160,6 +168,11 @@ if (typeof globalThis !== 'undefined') {
   globalThis.ICON_LAYERS = ICON_LAYERS;
   globalThis.ICON_FONT = ICON_FONT;
   globalThis.ICON_GRID = ICON_GRID;
+  globalThis.ICON_LIST = ICON_LIST;
+  globalThis.ICON_COLLAPSE_ALL = ICON_COLLAPSE_ALL;
+  globalThis.ICON_SHELF = ICON_SHELF;
+  globalThis.ICON_REFRESH = ICON_REFRESH;
+  globalThis.ICON_CLOSE = ICON_CLOSE;
   globalThis.ICON_PRINT = ICON_PRINT;
   globalThis.ICON_X = ICON_X;
   globalThis.ICON_FONT_DOWN = ICON_FONT_DOWN;

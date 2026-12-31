@@ -512,6 +512,27 @@
     animation-iteration-count: infinite;
 }
 
+/* 竹节：原先每根竹子逐节生成 9~15 个绝对定位 div（66 根 ≈ 700 个节点，面板从隐藏恢复
+   可见时要逐个参与布局与绘制）。改为 ::before 一条重复线性渐变画完：节距由 JS 写入
+   --node-gap（= 竹高 / (节数+1)），色值与 3px 节宽与原 div 完全一致。
+   用 ::before 而非 ::after：保持「竹节在竹叶之下」的原绘制顺序。 */
+.bamboo-inner::before {
+    content: '';
+    position: absolute;
+    left: -1px;
+    right: -1px;
+    top: var(--node-gap, 40px);
+    bottom: 0;
+    background-image: repeating-linear-gradient(
+        to bottom,
+        hsla(calc(var(--accent-hue) + -9), 26%, 26%, 0.2) 0,
+        hsla(calc(var(--accent-hue) + -9), 26%, 26%, 0.2) 3px,
+        transparent 3px,
+        transparent var(--node-gap, 40px)
+    );
+    pointer-events: none;
+}
+
 /* 远景竹 - 更多更密 */
 .bamboo-far .bamboo-stalk {
     width: 2px;
@@ -644,20 +665,24 @@
     );
 }
 
+/* 暗色竹身/竹叶的荧光：曾用逐元素 filter: drop-shadow（66 根竹 × (竹身 + 6~12 片叶) ≈ 600+
+   个滤镜元素，且都带无限 transform 动画 → 每帧重新栅格化；面板从隐藏恢复可见时集中
+   栅格化是展开侧栏卡顿的根因，实测去滤镜后卡顿从 ~500ms 降到 ~200ms）。改由 box-shadow
+   发光：竹身本就有 box-shadow 光晕（去掉多余 drop-shadow），竹叶用盒阴影近似，
+   不再需要提取 alpha 轮廓做模糊通道。 */
 :host(.dark) .bamboo-stalk {
     background: linear-gradient(90deg,
         rgba(var(--primary-rgb), 0.65),
         rgba(var(--primary-rgb), 0.95),
         rgba(var(--primary-rgb), 0.65));
     box-shadow: 0 0 20px rgba(var(--primary-rgb), 0.3), 0 0 40px rgba(var(--primary-rgb), 0.18);
-    filter: drop-shadow(0 0 10px rgba(var(--primary-rgb), 0.35));
 }
 
 :host(.dark) .bamboo-leaf-tip {
     background: linear-gradient(180deg,
         rgba(var(--primary-rgb), 0.8),
         rgba(var(--primary-rgb), 1));
-    filter: drop-shadow(0 0 5px rgba(var(--primary-rgb), 0.45));
+    box-shadow: 0 0 5px rgba(var(--primary-rgb), 0.45);
 }
 
 :host(.dark) .mountain-1, :host(.dark) .mountain-2, :host(.dark) .mountain-3 {
@@ -707,7 +732,8 @@
     background: linear-gradient(180deg,
         hsla(calc(var(--accent-hue) + -8), min(100%, calc(32% * var(--accent-saturation-scale, 1))), 51%, 0.65),
         hsla(calc(var(--accent-hue) + -8), min(100%, calc(36% * var(--accent-saturation-scale, 1))), 43%, 0.8));
-    filter: drop-shadow(0 0 8px hsla(calc(var(--accent-hue) + 0), min(100%, calc(48% * var(--accent-saturation-scale, 1))), calc(59% + var(--accent-lightness-offset)), 0.4));
+    /* drop-shadow → box-shadow：落叶全程带 transform 动画，滤镜会让每片叶子每帧重新栅格化 */
+    box-shadow: 0 0 8px hsla(calc(var(--accent-hue) + 0), min(100%, calc(48% * var(--accent-saturation-scale, 1))), calc(59% + var(--accent-lightness-offset)), 0.4);
 }
 
 

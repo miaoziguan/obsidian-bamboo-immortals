@@ -71,12 +71,16 @@ describe('思维子弹：节点拖拽 vs 捏合（对齐 Excalidraw，互斥）'
     expect(nodeEl.style.left).toBe('100px');
     expect(nodeEl.style.top).toBe('50px');
 
-    // 起始指（pid=1）移动：节点应跟随（除以 zoom=1：dx=100, dy=100）
+    // 起始指（pid=1）移动：视觉位置走 transform（left/top 不动，零布局重排）
     firePointer('pointermove', 1, 200, 150);
+    expect(nodeEl.style.left).toBe('100px');
+    expect(nodeEl.style.top).toBe('50px');
+    expect(nodeEl.style.transform).toBe('translate(100px, 100px)');
+
+    firePointer('pointerup', 1, 200, 150);   // 松手才提交 left/top 并清 transform
     expect(nodeEl.style.left).toBe('200px');
     expect(nodeEl.style.top).toBe('150px');
-
-    firePointer('pointerup', 1, 200, 150);   // 收尾，清掉 document 监听，避免污染后续用例
+    expect(nodeEl.style.transform).toBe('');
   });
 
   test('onPinchWillStart 取消进行中的节点拖拽（让位给捏合）', () => {
@@ -120,11 +124,13 @@ describe('思维子弹：节点拖拽 vs 捏合（对齐 Excalidraw，互斥）'
     MindmapFeature._beginMoveDrag.call(t, e, nodeEl);
 
     firePointer('pointermove', 1, 300, 250);   // 先把节点拖到 (300,250)
-    expect(nodeEl.style.left).toBe('300px');
+    expect(nodeEl.style.left).toBe('100px');                 // 拖动期只写 transform
+    expect(nodeEl.style.transform).toBe('translate(200px, 200px)');
 
     t._nodeDragCancel();   // 第二指落下 → 取消拖拽（让位捏合）
     expect(t._nodeDragCancel).toBeNull();                    // 已清理
-    expect(nodeEl.style.left).toBe('300px');                 // 停在拖到的位置，不回弹
+    expect(nodeEl.style.left).toBe('300px');                 // 终态提交到 left/top，不回弹
+    expect(nodeEl.style.transform).toBe('');
     expect(setPos).toHaveBeenCalled();
     // 【位置即数据】被打断的拖拽也必须把 DOM 终态落进模型，否则后续 _placeNode 会按旧坐标弹回
     expect(t._nodes[0]).toMatchObject({ x: 300, y: 250 });

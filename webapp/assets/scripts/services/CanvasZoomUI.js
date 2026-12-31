@@ -169,7 +169,9 @@ export const CanvasZoomUI = {
         '<button type="button" class="tw-zoom-btn" data-act="fit"  title="适应内容" aria-label="适应内容">⤢</button>')
       + '</div>'
       + '<div class="tw-zoom-group tw-zoom-group--canvas">'
-      + pack(docGroupsBtn, marketBtn, linkToggleBtn, orderBtn, bgBtn, snapBtn, snapObjBtn, floatBtn, lightBtn, searchBtn)
+      // 素材市场排在 canvas 组最末：它是便签档专属入口（ModeController 仅 ownsStickers 时露出），
+      // 于是便签档工具栏的最右一枚就是素材市场，其余档位隐藏不占位。
+      + pack(docGroupsBtn, linkToggleBtn, orderBtn, bgBtn, snapBtn, snapObjBtn, floatBtn, lightBtn, searchBtn, marketBtn)
       + '</div>';
     host.appendChild(bar);
 

@@ -20,6 +20,17 @@ function ruleOf(selector) {
 }
 
 describe('素材市场抽屉：固定宽度内的排版', () => {
+  test('抽屉铺满画布全高，且缩放条仍浮在其上（文件组列表共用同一骨架）', () => {
+    const drawer = ruleOf('.bm-market-drawer');
+    expect(drawer).toMatch(/position:\s*absolute/);
+    expect(drawer).toMatch(/top:\s*0\b/);
+    expect(drawer).toMatch(/bottom:\s*0\b/);
+    const dz = Number((drawer.match(/z-index:\s*(\d+)/) || [])[1]);
+    const bz = Number((ruleOf('.tw-zoom-bar').match(/z-index:\s*(\d+)/) || [])[1]);
+    expect(dz).toBeGreaterThan(30);   // 盖住画布卡片(20)与机身(30)
+    expect(dz).toBeLessThan(bz);      // 缩放条入口浮在抽屉之上，两抽屉可直接互切
+  });
+
   test('抽屉背景不透明：防止便签正文透上来叠成幽灵字', () => {
     const drawer = ruleOf('.bm-market-drawer');
     expect(drawer).toMatch(/background:\s*var\(--bamboo-popup-bg/);
@@ -100,5 +111,34 @@ describe('素材市场抽屉：固定宽度内的排版', () => {
     expect(ruleOf(':host(.dark) .bm-market-chip')).toBe('');
     expect(ruleOf(':host(.dark) .bm-market-chip.is-active')).toBe('');
     expect(CSS).not.toMatch(/:host\(\.dark\) \.bm-market-chip \+ \.bm-market-chip/);
+  });
+});
+
+describe('竖抽屉搜索框：与横版货架同一胶囊语言', () => {
+  test('胶囊容器 + 输入压过触控地板 + 清除钮改方钮', () => {
+    const bar = ruleOf('.bm-market-searchbar');
+    expect(bar).toMatch(/border-radius:\s*var\(--radius-pill\)/);
+    expect(bar).toMatch(/background:\s*var\(--card-bg\)/);
+    expect(bar).toMatch(/backdrop-filter:\s*blur\(6px\)/);
+    const input = ruleOf('.bm-market-search');
+    expect(input).toMatch(/min-height:\s*0/);
+    expect(input).toMatch(/min-width:\s*0/);
+    expect(input).not.toMatch(/rgba\(var\(--black-rgb\),\.02\)/);
+    const clear = ruleOf('.bm-market-search-clear');
+    expect(clear).toMatch(/border-radius:\s*var\(--radius-2xs\)/);
+    expect(clear).toMatch(/min-height:\s*0/);
+  });
+});
+
+describe('右侧抽屉头部：与横版货架/文件画廊同一胶囊头部', () => {
+  test('抽屉头部并入胶囊规则，按钮压过旧的 44/48px 圆钮', () => {
+    // 头部容器与标题并入胶囊头部规则
+    expect(CSS).toMatch(/\.tw-doc-gallery \.tw-doc-gallery-head,\s*\.bm-market-shelf \.bm-market-head,\s*\.bm-market-drawer \.bm-market-head\s*\{[^}]*min-height:\s*62px/);
+    expect(CSS).toMatch(/\.bm-market-shelf \.bm-market-head \.bm-market-title,\s*\.bm-market-drawer \.bm-market-head \.bm-market-title/);
+    // 抽屉工具组也是胶囊
+    expect(CSS).toMatch(/\.tw-doc-gallery-tools,\s*\.bm-market-shelf-right,\s*\.bm-market-drawer-tools\s*\{[^}]*height:\s*36px/);
+    // 抽屉按钮统一 24px 方钮、不透明
+    expect(CSS).toMatch(/\.bm-market-drawer \.bm-market-head button\s*\{[^}]*min-width:\s*24px[^}]*height:\s*24px/);
+    expect(CSS).toMatch(/\.bm-market-drawer \.bm-market-head \.bm-market-close,\s*\.bm-market-drawer \.bm-market-head \.bm-market-refresh,\s*\.bm-market-drawer \.bm-market-head \.bm-market-view-btn,\s*\.bm-market-drawer \.bm-market-head \.tw-doc-view-btn\s*\{[^}]*width:\s*24px; height:\s*24px[^}]*opacity:\s*1/);
   });
 });

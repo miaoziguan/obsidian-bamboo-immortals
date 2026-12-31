@@ -2511,19 +2511,53 @@
 /* ===== 便签模式·素材市场（右侧抽屉 + 素材卡 + 贴纸落卡）=====
    抽屉定位于 .scroll-typewriter-feature 右侧（黄区），展开时 translateX(0)。 */
 .bm-market-drawer {
-  /* 顶部让出工具行（缩放条 / 便签组名与窗口切换控件），抽屉整体矮一截，避免遮挡 */
-  position: absolute; top: 52px; right: 0; bottom: 0; width: 360px; max-width: 88%;
+  /* 铺满画布全高（文件组列表与素材市场共用此骨架）：顶部不再留 52px 底纹空带；
+     缩放条 z-index:40 浮在抽屉之上，抽屉 39 盖住画布层与机身(30)，两枚入口仍可直接互切。 */
+  position: absolute; top: 0; right: 0; bottom: 0; width: 360px; max-width: 88%;
   /* 必须不透明：--card-bg 在亮/暗主题都是 60% alpha，底下便签正文会透上来叠成「幽灵字」；
      --bamboo-popup-bg 是项目专为浮层准备的不透明 token（variables.css 注释同款用途）。 */
   background: var(--bamboo-popup-bg, #1b1b1b); color: var(--text-primary, #eee);
   border-left: 1px solid var(--border-light, rgba(255,255,255,.08));
   /* 不加投影：平铺贴合更干净；关闭态用 visibility 彻底隐藏，避免边缘/背景泄漏成一条「阴影」 */
   transform: translateX(101%); visibility: hidden;
-  transition: transform var(--duration-normal) ease, visibility var(--duration-normal) ease; z-index: 50;
+  transition: transform var(--duration-normal) ease, visibility var(--duration-normal) ease; z-index: 39;
   display: flex; flex-direction: column;
 }
 .bm-market-drawer.is-open { transform: translateX(0); visibility: visible; }
-.bm-market-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; padding: var(--space-10) var(--space-12); border-bottom: 1px solid var(--border-light, rgba(255,255,255,.08)); }
+
+/* ---- 工具栏对齐横向货架（素材市场横向视图；与右侧竖抽屉互为两态）----
+   覆盖式绝对定位而非 flex 流内占位：实测流内会让 .tw-canvas 从 top:0/height:603.7
+   被下推压扁成 top:144/height:459.7（触发 ResizeObserver 剔除重建、卡片跳动）。
+   定位贴齐层根内容区（与画廊同宽），头行 padding 与画廊完全一致，
+   头行中心(30.5px)与居中工具栏中心(31px)精确对齐；只覆盖上部一条，
+   画布几何完全不变，下方仍可拖落素材。面板透出底纹，卡片实底隔离。 */
+.bm-market-shelf {
+  display: none;
+  position: absolute;
+  top: 0;
+  left: clamp(var(--space-24), 7%, 56px);
+  right: clamp(var(--space-24), 7%, 56px);
+  height: 196px;
+  flex-direction: column;
+  background: transparent;
+  color: var(--text-primary, #eee);
+  /* 上下都不画结构线：透明底透出画布底纹，靠实底卡片与悬停太极滑轨暗示边界 */
+  z-index: 39;
+}
+.bm-market-shelf.is-open { display: flex; }
+/* 视图切换钮：▤ 下挂货架 / ☰ 竖排抽屉，与 .tw-doc-view-btn 同语义 */
+.bm-market-view-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; flex: 0 0 auto;
+  border: 1px solid transparent; border-radius: var(--radius-2xs);
+  background: transparent; color: inherit; cursor: pointer;
+  opacity: .6; font-size: var(--type-sm); line-height: 1;
+}
+.bm-market-view-btn:hover { opacity: 1; background: rgba(var(--primary-rgb), .08); }
+.bm-market-view-btn.is-on { opacity: 1; border-color: rgba(var(--primary-rgb), .4); color: var(--primary); }
+
+.bm-market-head {
+ flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; padding: var(--space-10) var(--space-12); border-bottom: 1px solid var(--border-light, rgba(255,255,255,.08)); }
 .bm-market-title { font: 600 14px/1.2 var(--font-family); letter-spacing: .06em; }
 /* 头部动作按钮（刷新 ⟳ / 关闭 ×）：与市场标题栏 .fab-panel-close / .fab-panel-action 完全同规格
    —— 无边框透明底、圆形触摸目标、悬停淡底；关闭按钮悬停旋转 90°，语义与市场一致。 */
@@ -2545,24 +2579,41 @@
 /* 搜索条：常驻在 head 与 body 之间（body 每次筛选重绘会整块替换 innerHTML，放里面必丢焦点）。
    结果数用 aria-live 播报，筛选/搜索后始终可见，避免「素材变少」被误读成数据丢失。 */
 .bm-market-searchbar {
-  flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-6);
-  padding: var(--space-10) var(--space-10) 0;
+  flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-4);
+  /* 与横版货架/工具栏同一胶囊语言：毛玻璃 pill 承载图标 + 输入 + 清除钮 */
+  margin: var(--space-8) var(--space-10) 0;
+  padding: 0 var(--space-8) 0 var(--space-10);
+  height: 32px;
+  border-radius: var(--radius-pill);
+  background: var(--card-bg);
+  border: 1px solid var(--border-light);
+  box-shadow: var(--shadow-card);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
 }
+.bm-market-searchbar .bm-market-search-icon { flex: 0 0 auto; color: var(--text-secondary); opacity: .8; display: block; }
 .bm-market-search {
-  flex: 1 1 auto; min-width: 0; box-sizing: border-box;
-  font: 400 var(--bm-type-fixed-13)/1.5 var(--font-family);
-  padding: var(--space-6) var(--space-8);
-  border: 1px solid rgba(var(--black-rgb),.14); border-radius: var(--radius-2xs);
-  background: rgba(var(--black-rgb),.02); color: var(--text-primary, #2b2b2b); outline: none;
+  flex: 1 1 auto; box-sizing: border-box;
+  border: 0; background: transparent; outline: none;
+  font: 400 var(--type-xs)/1.4 var(--font-family);
+  padding: 0; color: var(--text-primary);
+  /* 压过 base.css 全局触控热区地板（input min-height/min-width = var(--touch-target)=44px），
+     否则搜索框高 44px 会把 32px 胶囊撑破 */
+  min-height: 0; min-width: 0; height: 22px;
+  appearance: none; -webkit-appearance: none;
 }
-.bm-market-search::placeholder { color: rgba(var(--black-rgb),.38); }
-.bm-market-search:focus { border-color: var(--bamboo-primary, #7d9b6a); }
+.bm-market-search::placeholder { color: var(--text-secondary); opacity: .7; }
+.bm-market-search:focus { box-shadow: none; }
+/* 隐藏 Chromium 原生搜索清除钮，只保留自绘的 .bm-market-search-clear，避免双 × */
+.bm-market-search::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
 .bm-market-search-clear {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
-  width: 24px; height: 24px; border: 0; border-radius: 50%;
-  background: rgba(var(--black-rgb),.06); color: rgba(var(--black-rgb),.6);
-  font-size: var(--bm-type-fixed-13); line-height: 1; cursor: pointer;
+  width: 22px; height: 22px; min-width: 0; min-height: 0;
+  padding: 0; border: 0; border-radius: var(--radius-2xs);
+  background: transparent; color: var(--text-secondary);
+  font-size: var(--type-xs); line-height: 1; cursor: pointer;
 }
+.bm-market-search-clear:hover { background: rgba(var(--primary-rgb), .12); color: var(--text-primary); }
 .bm-market-search-clear[hidden] { display: none; }
 .bm-market-result-count {
   flex: 0 0 auto; font: 500 var(--bm-type-fixed-11)/1.4 var(--font-family);
@@ -2596,6 +2647,7 @@
 }
 .bm-market-chip {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--space-4);
+  flex: 0 0 auto; white-space: nowrap;
   min-height: 26px; padding: var(--space-3) var(--space-10); margin: 0;
   border: 0; border-radius: var(--radius-2xs);
   background: transparent; color: var(--text-secondary);
@@ -2898,3 +2950,627 @@
 
 /* 缩放条「素材市场」入口不再单独设常绿强调色：关闭时中性色、抽屉打开时由
    MaterialMarket._syncMarketButton 写 .active 走统一颜色语义。 */
+
+/* ---- 画布级文件组画廊（工具栏文件组入口默认形态；响应式网格，宽画布自然 5 列）----
+   与右侧列表抽屉互为两种视图；画廊占满画布区域，机身与工具栏始终可见。 */
+.tw-doc-gallery {
+  display: none;
+  /* 铺满整个层根（与 .tw-canvas 同一块画布区域），而不只是机身上方那一截：
+     绝对定位 inset:0 覆盖全屏，机身(.tw-beeper z-index:30)浮在其上保持可见；
+     同时建立定位层，压住底纹伪元素 .scroll-typewriter-feature::before(z-index:0)。 */
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  min-height: 0;
+  flex-direction: column;
+  /* 不另铺白底：透出画布原有的主题渐变与网格底纹，画廊只承载网格本身 */
+  background: transparent;
+  color: var(--text-primary);
+}
+.tw-doc-gallery.is-open { display: flex; }
+.tw-doc-gallery .tw-doc-gallery-head {
+  flex: 0 0 auto;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: var(--space-8) var(--space-12);
+  border-bottom: 1px solid var(--border-light);
+}
+.tw-doc-gallery-title { display: inline-flex; align-items: baseline; gap: var(--space-6); }
+.tw-doc-gallery-tools { display: inline-flex; align-items: center; gap: var(--space-4); }
+.tw-doc-head .tw-doc-gallery-tools { margin-left: auto; }
+.tw-doc-head .tw-doc-close { margin-left: 0; }
+.tw-doc-view-btn {
+  width: 28px; height: 28px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; background: transparent; color: inherit;
+  border-radius: var(--radius-2xs); cursor: pointer;
+  opacity: 0.6; font-size: var(--type-sm); line-height: 1;
+}
+.tw-doc-view-btn:hover { opacity: 1; background: rgba(var(--primary-rgb), 0.08); }
+.tw-doc-view-btn.is-on { opacity: 1; border-color: rgba(var(--primary-rgb), 0.4); color: var(--primary); }
+/* 画廊铺满全屏，但机身仍浮在底部：正文底部预留机身高度（由 JS 量出写到 --tw-gallery-beeper-h），
+   滚到末尾时最后一行卡片不会被机身盖住 */
+.tw-doc-gallery .tw-doc-gallery-body {
+  flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto;
+  padding: var(--space-12);
+  padding-bottom: calc(var(--space-12) + var(--tw-gallery-beeper-h, 0px));
+}
+.tw-doc-gallery-grid {
+  display: grid;
+  /* 固定 5 列（与画廊形态一致）：不随画布宽度增减列数，minmax(0,1fr) 防内容撑出横向滚动 */
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 16px;
+  min-width: 0;
+  align-content: start;
+}
+.tw-doc-card {
+  display: flex; flex-direction: column; overflow: hidden; min-width: 0;
+  border: 1px solid var(--border-light); border-radius: var(--radius-md, 12px);
+  /* 不透明实底：与画布网格底纹隔离，预览内容不被背景干扰 */
+  background: var(--surface-solid);
+  box-shadow: 0 6px 18px rgba(var(--deep-rgb), 0.08);
+  cursor: pointer;
+  transition: transform .16s ease, box-shadow .16s ease;
+}
+.tw-doc-card:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(var(--deep-rgb), 0.14); }
+.tw-doc-card.is-on { border: 2px solid var(--primary); }
+.tw-doc-thumb { position: relative; aspect-ratio: 16 / 11; overflow: hidden; background: var(--bm-gd-bg, var(--surface-solid)); border-bottom: 1px solid var(--border-light); }
+.tw-doc-thumb-svg { display: block; width: 100%; height: 100%; }
+/* 预览底色 6 档：色板唯一真源在此，JS 只存档位号（data-tier）。
+   同一主题色相派生 —— 档位 = 色相在 --accent-hue 附近按 ±12° 阶梯偏移 + 明度逐档加深，
+   换主题色相/明度/暗色时整屏自动跟随，不再在 JS 里另存一套 hex。
+   色相可被用户自选色（高/中/低）经 --bm-gd-user-h 覆写（见下方 .tw-doc-card[data-doc-color]）；
+   亮色饱和压到 34/38/22/30%（莫兰迪式克制）避免整屏发艳，明度阶梯保持原样。 */
+.tw-doc-thumb[data-tier], .tw-doc-thumb-svg[data-tier] {
+  --bm-gd-hue: var(--bm-gd-user-h, var(--bm-gd-h, var(--accent-hue)));
+  --bm-gd-bg: hsl(var(--bm-gd-hue), 34%, calc(92% - var(--bm-gd-t, 0) * 1%));
+  --bm-gd-card: hsl(var(--bm-gd-hue), 38%, calc(99% - var(--bm-gd-t, 0) * 1%));
+  --bm-gd-ink: hsl(var(--bm-gd-hue), 22%, calc(80% - var(--bm-gd-t, 0) * 1%));
+  --bm-gd-line: hsl(var(--bm-gd-hue), 30%, 62%);
+}
+:host(.dark) .tw-doc-thumb[data-tier], :host(.dark) .tw-doc-thumb-svg[data-tier] {
+  --bm-gd-bg: hsl(var(--bm-gd-hue), 24%, calc(26% - var(--bm-gd-t, 0) * 1.4%));
+  --bm-gd-card: hsl(var(--bm-gd-hue), 26%, calc(34% - var(--bm-gd-t, 0) * 1.4%));
+  --bm-gd-ink: hsl(var(--bm-gd-hue), 22%, calc(48% - var(--bm-gd-t, 0) * 1.4%));
+  --bm-gd-line: hsl(var(--bm-gd-hue), 34%, 52%);
+}
+/* 用户自选色：高/中/低三档（色相呼应目标优先级三色：朱砂红 / 鎏金 / 竹青主题色），
+   只覆写色相、沿用同一套克制饱和与明度阶梯，保证与主题派生档同一质感。 */
+.tw-doc-card[data-doc-color="high"] { --bm-gd-user-h: 6; }
+.tw-doc-card[data-doc-color="medium"] { --bm-gd-user-h: 46; }
+.tw-doc-card[data-doc-color="low"] { --bm-gd-user-h: var(--accent-hue); }
+/* 卡片常驻三色快捷点：永远可见（不需要悬停），点选着色、再点取消；选中态带同色描环 */
+.tw-doc-colors {
+  position: absolute; top: 6px; right: 6px; z-index: 2;
+  display: inline-flex; align-items: center; gap: 1px;
+  padding: 2px 3px; border-radius: var(--radius-pill);
+  background: rgba(var(--white-rgb), 0.72);
+  box-shadow: 0 1px 4px rgba(var(--deep-rgb), 0.12);
+  backdrop-filter: blur(6px);
+}
+:host(.dark) .tw-doc-colors { background: rgba(20, 30, 22, 0.55); }
+.tw-doc-color-btn {
+  position: relative; width: 14px; height: 14px;
+  min-width: 0; min-height: 0; padding: 0; margin: 0;
+  border: 0; background: transparent; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.tw-doc-color-btn.is-high { --bm-dc: var(--cinnabar); }
+.tw-doc-color-btn.is-medium { --bm-dc: var(--gold); }
+.tw-doc-color-btn.is-low { --bm-dc: var(--bm-primary); }
+.tw-doc-color-btn::before {
+  content: ''; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--bm-dc);
+  opacity: .5; transition: transform .12s ease, opacity .12s ease, box-shadow .12s ease;
+}
+.tw-doc-color-btn:hover::before, .tw-doc-color-btn:focus-visible::before { opacity: 1; transform: scale(1.15); }
+.tw-doc-color-btn.is-on::before {
+  opacity: 1; transform: scale(1.2);
+  box-shadow: 0 0 0 2px var(--surface-solid), 0 0 0 3.5px var(--bm-dc);
+}
+.tw-doc-color-btn:focus-visible { outline: none; }
+.tw-doc-thumb[data-tier="1"], .tw-doc-thumb-svg[data-tier="1"] { --bm-gd-h: calc(var(--accent-hue) - 30); --bm-gd-t: 0; }
+.tw-doc-thumb[data-tier="2"], .tw-doc-thumb-svg[data-tier="2"] { --bm-gd-h: calc(var(--accent-hue) - 18); --bm-gd-t: 1; }
+.tw-doc-thumb[data-tier="3"], .tw-doc-thumb-svg[data-tier="3"] { --bm-gd-h: calc(var(--accent-hue) - 6);  --bm-gd-t: 2; }
+.tw-doc-thumb[data-tier="4"], .tw-doc-thumb-svg[data-tier="4"] { --bm-gd-h: calc(var(--accent-hue) + 6);  --bm-gd-t: 3; }
+.tw-doc-thumb[data-tier="5"], .tw-doc-thumb-svg[data-tier="5"] { --bm-gd-h: calc(var(--accent-hue) + 18); --bm-gd-t: 4; }
+.tw-doc-thumb[data-tier="6"], .tw-doc-thumb-svg[data-tier="6"] { --bm-gd-h: calc(var(--accent-hue) + 30); --bm-gd-t: 5; }
+.tw-doc-thumb-bg { fill: var(--bm-gd-bg); }
+.tw-doc-thumb-card { fill: var(--bm-gd-card); stroke: var(--bm-gd-line); }
+.tw-doc-thumb-line { stroke: var(--bm-gd-line); }
+.tw-doc-thumb-ink { fill: var(--bm-gd-ink); }
+.tw-doc-card-meta {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: var(--space-6) var(--space-8);
+  position: relative;
+}
+.tw-doc-card-name {
+  border: none; background: transparent; color: inherit; text-align: left;
+  font-size: var(--type-sm); font-weight: 600; padding: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tw-doc-card-time { font-size: var(--type-mini); opacity: 0.6; }
+.tw-doc-card-acts { position: absolute; right: var(--space-6); bottom: var(--space-5); display: inline-flex; }
+.tw-doc-card .tw-doc-edit, .tw-doc-card .tw-doc-del { opacity: 0; transition: opacity .14s ease; }
+.tw-doc-card:hover .tw-doc-edit, .tw-doc-card:hover .tw-doc-del,
+.tw-doc-card.is-on .tw-doc-edit, .tw-doc-card.is-on .tw-doc-del { opacity: 0.5; }
+.tw-doc-card-new {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--space-4); min-height: 180px; aspect-ratio: 16 / 11;
+  border: 2px dashed var(--border-light); border-radius: var(--radius-md, 12px);
+  background: transparent; color: var(--text-secondary, inherit); opacity: 0.7;
+  cursor: pointer;
+}
+.tw-doc-card-new:hover { opacity: 1; border-color: var(--primary); color: var(--primary); }
+.tw-doc-card-new-plus { font-size: var(--type-2xl); line-height: 1; }
+.tw-doc-card-new-label { font-size: var(--type-mini); }
+
+/* ---- 下挂横向货架内部：扁平单排，禁止纵向堆叠与竖向滚动 ----
+   所有素材排在同一条水平带上，只横向滚动；系列名作为竖排分隔标签嵌在带内，
+   不另起行。与右侧竖抽屉共享 .market-card 卡片 HTML 与事件绑定。 */
+/* 头行 padding 与 .tw-doc-gallery-head 完全一致：与居中工具栏同一水平线 */
+.bm-market-shelf .bm-market-head {
+  flex: 0 0 auto; align-items: center; justify-content: space-between;
+  padding: var(--space-8) var(--space-12);
+  border-bottom: none;   /* 去掉头部下沿结构线（抽屉骨架遗留） */
+}
+.bm-market-shelf-left, .bm-market-shelf-right { display: flex; align-items: center; }
+.bm-market-shelf-left { flex: 0 1 auto; min-width: 0; gap: var(--space-8); }
+.bm-market-shelf-right { flex: 0 0 auto; gap: var(--space-4); }
+.bm-market-shelf .bm-market-head .bm-market-title { flex: 0 0 auto; font-size: var(--bm-type-fixed-13); }
+.bm-market-shelf .bm-market-searchbar { flex: 0 1 240px; min-width: 0; padding: 0; }
+.bm-market-shelf .bm-market-filterbar {
+  flex: 0 1 auto; min-width: 0; overflow-x: auto; padding: 0;
+  scrollbar-width: none; -ms-overflow-style: none;
+}
+.bm-market-shelf .bm-market-filterbar::-webkit-scrollbar { display: none; }
+.bm-market-shelf .bm-market-filterbar .bm-market-filters { flex-wrap: nowrap; width: max-content; }
+.bm-market-shelf .bm-market-body {
+  flex: 1 1 auto; min-height: 0;
+  display: flex; flex-direction: column;
+  /* 不能 hidden：26px 太极珠骑在 2px 细线上会上下溢出细槽，
+     hidden 会被容器底边线切掉小半截；横向溢出由内部轨道自行收敛 */
+  overflow: visible;
+  padding: 0 var(--space-10) var(--space-6);
+}
+.bm-market-shelf .market-list {
+  display: flex; flex-direction: row; align-items: stretch;
+  flex: 1 1 auto; min-height: 0;
+  gap: var(--space-8);
+  overflow-x: auto; overflow-y: hidden;
+  /* 隔离轨道内数千个 SVG 节点的布局与绘制，画布动画时不牵连整条货架重绘；
+     26px 太极珠是 .market-list 的兄弟节点，不受 paint 包含裁剪 */
+  contain: layout paint;
+  padding: 0 0 var(--space-4);
+  /* 滚动条隐藏、卡片区不再响应拖动平移：翻动统一走下方专用滑杆 */
+  scrollbar-width: none; -ms-overflow-style: none;
+  cursor: default; user-select: none;
+}
+.bm-market-shelf .market-list::-webkit-scrollbar { display: none; }
+/* 底部细滑杆：滑块长度按「可视/总宽」缩放；命中区唯一，不与画布贴纸抢手势 */
+.bm-market-shelf-scrubber {
+  flex: 0 0 2px; position: relative; margin-top: var(--space-6);
+  border-radius: var(--radius-pill);
+  background: rgba(var(--black-rgb), .10);
+  cursor: pointer; touch-action: none;
+  /* 平时隐身，仅悬停素材市场 / 键盘聚焦 / 拖动中显形 */
+  opacity: 0; pointer-events: none;
+  transition: opacity var(--duration-fast);
+}
+/* 透明外扩命中区：太极珠略伸出货架底边，移到珠子上时不能因离开 shelf:hover 而消失 */
+.bm-market-shelf-scrubber::before {
+  content: ''; position: absolute; left: 0; right: 0; top: -14px; bottom: -14px;
+}
+.bm-market-shelf:hover .bm-market-shelf-scrubber:not(.is-idle),
+.bm-market-shelf-scrubber:focus-visible:not(.is-idle),
+.bm-market-shelf-scrubber.is-dragging:not(.is-idle) {
+  opacity: 1; pointer-events: auto;
+}
+:host(.dark) .bm-market-shelf-scrubber { background: rgba(var(--white-rgb), .12); }
+.bm-market-shelf-scrubber.is-idle { opacity: 0; pointer-events: none; }
+/* 发丝滑轨 + 玉质半球太极钮：26px 珠身继承 76px 大太极印的凸面材质（偏心柔光、
+   底缘渐深、极轻釉口、下沿内收 + 贴槽短投影），太极 SVG 缩到 16px 嵌在珠面中央，
+   像嵌玉而非平面贴片。行程仍固定 26px（JS 几何与测试锁定），命中区/悬停显隐不变。 */
+.bm-market-shelf-scrub-thumb {
+  position: absolute; top: -12px; left: 0;
+  width: 26px; height: 26px; border-radius: 50%;
+  box-sizing: border-box;
+  display: flex; align-items: center; justify-content: center;
+  /* 亮色玉珠边缘与 76px 大印同步轻化：玉白釉口 + 减淡投影，轮廓对比仍由渐层外缘承担 */
+  background: radial-gradient(120% 120% at 38% 22%,
+    rgb(var(--jade-cream-rgb)) 0%,
+    rgba(var(--bm-primary-rgb), 0.14) 46%,
+    rgba(var(--bamboo-deep-rgb), 0.28) 82%,
+    rgba(var(--bamboo-deep-rgb), 0.64) 100%);
+  border: 1px solid rgba(var(--white-rgb), 0.65);
+  box-shadow:
+    0 1px 1px rgba(var(--bamboo-deep-rgb), 0.07),
+    0 2px 3px rgba(var(--bamboo-deep-rgb), 0.08),
+    0 4px 8px rgba(var(--bamboo-deep-rgb), 0.05),
+    inset 0 1px 1px rgba(var(--white-rgb), 0.85),
+    inset 0 -2px 4px rgba(var(--bamboo-deep-rgb), 0.08);
+  transition: top var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
+}
+:host(.dark) .bm-market-shelf-scrub-thumb {
+  /* 暗色高光与大太极印完全同源（120% 120% at 38% 22%），贴槽短影 + 外扩影两层 */
+  background: radial-gradient(120% 120% at 38% 22%,
+    rgba(var(--white-rgb), 0.96) 0%,
+    rgba(var(--jade-cream-rgb), 0.92) 42%,
+    rgba(var(--bm-primary-rgb), 0.36) 100%);
+  border: 1px solid rgba(var(--white-rgb), 0.45);
+  box-shadow:
+    inset 0 1px 2px rgba(var(--white-rgb), 0.9),
+    inset 0 -2px 4px rgba(var(--bamboo-deep-rgb), 0.28),
+    0 1px 2px rgba(var(--black-rgb), 0.20),
+    0 2px 6px rgba(var(--black-rgb), 0.32);
+}
+.bm-market-shelf-scrub-thumb svg { width: 16px; height: 16px; display: block; }
+.bm-market-shelf-scrubber:hover { background: rgba(var(--black-rgb), .16); }
+:host(.dark) .bm-market-shelf-scrubber:hover { background: rgba(var(--white-rgb), .18); }
+/* 悬停微抬 1px + 投影抬升；拖动时轻压 1px + 投影收缩，对齐机身按键拟物反馈。
+   用 top 而非 transform：JS 的 translateX 独占 thumb 的 transform，覆写会打乱行程。 */
+.bm-market-shelf-scrubber:hover .bm-market-shelf-scrub-thumb,
+.bm-market-shelf-scrubber:focus-visible .bm-market-shelf-scrub-thumb { top: -13px; }
+.bm-market-shelf-scrubber:hover .bm-market-shelf-scrub-thumb {
+  box-shadow:
+    0 2px 3px rgba(var(--bamboo-deep-rgb), 0.06),
+    0 4px 6px rgba(var(--bamboo-deep-rgb), 0.06),
+    0 8px 12px rgba(var(--bamboo-deep-rgb), 0.04),
+    inset 0 1px 1px rgba(var(--white-rgb), 0.95),
+    inset 0 -2px 4px rgba(var(--bamboo-deep-rgb), 0.09);
+}
+:host(.dark) .bm-market-shelf-scrubber:hover .bm-market-shelf-scrub-thumb {
+  box-shadow:
+    inset 0 1px 2px rgba(var(--white-rgb), 0.95),
+    inset 0 -2px 4px rgba(var(--bamboo-deep-rgb), 0.28),
+    0 3px 8px rgba(var(--bm-primary-rgb), 0.40);
+}
+.bm-market-shelf-scrubber.is-dragging .bm-market-shelf-scrub-thumb { top: -11px; }
+.bm-market-shelf-scrubber.is-dragging .bm-market-shelf-scrub-thumb {
+  box-shadow:
+    0 1px 1px rgba(var(--bamboo-deep-rgb), 0.08),
+    inset 0 1px 1px rgba(var(--white-rgb), 0.80),
+    inset 0 -1px 3px rgba(var(--bamboo-deep-rgb), 0.11);
+}
+:host(.dark) .bm-market-shelf-scrubber.is-dragging .bm-market-shelf-scrub-thumb {
+  box-shadow:
+    inset 0 1px 1px rgba(var(--white-rgb), 0.85),
+    inset 0 -1px 3px rgba(var(--bamboo-deep-rgb), 0.24),
+    0 1px 3px rgba(var(--black-rgb), 0.28);
+}
+/* 系列分隔标签：文字竖排（writing-mode: vertical-rl），与卡片同高、只占窄列 */
+/* 竖排系列名按钮：与抽屉 .bm-market-group-head 同口径，点击收起/展开本系列卡片，
+   折叠时只留常驻按钮以便再次展开 */
+.bm-shelf-series {
+  flex: 0 0 28px; display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+  height: 100%; min-height: 0; gap: 2px;
+  /* 顶对齐：与卡片缩略图顶边齐平，长短系列名从同一水平线起排 */
+  border: 0; border-right: 1px solid var(--border-light); border-radius: 0;
+  padding: var(--space-6) 0 0;
+  background: transparent;
+  color: var(--text-secondary, rgba(255,255,255,.6));
+  cursor: pointer;
+  transition: background var(--duration-fast) ease, opacity var(--duration-fast) ease;
+}
+.bm-shelf-series:hover { background: rgba(var(--black-rgb), .045); }
+:host(.dark) .bm-shelf-series:hover { background: rgba(var(--white-rgb), .06); }
+.bm-shelf-series:focus-visible { outline: 2px solid rgb(var(--primary-rgb)); outline-offset: -2px; }
+.bm-shelf-series[aria-disabled="true"], .bm-shelf-series[aria-disabled="true"]:hover {
+  cursor: default; background: transparent;
+}
+.bm-shelf-series.is-collapsed { opacity: .75; }
+.bm-shelf-series.is-collapsed .bm-market-group-arrow { transform: rotate(0); }
+/* 卡片容器：display:contents 保持扁平单排视觉，折叠时整组 display:none，
+   点击系列名无需重建轨道 innerHTML / 重新解析内联 SVG */
+.bm-shelf-series-items { display: contents; }
+.bm-shelf-series-items.is-collapsed { display: none; }
+.bm-shelf-series .bm-market-group-arrow { flex: 0 0 auto; margin-top: 2px; }
+/* 与抽屉组头同口径：系列名（竖排）+ 组内数量 */
+.bm-shelf-series-name {
+  writing-mode: vertical-rl; text-orientation: upright;
+  font: 600 var(--bm-type-fixed-11)/1.2 var(--font-family);
+  letter-spacing: .08em; white-space: nowrap; user-select: none;
+  /* 长系列名在固定槽位内省略并留出上下呼吸位（扣掉计数+箭头+间距+8px），
+     不撑满整条货架、不顶掉下方的计数与箭头 */
+  flex: 0 1 auto; min-height: 0;
+  max-height: calc(100% - 30px);
+  overflow: hidden; text-overflow: ellipsis;
+}
+.bm-shelf-series-count {
+  flex: 0 0 auto;
+  font: 500 var(--bm-type-fixed-11)/1.2 var(--font-family);
+  font-variant-numeric: tabular-nums;
+  opacity: .8; user-select: none;
+}
+/* 素材卡横版（去框 · 按素材自身形态展示）：
+   贴纸 —— 无白卡无边框，高度统一 88px、宽度随预览原始宽高比（浏览器按 viewBox 自动算，
+   不再塞进正方形框里留白）；带画布同款轻投影。
+   皮肤 —— 同样是整张纸的原始宽高比（不再垫方块底/描边）。
+   名称列在货架隐藏（预览已直观），操作钮跟在预览后贴底。 */
+.bm-market-shelf .bm-market-body .market-card {
+  flex: 0 0 auto; width: auto; height: 100%;
+  position: relative; overflow: visible;
+  flex-direction: row; align-items: flex-start; gap: var(--space-8);
+  padding: var(--space-6);
+  /* 去框：不再垫白底/描边/圆角，贴纸直接浮在画布底纹上 */
+  background: transparent;
+  border: 0; border-radius: 0;
+  cursor: default;
+}
+/* 所有素材统一：高度统一 88px、宽度随预览原始宽高比（img/svg 按 viewBox 出 intrinsic ratio）。
+   不再给皮肤垫白/深色方块底与描边 —— 皮肤预览本就是整张纸（自带底纹），垫底在暗色下会变成
+   一块近黑方块（--surface-solid 暗色是 #1c2a1e）。上限 200px 防超宽条幅撑满。 */
+.bm-market-shelf .bm-market-thumb {
+  flex: 0 0 auto; cursor: grab;
+  width: auto; max-width: 200px; height: 88px;
+  /* 必须清掉基础规则的 aspect-ratio:1 —— 否则宽度会被拉回 88（正方形），比例失效 */
+  aspect-ratio: auto;
+  background: transparent; border: 0; border-radius: 0; overflow: visible;
+}
+.bm-market-shelf .bm-market-thumb svg,
+.bm-market-shelf .bm-market-thumb-img {
+  width: auto; height: 100%; max-width: 200px; display: block;
+  object-fit: contain;
+}
+/* 暗色：抽屉的通用规则 :host(.dark) .bm-market-thumb 会垫一层淡底（0,3,0），
+   货架里必须显式覆写成透明，否则缩略图背后多出一块浅色方块 */
+:host(.dark) .bm-market-shelf .bm-market-thumb { background: transparent; }
+/* 货架贴纸缩略图统一不加 filter:drop-shadow：101 张内联 SVG 预览里约半数为贴纸，
+   画布动画时逐帧重栅格化滤镜会明显抬高主线程绘制耗时（实测去掉后 TaskDuration 降约 39%）。
+   预览本身已带色彩与轮廓，与纸样缩略图保持同一「去框」语言。 */
+/* 横向货架：预览已足够直观，隐藏名称/作者/徽章/提示整列（系列名仍在轨道分隔标签里保留）；
+   操作钮改为跟在预览后、贴卡片底部（流内右下角），不再叠压预览图。 */
+.bm-market-shelf .bm-market-body .market-card-main { display: none; }
+/* 操作钮常驻卡片右下角（20px 小方钮）：与预览并列、垂直贴底；多按钮（可更新）时竖排 */
+.bm-market-shelf .bm-market-body .market-card-actions {
+  position: static; align-self: flex-end;
+  flex-direction: column; gap: var(--space-4); margin: 0;
+}
+.bm-market-shelf .bm-market-body .market-btn {
+  width: 20px; height: 20px; min-width: 0; min-height: 0;
+  border-radius: var(--radius-2xs);
+  box-shadow: none;
+}
+.bm-market-shelf .bm-market-body .market-btn svg { width: 12px; height: 12px; }
+
+/* ===== 顶部工具栏同款胶囊体系：横版素材市场 / 文件画廊头部统一 =====
+   与 .tw-zoom-bar 共用毛玻璃胶囊、24px 圆角方钮、仅用颜色表达开启态、
+   tabular-nums 计数；告别抽屉时代的裸文字 / 44px 圆钮 / 实心绿 chip / 结构线。 */
+.tw-doc-gallery .tw-doc-gallery-head,
+.bm-market-shelf .bm-market-head,
+.bm-market-drawer .bm-market-head {
+  flex: 0 0 auto;
+  display: flex; align-items: center; justify-content: space-between;
+  min-height: 62px;
+  padding: 14px var(--space-10);
+  border-bottom: none;
+  background: transparent;
+}
+.tw-doc-gallery-title,
+.tw-doc-gallery-tools,
+.bm-market-shelf-right,
+.bm-market-drawer-tools {
+  display: inline-flex; align-items: center; gap: var(--space-4);
+  height: 36px; padding: var(--space-4) var(--space-8);
+  border-radius: var(--radius-pill);
+  background: var(--card-bg);
+  border: 1px solid var(--border-light);
+  box-shadow: var(--shadow-card);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+/* 左侧：标题 + 独立筛选按钮 + 搜索键，不再包进胶囊、不与搜索混在一起 */
+.bm-market-shelf-left {
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  height: 36px;
+}
+.bm-market-shelf-left .bm-market-title {
+  padding: 0 var(--space-6) 0 0;
+}
+/* 筛选按钮独立成键：去掉分段轨道的底与描边，每枚 chip 自己就是按钮 */
+.bm-market-shelf .bm-market-filterbar {
+  overflow: visible; padding: 0;
+  scrollbar-width: none; -ms-overflow-style: none;
+}
+.bm-market-shelf .bm-market-filterbar::-webkit-scrollbar { display: none; }
+.bm-market-shelf .bm-market-filterbar .bm-market-filters {
+  padding: 0; margin: 0;
+  background: transparent; border: 0; border-radius: 0;
+  gap: var(--space-2);
+}
+.tw-doc-gallery-head button,
+.bm-market-shelf .bm-market-head button,
+.bm-market-drawer .bm-market-head button {
+  min-width: 24px; min-height: 24px; width: auto; height: 24px;
+  padding: 2px; border: 0; border-radius: var(--radius-2xs);
+  background: transparent; color: var(--text-secondary);
+  font-size: var(--type-sm); line-height: 1; opacity: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+  box-sizing: border-box; cursor: pointer;
+  transition: background-color var(--duration-instant) ease, color var(--duration-instant) ease, transform var(--duration-instant) ease;
+}
+.tw-doc-gallery-head button:hover,
+.bm-market-shelf .bm-market-head button:hover,
+.bm-market-drawer .bm-market-head button:hover { background: rgba(var(--primary-rgb), .10); color: var(--text-primary); }
+.tw-doc-gallery-head button:active,
+.bm-market-shelf .bm-market-head button:active,
+.bm-market-drawer .bm-market-head button:active { transform: scale(0.92); }
+.tw-doc-gallery-head button.is-on,
+.bm-market-shelf .bm-market-head button.is-on,
+.bm-market-shelf .bm-market-head button.active,
+.bm-market-drawer .bm-market-head button.is-on,
+.bm-market-drawer .bm-market-head button.active {
+  background: transparent; border-color: transparent;
+  color: rgb(var(--primary-rgb));
+}
+/* 抽屉里的关闭/刷新沿用 .bm-market-close / .bm-market-refresh 的旧 44px 圆钮与旋转，
+   这里按同优先级(三·二)显式覆盖成统一 24px 方钮（旧规则是 .bm-market-close 单类，特异性更低） */
+.bm-market-drawer .bm-market-head .bm-market-close,
+.bm-market-drawer .bm-market-head .bm-market-refresh,
+.bm-market-drawer .bm-market-head .bm-market-view-btn,
+.bm-market-drawer .bm-market-head .tw-doc-view-btn {
+  width: 24px; height: 24px;
+  min-width: 24px; min-height: 24px; padding: 2px;
+  border: 0; border-radius: var(--radius-2xs);
+  background: transparent; color: var(--text-secondary);
+  opacity: 1; font-size: var(--type-sm); line-height: 1;
+}
+.bm-market-drawer .bm-market-head .bm-market-close:hover { transform: none; background: rgba(var(--primary-rgb), .10); color: var(--text-primary); }
+.bm-market-drawer .bm-market-head .bm-market-refresh:hover { background: rgba(var(--primary-rgb), .10); color: var(--text-primary); }
+.bm-market-drawer .bm-market-head .bm-market-view-btn.is-on,
+.bm-market-drawer .bm-market-head .tw-doc-view-btn.is-on {
+  background: transparent; border-color: transparent; color: rgb(var(--primary-rgb)); opacity: 1;
+}
+.bm-market-shelf .bm-market-head .bm-market-refresh { margin-left: 0; }
+.bm-market-shelf .bm-market-head .bm-market-refresh svg { width: 16px; height: 16px; }
+/* 一键展开/折叠全部系列：双箭头与组头箭头同语言（朝右=折叠全部，旋转 90° 朝下=展开全部） */
+.bm-market-collapse-all svg { width: 16px; height: 16px; display: block; transition: transform var(--duration-fast) ease; }
+.bm-market-collapse-all.is-all-collapsed svg { transform: rotate(90deg); }
+.bm-market-collapse-all:disabled { opacity: .35; cursor: default; }
+.bm-market-collapse-all:disabled:hover { background: transparent; color: var(--text-secondary); }
+.tw-doc-gallery-title .bm-market-title,
+.bm-market-shelf .bm-market-head .bm-market-title,
+.bm-market-drawer .bm-market-head .bm-market-title {
+  font-size: var(--type-xs); font-weight: 600; letter-spacing: 0;
+  color: var(--text-secondary); line-height: 1;
+}
+.tw-doc-count,
+.bm-market-shelf .bm-market-result-count {
+  font-size: var(--type-xs); font-variant-numeric: tabular-nums;
+  color: var(--text-secondary); opacity: 0.72;
+}
+.bm-market-shelf .bm-market-searchbar { flex: 0 1 auto; }
+.bm-market-shelf .bm-market-search {
+  border: 0; background: transparent;
+  font-size: var(--type-xs); padding: 2px var(--space-4);
+  width: 168px; min-width: 0;
+}
+/* 胶囊内搜索框聚焦不套全局绿色 box-shadow 焦点框，保持胶囊一体感 */
+.bm-market-shelf .bm-market-search:focus,
+.bm-market-shelf .bm-market-search:focus-visible {
+  outline: none; box-shadow: none; border-color: transparent;
+}
+/* 筛选按钮独立成键：每枚 chip 自带一枚小胶囊，与工具栏同一套毛玻璃材质
+   （选择器要压过 .bm-market-shelf .bm-market-head button 的通用 24px 方钮规则） */
+.bm-market-shelf .bm-market-head .bm-market-filterbar .bm-market-chip {
+  height: 30px; min-height: 30px; min-width: 0; width: auto; padding: 0 var(--space-10);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-light);
+  background: var(--card-bg);
+  box-shadow: var(--shadow-card);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: var(--text-secondary);
+  font: 500 var(--type-xs)/1 var(--font-family);
+}
+.bm-market-shelf .bm-market-head .bm-market-filterbar .bm-market-chip:hover {
+  background: rgba(var(--primary-rgb), .12); color: var(--text-primary);
+}
+/* 激活态照搬工具栏：只用主题色表达开启，不填底、不改描边（胶囊外观与未选中一致） */
+.bm-market-shelf .bm-market-head .bm-market-filterbar .bm-market-chip.is-active {
+  background: var(--card-bg);
+  border-color: var(--border-light);
+  color: rgb(var(--primary-rgb));
+  font-weight: 600; box-shadow: none;
+}
+.bm-market-shelf .bm-market-chip-count {
+  font: inherit; font-variant-numeric: tabular-nums; opacity: 0.7;
+}
+
+/* 横版左胶囊：搜索按需展开，平时只留标题 + chips + ⌕；「全部 N」已含总数，不重复显示结果数 */
+.bm-market-shelf .bm-market-searchbar,
+.bm-market-shelf .bm-market-result-count { display: none; }
+.bm-market-shelf-left.is-searching .bm-market-searchbar {
+  display: flex; align-items: center; gap: var(--space-4);
+  height: 30px; padding: 0 var(--space-8) 0 var(--space-10);
+  /* 与筛选 chip / 搜索键 / 工具栏同一套胶囊语言：毛玻璃 pill */
+  border-radius: var(--radius-pill);
+  background: var(--card-bg);
+  border: 1px solid var(--border-light);
+  box-shadow: var(--shadow-card);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.bm-market-shelf .bm-market-search-icon {
+  flex: 0 0 auto; color: var(--text-secondary); opacity: .8; display: block;
+}
+.bm-market-shelf .bm-market-searchbar .bm-market-search {
+  border: 0; background: transparent;
+  font-size: var(--type-xs); line-height: 1.4;
+  padding: 0; width: 176px;
+  /* 压过 base.css 全局触控热区地板（input 的 min-height: var(--touch-target)=44px），
+     否则输入框高 44px 会把 30px 的胶囊撑破 */
+  min-width: 0; min-height: 0; height: 22px;
+  color: var(--text-primary);
+  appearance: none; -webkit-appearance: none;
+}
+.bm-market-shelf .bm-market-searchbar .bm-market-search::placeholder { color: var(--text-secondary); opacity: .7; }
+.bm-market-shelf .bm-market-searchbar .bm-market-result-count {
+  font-size: var(--type-xs); font-variant-numeric: tabular-nums;
+  color: var(--text-secondary); opacity: .8; white-space: nowrap;
+}
+.bm-market-shelf-left.is-searching .bm-market-filterbar { display: none; }
+.bm-market-shelf-left.is-searching .bm-market-result-count { display: inline; }
+.bm-market-shelf-left.is-searching .bm-market-search-toggle { color: rgb(var(--primary-rgb)); }
+
+/* 搜索键与其展开后的输入框也各自独立成小胶囊，与筛选按钮同一材质、同一高度 */
+.bm-market-shelf .bm-market-head .bm-market-search-toggle {
+  width: 30px; height: 30px; min-width: 30px; min-height: 30px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-light);
+  background: var(--card-bg);
+  box-shadow: var(--shadow-card);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: var(--text-secondary);
+}
+.bm-market-shelf .bm-market-head .bm-market-search-toggle svg { width: 18px; height: 18px; display: block; }
+.bm-market-shelf .bm-market-head .bm-market-search-toggle:hover {
+  background: rgba(var(--primary-rgb), .12); color: var(--text-primary);
+}
+.bm-market-shelf-left.is-searching .bm-market-search-toggle {
+  color: rgb(var(--primary-rgb));
+  border-color: rgba(var(--primary-rgb), .45);
+}
+
+
+/* 展开态搜索框内的清除钮：与工具栏方钮同语言（透明底、hover 淡绿、24px 方角） */
+.bm-market-shelf .bm-market-searchbar .bm-market-search-clear {
+  width: 22px; height: 22px; min-width: 0; min-height: 0;
+  padding: 0; border-radius: var(--radius-2xs);
+  background: transparent; color: var(--text-secondary);
+}
+.bm-market-shelf .bm-market-searchbar .bm-market-search-clear:hover {
+  background: rgba(var(--primary-rgb), .12); color: var(--text-primary);
+}
+
+/* 视图切换钮内嵌描边 SVG（与工具栏同语言），统一 16px 并居中 */
+.tw-doc-gallery-head .tw-doc-view-btn svg { width: 16px; height: 16px; display: block; }
+
+/* 头部图标统一尺寸与基线：素材市场（横版货架 / 右侧抽屉）与文件管理（画廊 / 列表）
+   四处头部全部使用同一族 16px 描边 SVG（刷新 / 货架 / 列表 / 关闭），竖向居中 */
+.tw-doc-gallery-head button svg,
+.tw-doc-head button svg,
+.bm-market-shelf .bm-market-head button svg,
+.bm-market-drawer .bm-market-head button svg {
+  width: 16px; height: 16px; display: block; flex: none;
+}
+
+/* ===== 文件组：自定义排序（拖拽排序 + 恢复默认） ===== */
+.tw-doc-card.is-dragging, .tw-doc-row.is-dragging { opacity: .45; }
+.tw-doc-card.is-drop-target, .tw-doc-row.is-drop-target { outline: 2px solid rgb(var(--primary-rgb)); outline-offset: 2px; }
+.tw-doc-gallery-head .tw-doc-order-reset,
+.tw-doc-head .tw-doc-order-reset { font-size: var(--type-sm); line-height: 1; }
+.tw-doc-row { cursor: grab; }
+.tw-doc-row .tw-doc-row-time {
+  flex: 0 0 auto; font-size: var(--type-mini); opacity: .6;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+/* 列表行同步画廊的「高/中/低」自选色指示点（只读显示，改色入口在画廊卡片上） */
+.tw-doc-row-dot {
+  flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%;
+  margin-left: var(--space-6);
+}
+.tw-doc-row-dot.is-high { background: var(--cinnabar); }
+.tw-doc-row-dot.is-medium { background: var(--gold); }
+.tw-doc-row-dot.is-low { background: var(--bm-primary); }

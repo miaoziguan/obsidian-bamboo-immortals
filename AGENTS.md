@@ -26,6 +26,16 @@
   只扫一部分会产出假阳性（已发生，10 条）。
 - **报告数字时必须同时给出取数方式**，否则该数字不可信。
 
+### 2.1 注释纪律：关键决策三要素
+凡改变架构/存储/约束/取舍、或修复事故根因的决策注释，必须带 `【关键决策】`
+（或 `【决策】` / `【设计决策】` / `【根因】`），并写齐三要素，缺一即 `preflight` 失败：
+- **日期**：`YYYY-MM-DD`（补记须标「补记」）；
+- **事故现象**：`事故现象：` —— 当时实际观测到的失效/错判，不写泛泛的「可能有问题」；
+- **自我纠错**：`自我纠错：` —— 我原以为 X，实测 Y，故改为 Z（写清被推翻的旧假设）。
+
+模板：`// 【关键决策】YYYY-MM-DD` + `// 事故现象：…` + `// 自我纠错：…`。
+白地首次实现确无事故时，块内加 `comment-discipline-allow: <理由>` 并保留日期，由评审确认。
+
 ## 3. 只用一手材料
 可用：源码当前状态（不信记忆里的行号）、`git ls-tree` 查文件占用、`src/host/protocol.ts`
 ↔ `webapp/.../protocol.js` 协议源、`loadModule` 加载器语义、构建/测试配置实况、
@@ -41,6 +51,16 @@
 - **静默失效的五类高发点**：协议镜像不同步 / 路由键重复（spread 覆盖）/ 入站前缀不在白名单 /
   未匹配消息 `respond(undefined)` / 忘记发布 window 全局。改动涉及这些区域时，同时补闸门。
 - **构建产物 ≠ 源码**：改完必须 rebuild + `sync.sh`，并**在产物里核验**（注意转义形态）。
+
+### 4.1 通道边界与顺序闸（可执行规则）
+- **`./sync.sh` 是唯一写入 vault 的通道**：代码仓不追踪 vault 内容（`.gitignore` 禁区 +
+  `check:boundaries` 扫描），vault 不反向污染源码；其余脚本一律不得写 vault。
+- **顺序闸**：镜像/备用通道绝不先于正式 Release 转正；发版只走
+  `.github/workflows/release.yml`（tag push 触发），禁 `git push --tags`。
+- **禁区**：真实形态 `sk-` / `BRI-` 密钥、用户 vault 绝对路径、`*.token` / `.env` 一律
+  不得入仓或进产物；测试桩 `BRI-SECRET` / `sk-secret` 只在 `tests/`。
+  规则唯一真源 `scripts/boundary-patterns.mjs`，由 pre-commit 与 `check-bundle-freshness` 共用。
+- **可选外部依赖**：主仓与三个市场仓之间的可选脚本在依赖目录不存在时静默跳过，绝不报错。
 
 ## 5. 方法与工具（实际使用，不能只提）
 - 风险步骤前 `git commit` 一个 checkpoint（覆盖事故只靠它挽回）。
@@ -61,6 +81,9 @@ npm run preflight   # lint / lint:css / lint:webapp → tsc → 各 check:* 闸�
 | 闸门 | 覆盖 | 单跑命令 |
 |---|---|---|
 | load-matrix | 各入口 `<link>` 与矩阵一致；JS 类名 ↔ CSS 无漂移 | `npm run check:load-matrix` |
+| css-braces | CSS 拼接前逐段花括号配对（含注释/字符串剥离），不配对即阻断构建与内联 | `npm run check:css-braces` / `check:css-braces:self-test` |
+| comment-discipline | 关键决策注释三要素（日期 + 事故现象 + 自我纠错） | `npm run check:comment-discipline` / `check:comment-discipline:self-test` |
+| boundaries | 待提交文件与产物禁区（真实密钥 / vault 绝对路径 / token / 顺序闸） | `npm run check:boundaries` / `check:boundaries:self-test` |
 | message-contract / message-coverage | 协议镜像同步 / 路由键唯一 / 入站前缀合规；源码用到的 message type 必须登记 | `npm run check:message-contract` / `check:message-coverage` |
 | window-globals | window 挂载点清单与源码一致 | `npm run check:window-globals` |
 | review-rules | 禁屏蔽 `no-console` / disable 带描述 / 注释无散文式指令 / 无硬编码 `.obsidian` | `npm run check:review-rules` |

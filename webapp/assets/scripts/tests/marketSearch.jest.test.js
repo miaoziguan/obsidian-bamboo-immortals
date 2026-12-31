@@ -31,6 +31,8 @@ function setup() {
     _ctrl: {}, _wrap: wrap, _drawer: null, _filterEl: null, _bodyEl: null,
     _query: '', _typeFilter: '', _allMaterials: [], _searchTimer: 0,
     _collapsed: {}, _installed: {}, _installedVersions: {},
+    // 本套件断言右侧竖抽屉的 DOM；默认视图已是下挂横向货架，这里固定为抽屉
+    _marketView: 'drawer', _shelf: null, _shelfBodyEl: null, _shelfFilterEl: null,
   });
   mm._ensureDrawer();
   return {

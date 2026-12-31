@@ -168,6 +168,9 @@
   z-index: 30; /* 高于纸条卡片(z:20)，让纸条从设备后方「出纸口」吐出 */
   pointer-events: none; /* 机身外壳不拦截鼠标事件，让后方便签仍可被选中拖动 */
 }
+/* 画廊打开时以 el.hidden=true 暂隐机身铺满内容区；本类自带 display:flex 会盖过
+   UA 的 [hidden]{display:none}（作者样式优先），必须显式补回，否则底部仍留机身与空带。 */
+.tw-beeper[hidden] { display: none; }
 /* 机身浮动模式（工具栏入口显式开启，默认关）：视口层 translate，不进画布世界坐标，
    画布平移/缩放、命中与导出均不受影响；仅点击开启后机身空白处才可拖动移位。 */
 .scroll-typewriter-feature.tw-float-mode .tw-beeper {
@@ -758,7 +761,10 @@
       color-mix(in oklch, rgb(var(--gold-rgb)), black 18%) 100%);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
-  color: var(--white);
+  /* 图标用淡化主题色（深竹青 --bamboo-deep 混 18% 玉白，仍随 --accent-hue 联动）：
+     比纯深竹青轻一档，不再压得发重；金球亮/暗两态对比度约 3.3:1 / 3.9:1，均过 3:1 图形底线。
+     早前暗色白图标在暗金球上仅 1.41:1 看不清。 */
+  color: color-mix(in srgb, var(--bamboo-deep) 82%, rgb(var(--white-rgb)));
   cursor: pointer;
   box-shadow:
     0 0 0 0.07em rgba(var(--deep-rgb), 0.80),
@@ -778,10 +784,8 @@
 }
 
 /* 亮色模式：PRINT 钮井口与绿键同构（0.07/0.11/0.16em 三环、无 inset 内影），
-   仅保留金色外发光差异；内影会让黄球显「凹进去」，与绿球「凸在槽里」不一致。
-   金球底色偏亮，图标改深墨色以达 ≥3:1（暗色仍保持白图标） */
+   仅保留金色外发光差异；图标与暗色共用基础规则的主题色 --bamboo-deep。 */
 :host(:not(.dark)) .tw-print, body:not(.dark) .tw-print {
-  color: rgb(var(--surface-deep-rgb));
   box-shadow:
     0 0 0 0.07em rgba(var(--surface-deep-rgb), 0.34),
     0 0 0 0.11em rgba(var(--surface-deep-rgb), 0.16),
@@ -1066,14 +1070,17 @@ body.dark .tw-print, :host(.dark) .tw-print {
   padding: 0;
   border: 0;
   border-radius: var(--radius-pill);
-  background: radial-gradient(circle at 50% 20%,
+  /* 弧面玉珠：与 26px 滑轨太极钮同一材质语言（左上偏心柔光 → 玉白 → 竹青底缘），
+     SVG 收到 50px 留出 13px 玉面，弧面高光与下沿内收才真正看得见。 */
+  background: radial-gradient(120% 120% at 38% 22%,
     rgba(var(--white-rgb), 0.96) 0%,
     rgba(var(--jade-cream-rgb), 0.92) 42%,
     rgba(var(--bm-primary-rgb), 0.36) 100%);
   box-shadow:
     inset 0 1px 2px rgba(var(--white-rgb), 0.9),
-    inset 0 -2px 5px rgba(var(--bamboo-deep-rgb), 0.28),
+    inset 0 -3px 6px rgba(var(--bamboo-deep-rgb), 0.32),
     0 0 0 1px rgba(var(--white-rgb), 0.45),
+    0 2px 5px rgba(var(--black-rgb), 0.24),
     0 4px 16px rgba(var(--black-rgb), 0.32);
   display: inline-flex;
   align-items: center;
@@ -1086,11 +1093,15 @@ body.dark .tw-print, :host(.dark) .tw-print {
   cursor: pointer;
   transition: opacity 220ms ease, transform 220ms ease, visibility 0s linear 220ms;
 }
-.tw-taiji-orb svg { width: 60px; height: 60px; display: block; }
-.tw-taiji-orb .tw-taiji-field { fill: rgba(var(--white-rgb), 0.88); }
-.tw-taiji-orb .tw-taiji-yin { fill: rgba(var(--bamboo-deep-rgb), 0.88); }
-.tw-taiji-orb .tw-taiji-eye-light { fill: rgba(var(--white-rgb), 0.96); }
-.tw-taiji-orb .tw-taiji-eye-dark { fill: rgba(var(--bamboo-deep-rgb), 0.88); }
+.tw-taiji-orb svg { width: 50px; height: 50px; display: block; }
+.tw-taiji-orb .tw-taiji-field,
+.bm-market-shelf-scrub-thumb .tw-taiji-field { fill: rgba(var(--white-rgb), 0.88); }
+.tw-taiji-orb .tw-taiji-yin,
+.bm-market-shelf-scrub-thumb .tw-taiji-yin { fill: rgba(var(--bamboo-deep-rgb), 0.88); }
+.tw-taiji-orb .tw-taiji-eye-light,
+.bm-market-shelf-scrub-thumb .tw-taiji-eye-light { fill: rgba(var(--white-rgb), 0.96); }
+.tw-taiji-orb .tw-taiji-eye-dark,
+.bm-market-shelf-scrub-thumb .tw-taiji-eye-dark { fill: rgba(var(--bamboo-deep-rgb), 0.88); }
 .tw-taiji-orb:hover {
   box-shadow:
     inset 0 1px 2px rgba(var(--white-rgb), 0.95),
@@ -1101,51 +1112,60 @@ body.dark .tw-print, :host(.dark) .tw-print {
 .tw-taiji-orb:focus-visible { outline: 2px solid rgb(var(--bm-primary-rgb)); outline-offset: 2px; }
 
 /* 亮色模式：玉质太极印按「语义轮廓 + 玉质渐层 + 分层同色相投影」三层呈现。
-   3:1 轮廓对比由渐层外缘自然收深承担（3.30:1），描边只做极轻釉口，避免硬深线；
-   单层纯黑投影易灰脏，改为 x=y/2 同光源、低 alpha 逐级递减的五层色相影。 */
+   3:1 轮廓对比仍由渐层外缘自然收深承担（外缘 0.64 不动），但原先叠加在外的深玉描边
+   与五层投影过重，使边缘发暗发硬：描边改玉白釉口、投影整体减淡 ~40%，
+   深只收在渐层最外一圈，亮面更透，轮廓对比不降。 */
 :host(:not(.dark)) .tw-beeper .tw-taiji-orb,
 body:not(.dark) .tw-beeper .tw-taiji-orb {
   box-sizing: border-box;
-  background: radial-gradient(120% 120% at 50% 18%,
+  background: radial-gradient(120% 120% at 38% 22%,
     rgb(var(--jade-cream-rgb)) 0%,
-    rgba(var(--bm-primary-rgb), 0.16) 42%,
-    rgba(var(--bamboo-deep-rgb), 0.34) 76%,
+    rgba(var(--bm-primary-rgb), 0.14) 46%,
+    rgba(var(--bamboo-deep-rgb), 0.28) 82%,
     rgba(var(--bamboo-deep-rgb), 0.64) 100%);
-  /* 极轻玉边仅作釉口收束，不再是一圈硬深线；3:1 轮廓对比由渐层外缘(3.30:1)承担 */
-  border: 1px solid rgba(var(--bamboo-deep-rgb), 0.32);
+  /* 玉白釉口仅作收边，不再压一圈深玉硬线；3:1 轮廓对比由渐层外缘(3.30:1)承担 */
+  border: 1px solid rgba(var(--white-rgb), 0.65);
   box-shadow:
-    0 1px 1px rgba(var(--bamboo-deep-rgb), 0.12),
-    0 2px 2px rgba(var(--bamboo-deep-rgb), 0.10),
-    0 4px 4px rgba(var(--bamboo-deep-rgb), 0.09),
-    0 8px 8px rgba(var(--bamboo-deep-rgb), 0.07),
-    0 16px 16px rgba(var(--bamboo-deep-rgb), 0.05),
+    0 1px 1px rgba(var(--bamboo-deep-rgb), 0.07),
+    0 2px 2px rgba(var(--bamboo-deep-rgb), 0.06),
+    0 4px 4px rgba(var(--bamboo-deep-rgb), 0.05),
+    0 8px 8px rgba(var(--bamboo-deep-rgb), 0.04),
+    0 16px 16px rgba(var(--bamboo-deep-rgb), 0.03),
     inset 0 1px 1px rgba(var(--white-rgb), 0.85),
-    inset 0 -2px 5px rgba(var(--bamboo-deep-rgb), 0.12);
+    inset 0 -2px 5px rgba(var(--bamboo-deep-rgb), 0.08);
 }
 /* 亮色 SVG：阴鱼用深玉而非近黑，阳鱼用暖玉白而非纯白，避免硬黑斑与洗白 */
 :host(:not(.dark)) .tw-taiji-orb .tw-taiji-field,
 body:not(.dark) .tw-taiji-orb .tw-taiji-field,
 :host(:not(.dark)) .tw-taiji-orb .tw-taiji-eye-light,
-body:not(.dark) .tw-taiji-orb .tw-taiji-eye-light {
+body:not(.dark) .tw-taiji-orb .tw-taiji-eye-light,
+:host(:not(.dark)) .bm-market-shelf-scrub-thumb .tw-taiji-field,
+body:not(.dark) .bm-market-shelf-scrub-thumb .tw-taiji-field,
+:host(:not(.dark)) .bm-market-shelf-scrub-thumb .tw-taiji-eye-light,
+body:not(.dark) .bm-market-shelf-scrub-thumb .tw-taiji-eye-light {
   fill: rgb(var(--jade-cream-rgb));
 }
 :host(:not(.dark)) .tw-taiji-orb .tw-taiji-yin,
 body:not(.dark) .tw-taiji-orb .tw-taiji-yin,
 :host(:not(.dark)) .tw-taiji-orb .tw-taiji-eye-dark,
-body:not(.dark) .tw-taiji-orb .tw-taiji-eye-dark {
+body:not(.dark) .tw-taiji-orb .tw-taiji-eye-dark,
+:host(:not(.dark)) .bm-market-shelf-scrub-thumb .tw-taiji-yin,
+body:not(.dark) .bm-market-shelf-scrub-thumb .tw-taiji-yin,
+:host(:not(.dark)) .bm-market-shelf-scrub-thumb .tw-taiji-eye-dark,
+body:not(.dark) .bm-market-shelf-scrub-thumb .tw-taiji-eye-dark {
   fill: rgba(var(--bamboo-deep-rgb), 0.80);
 }
 /* Hover 抬升一级：偏移与模糊增大、单层 alpha 略降，不动画分层阴影 */
 :host(:not(.dark)) .tw-beeper .tw-taiji-orb:hover,
 body:not(.dark) .tw-beeper .tw-taiji-orb:hover {
   box-shadow:
-    0 2px 2px rgba(var(--bamboo-deep-rgb), 0.09),
-    0 4px 4px rgba(var(--bamboo-deep-rgb), 0.09),
-    0 8px 8px rgba(var(--bamboo-deep-rgb), 0.08),
-    0 16px 16px rgba(var(--bamboo-deep-rgb), 0.06),
-    0 24px 24px rgba(var(--bamboo-deep-rgb), 0.04),
+    0 2px 2px rgba(var(--bamboo-deep-rgb), 0.055),
+    0 4px 4px rgba(var(--bamboo-deep-rgb), 0.055),
+    0 8px 8px rgba(var(--bamboo-deep-rgb), 0.05),
+    0 16px 16px rgba(var(--bamboo-deep-rgb), 0.035),
+    0 24px 24px rgba(var(--bamboo-deep-rgb), 0.025),
     inset 0 1px 1px rgba(var(--white-rgb), 0.95),
-    inset 0 -2px 5px rgba(var(--bamboo-deep-rgb), 0.14);
+    inset 0 -2px 5px rgba(var(--bamboo-deep-rgb), 0.09);
 }
 /* 双色焦点环（W3C C40）：深玉外环 + 玉白内环，在任意浅底上保证 ≥3:1 */
 :host(:not(.dark)) .tw-beeper .tw-taiji-orb:focus-visible,
@@ -2803,3 +2823,16 @@ body.dark .tw-light-mode:not(.on) .tw-light-mode-name { color: #e8ebe9; }
 }
 :host(.dark) .tw-light-lamp-cone,
 body.dark .tw-light-lamp-cone { mix-blend-mode: screen; }
+
+/* 画布交互期临时关掉层根内所有毛玻璃（由 CanvasViewport.setInteracting 在拖动/平移/捏合时切换）：
+   真实 Obsidian 窄侧栏实测任一 backdrop-filter 覆盖层都会迫使合成器每帧回读画布做模糊，
+   拖动平均帧 24ms、尖峰 217ms → 节点滞后光标；交互期关闭后稳定 16.67ms 零掉帧，松手即恢复。
+   用双类与 :host(.dark) 提升特异性压过既有毛玻璃规则，不改 !important 审计基线（0 条）。 */
+.tw-interacting.tw-interacting,
+.tw-interacting.tw-interacting *,
+:host(.dark) .tw-interacting.tw-interacting * {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  animation: none;
+  transition: none;
+}

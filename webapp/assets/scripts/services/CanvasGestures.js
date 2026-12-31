@@ -165,15 +165,28 @@ export const CanvasGestures = {
       const x0 = first.clientX, y0 = first.clientY, vx0 = v.x, vy0 = v.y;
       const panPointerId = first.pointerId;
       if (a.onPanStart) a.onPanStart();
+      // rAF 合帧：高刷/触控板 pointermove 可达 120~240Hz，一帧内只应用最新坐标一次，
+      // 避免每次事件都跑完整视野更新（导图还含备注卡 rect 测量 → 强制同步布局）。
+      let raf = 0, lastX = x0, lastY = y0;
+      const apply = () => {
+        raf = 0;
+        a.setView({ x: vx0 + (lastX - x0), y: vy0 + (lastY - y0), scale: a.getScale() });
+        if (a.onPanMove) a.onPanMove();
+      };
       const move = (ev) => {
         // 只认起始这一根手指；第二指（捏合）的 move 不驱动平移，避免平移与缩放叠加
         if (panPointerId != null && ev.pointerId !== panPointerId) return;
-        a.setView({ x: vx0 + (ev.clientX - x0), y: vy0 + (ev.clientY - y0), scale: a.getScale() });
-        if (a.onPanMove) a.onPanMove();
+        const raw = (typeof ev.getCoalescedEvents === 'function') ? ev.getCoalescedEvents() : null;
+        const pt = (raw && raw.length) ? raw[raw.length - 1] : ev;
+        lastX = pt.clientX; lastY = pt.clientY;
+        if (!raf && typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(apply);
+        else if (!raf) apply();   // 无 rAF 环境同步兜底
       };
       const up = (ev) => {
         // 只认起始指抬起；其他手指的 up 不得提前结束平移
         if (panPointerId != null && ev && ev.pointerId !== panPointerId) return;
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+        if (lastX !== x0 || lastY !== y0) apply();   // 松手补一次终态，不丢最后一帧
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
         window.removeEventListener('pointercancel', up);
@@ -181,7 +194,7 @@ export const CanvasGestures = {
         if (a.onPanEnd) a.onPanEnd();
       };
       panEnd = up;   // 供 startPinch 取消：二指起捏合时平移让位（否则平移 + 缩放同时生效）
-      window.addEventListener('pointermove', move);
+      window.addEventListener('pointermove', move, { passive: true });
       window.addEventListener('pointerup', up);
       window.addEventListener('pointercancel', up);
     };
@@ -225,7 +238,7 @@ export const CanvasGestures = {
         window.removeEventListener('pointerup', up);
         window.removeEventListener('pointercancel', up);
       };
-      window.addEventListener('pointermove', move);
+      window.addEventListener('pointermove', move, { passive: true });
       window.addEventListener('pointerup', up);
       window.addEventListener('pointercancel', up);
     };

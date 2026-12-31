@@ -1,3 +1,7 @@
+# 边界闸门（最先跑、最快失败）：待提交文件不得含真实 sk-/BRI- 密钥、用户 vault
+# 绝对路径、*.token / .env 或 git push --tags 顺序闸违例；可选市场仓不存在则跳过。
+node scripts/check-boundaries.mjs --markets
+
 # 门禁：提交前必须通过 lint、属性转义闸门与两套测试，避免破窗回归。
 # 测试已通过 CI 强制（release.yml），此处为本地最后一道防线。
 #

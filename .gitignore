@@ -34,3 +34,12 @@ webapp/.webapp-version
 # Coverage (P0-1 摸底产物)
 coverage/
 coverage-raw/
+
+# 禁区：密钥 / 令牌 / 用户 vault 内容，绝不入仓（与 scripts/check-boundaries.mjs 配套）
+*.token
+*.key
+*.pem
+.env
+.env.*
+!.env.example
+obsidian-vault/

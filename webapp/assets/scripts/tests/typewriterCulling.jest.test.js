@@ -2333,7 +2333,8 @@ describe('点击机身收敛为太极印', () => {
       expect(canvas.hidden).toBe(false);
       expect(brand.getAttribute('aria-pressed')).toBe('true');
       expect(brand.title).toBe('恢复长条机身');
-      expect(f.calls).toEqual({ light: 1, market: 1, docPanel: 1 });
+      // 方形态只切机身外观，不关素材市场/光效/文件组抽屉
+      expect(f.calls).toEqual({ light: 0, market: 0, docPanel: 0 });
 
       brand.click();
       expect(f.root.classList.contains('tw-form-square')).toBe(false);
@@ -2363,7 +2364,8 @@ describe('点击机身收敛为太极印', () => {
       expect(brand.getAttribute('aria-pressed')).toBe('true');
       expect(orb.getAttribute('aria-hidden')).toBe('false');
       expect(orb.tabIndex).toBe(0);
-      expect(f.calls).toEqual({ light: 2, market: 2, docPanel: 2 });
+      // 太极收敛只收机身本体，右侧竖抽屉/顶部货架/画廊/光效面板一律保持展开
+      expect(f.calls).toEqual({ light: 0, market: 0, docPanel: 0 });
 
       orb.click();
       expect(f.root.classList.contains('tw-collapsed')).toBe(false);

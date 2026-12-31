@@ -27,6 +27,28 @@ import { fileRoutes } from './handlers/fileHandlers';
 import { marketRoutes } from './handlers/marketHandlers';
 import { moduleRoutes } from './handlers/moduleHandlers';
 
+// ===== 宿主合成静默（画布拖动/平移期）=====
+// 真实 Obsidian 侧栏实测：主窗口任一 backdrop-filter（包括 Style Settings 里 blur(0px) saturate(1)
+// 这种几乎不可见的规则）或持续 CSS 动画，都会在画布每帧变化时触发合成器整窗回读，
+// 拖动帧 24~46ms / 尖峰 217~634ms → 节点滞后光标；交互期关闭后回到 16.67ms 零掉帧。
+// 只冻结装饰性合成（毛玻璃 / animation / transition），不动 filter 与 will-change 以免破坏视觉与合成层。
+const HOST_QUIET_CLASS = 'bamboo-canvas-interacting';
+const HOST_QUIET_STYLE_ID = 'bamboo-interacting-style';
+
+function setHostCompositorQuiet(on: boolean): void {
+  if (typeof document === 'undefined' || !document.body) return;
+  if (on && !document.getElementById(HOST_QUIET_STYLE_ID)) {
+    const style = document.head.createEl('style', { attr: { id: HOST_QUIET_STYLE_ID } });
+    // 双类提升特异性压过主题规则，零 !important（遵守全仓 !important 审计基线）
+    style.textContent =
+      `body.${HOST_QUIET_CLASS}.${HOST_QUIET_CLASS}, ` +
+      `body.${HOST_QUIET_CLASS}.${HOST_QUIET_CLASS} * {` +
+      'backdrop-filter: none; -webkit-backdrop-filter: none; animation: none; transition: none; }';
+    document.head.appendChild(style);
+  }
+  document.body.classList.toggle(HOST_QUIET_CLASS, !!on);
+}
+
 // 目标规划卡 AI 细化输入上限（与 webapp 表单 maxlength 一致；宿主再拦一层，防止绕过前端）。
 const GOAL_PLAN_TITLE_MAX = 120;
 const GOAL_PLAN_HINT_MAX = 2000;
@@ -847,6 +869,7 @@ export class AppAPI {
       this.messageTargets.clear();
     }
     const iframe = this.iframe;
+    this._setHostInteracting(false);   // 拖拽中被 detach 时兜底恢复宿主毛玻璃
     this.themeBridge.detachIframe();
 
     window.setTimeout(() => {
@@ -960,6 +983,17 @@ export class AppAPI {
   /** 消息路由 */
   private async onMessage(event: MessageEvent): Promise<void> {
     const msg = event.data as { type?: string; id?: string; payload?: unknown };
+    // 【画布交互期宿主毛玻璃降级】非 RPC 轻量信令（无 id），不进协议注册表。
+    // 来源限定本插件的 .bamboo-review-frame：多视图/侧栏下可能有多个 iframe，
+    // 不能只认 this.iframe（可能仍绑定在另一个已打开的视图上）。
+    if (msg && msg.type === 'bamboo:canvas-interacting') {
+      const src = event.source as Window | null;
+      if (src && typeof document !== 'undefined'
+        && Array.from(document.querySelectorAll<HTMLIFrameElement>('iframe.bamboo-review-frame')).some((f) => f.contentWindow === src)) {
+        this._setHostInteracting(msg.payload === true);
+      }
+      return;
+    }
     if (!msg || !msg.type || !msg.id) return;
 
     // 来源校验
@@ -988,6 +1022,11 @@ export class AppAPI {
     } catch (e) {
       this.respondError(msg.id, e instanceof Error ? e.message : 'Unknown error');
     }
+  }
+
+  /** 画布交互期宿主合成静默（由 iframe 轻量信令触发） */
+  private _setHostInteracting(on: boolean): void {
+    setHostCompositorQuiet(on);
   }
 
   /** 消息分发处理 */

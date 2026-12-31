@@ -55,15 +55,15 @@ export const CanvasViewport = {
     if (!ctrl) return;
     const s = this.clamp(scale == null ? this.getScale(ctrl) : scale);
     ctrl._canvasOffset = { x, y, scale: s };
-    this.apply(ctx, opts);
+    this.apply(ctx);
+    if (typeof ctrl._syncZenWorldCenter === 'function') ctrl._syncZenWorldCenter();
     if (!(opts && opts.silent) && ctrl._scheduleSave) ctrl._scheduleSave();
   },
 
   /** 把 transform 写到画布（含 scale），并重算视口剔除。 */
-  apply(ctx, opts) {
+  apply(ctx) {
     const { ctrl } = ctx;
     if (!ctrl || !ctrl._canvas) return;
-    const silent = !!(opts && opts.silent);
     const off = this.getOffset(ctrl);
     const s = this.getScale(ctrl);
     ctrl._canvas.style.transform = `translate(${off.x}px, ${off.y}px) scale(${s})`;
@@ -80,8 +80,24 @@ export const CanvasViewport = {
       ctrl._knobScale = s;
       try { ctrl._refreshKnobs(); } catch (_) { /* 不阻塞缩放 */ }
     }
-    if (!silent && typeof ctrl._syncZoomUI === 'function') {
+    // 平移不改 scale：缩放百分比与按钮高亮不变，跳过每帧 UI 同步（切换类状态由各控件自身显式 sync）
+    if (typeof ctrl._syncZoomUI === 'function' && s !== ctrl._lastZoomUiScale) {
+      ctrl._lastZoomUiScale = s;
       try { ctrl._syncZoomUI(); } catch (_) { /* 不阻塞缩放 */ }
+    }
+  },
+
+  /** 画布交互期（拖卡/拖节点/平移/捏合）临时关闭层根内所有 backdrop-filter。
+   *  真实 Obsidian 窄侧栏实测：任一毛玻璃覆盖层（.tw-case/.tw-screen/.tw-zoom-bar）都会
+   *  迫使合成器每帧回读画布重新模糊，拖动平均帧 24ms、尖峰 217ms → 节点滞后光标；
+   *  交互期关掉后稳定 16.67ms / 零掉帧，松手即刻恢复，视觉无损。 */
+  setInteracting(ctx, on) {
+    const el = ctx && ctx.ctrl && ctx.ctrl._el;
+    if (el && el.classList) el.classList.toggle('tw-interacting', !!on);
+    // 同步告知宿主：真实 Obsidian 主窗口的 backdrop-filter（哪怕 blur(0px) saturate(1)）
+    // 同样会触发合成器每帧回读，交互期一并临时关闭，松手恢复。
+    if (typeof window !== 'undefined' && window.parent && window.parent !== window) {
+      try { window.parent.postMessage({ type: 'bamboo:canvas-interacting', payload: !!on }, '*'); } catch (_) {}
     }
   },
 

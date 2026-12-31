@@ -1485,9 +1485,11 @@ export const ViewportCuller = {
     const card = state.mountedCards.get(id);
     if (!card) return false;
     ctrl._disposeCard(card);
-    // 【根因】配对解除 ResizeObserver：LinkLayer.watchSize 在挂载时 observe 了这张卡，
-    // 只 remove 不 unobserve 会让共享 RO 一直持有已销毁卡片的强引用 —— 写作档超
-    // WRITE_NO_CULL_MAX 后每轮 cull churn 都新增一条，长时间平移后观察列表无界增长。
+    // 【根因】2026-12-30 补记
+    // 事故现象：写作档超 WRITE_NO_CULL_MAX 后每轮 cull churn 都新增一条对已销毁卡片的 RO 强引用，
+    // 长时间平移后观察列表无界增长。
+    // 自我纠错：我原先只 remove 卡片而不 unobserve，误以为 remove 即释放；
+    // 改为 dispose 时配对调用 LinkLayer.unwatchSize(card)。
     if (ctrl._linkLayer && typeof ctrl._linkLayer.unwatchSize === 'function') {
       ctrl._linkLayer.unwatchSize(card);
     }

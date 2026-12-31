@@ -19,7 +19,7 @@
 import { WritingDoc } from './writingDoc.js';
 import { ViewportCuller } from '../../services/ViewportCuller.js';
 import { CanvasViewport } from '../../services/CanvasViewport.js';
-import { FONTS, PAPERS, MARKET_PAPERS, MARKET_FONTS, registerMarketPaper, unregisterMarketPaper, registerMarketFont, unregisterMarketFont } from './twConfig.js';
+import { FONTS, PAPERS, MARKET_PAPERS, MARKET_FONTS, registerMarketPaper, unregisterMarketPaper, registerMarketFont, unregisterMarketFont, ICON_SHELF, ICON_REFRESH, ICON_CLOSE, ICON_LIST, ICON_COLLAPSE_ALL } from './twConfig.js';
 import { ModePolicy } from './modePolicy.js';
 import { SnapResolver } from './snapResolver.js';
 // 贴纸按「便签组」独立持久化：需取当前组 id 作为存储 key
@@ -33,7 +33,6 @@ import { meetsMinVersion } from '../../utils/semver.js';
 // 动态 <style>/查询须走 shadow 抽象层：画中卷运行在 Shadow DOM 内，市场纸纹 css 若插到 document.head 将穿透不进 shadow 内的 .tw-card
 import { getStyleMount, byId } from '../../utils/domRef.js';
 
-import { LucideUtils } from '../../utils/lucideUtils.js';
 // 素材搜索复用卡片搜索的模糊匹配（子序列打分：词首/连续命中加权），
 // 只做即时过滤+排序，不引入浮层 UI，避免重复造一套匹配算法。
 import { fuzzyScore } from '../../utils/cardSearch.js';
@@ -46,6 +45,14 @@ export const MaterialMarket = {
   _wrap: null,
   _drawer: null,
   _bodyEl: null,
+  _shelf: null,        // 工具栏下挂横向货架（与右侧竖抽屉互为两态）
+  _shelfBodyEl: null,
+  _shelfTrackEl: null,
+  _shelfScrubEl: null,
+  _shelfScrubThumbEl: null,
+  _shelfFilterEl: null,
+  _marketView: 'shelf', // 'shelf' 下挂横向货架 | 'drawer' 右侧竖抽屉；持久化到 typewriter:marketView
+  _onShelfEsc: null,
   _papers: {},    // name -> material（type=paper，css 已注入）
   _stickers: {},  // name -> material（type=sticker）
   _fonts: {},     // name -> material（type=font，css 已注入）
@@ -67,11 +74,17 @@ export const MaterialMarket = {
     this._ctrl = ctrl;
     ctrl._materialMarket = this;   // 回指：卡片侧（统一选区 / 整体拖动 / Delete）可一致操作贴纸
     this._wrap = host.querySelector('.scroll-typewriter-feature') || host;
-    // 幂等：抽屉已挂且仍在 DOM 中则复用（重复 init 不产生孤儿抽屉）
+    // 幂等：抽屉/货架已挂且仍在 DOM 中则复用（重复 init 不产生孤儿节点）
     if (!this._drawer || !this._drawer.isConnected) {
       this._drawer = null;
       this._ensureDrawer();
     }
+    if (!this._shelf || !this._shelf.isConnected) {
+      this._shelf = null;
+      this._ensureShelf();
+    }
+    this._bindShelfEscCloser();
+    this._loadMarketView();
     this._bindCanvasDrop();
     // 样式与贴纸分两步：先恢复素材 CSS，宿主建卡前会等 _materialsReady；
     // 贴纸必须等卡片 DOM 建好后再恢复（依附贴纸要找宿便签），故由 mount 在 _restore 之后触发。
@@ -81,30 +94,194 @@ export const MaterialMarket = {
     return this._stylesReady;
   },
 
-  /** 缩放条市场按钮点击 → 开/关抽屉 */
+  /** 缩放条市场按钮点击 → 开/关当前视图（下挂横向货架 / 右侧竖抽屉） */
   toggle() {
-    if (!this._drawer) return;
-    const open = !this._drawer.classList.contains('is-open');
-    // 互斥单抽屉：打开素材市场前先收起右上角的文件组抽屉（两者同处右侧，窄面板必然互相遮挡）
+    if (!this._drawer && !this._shelf) return;
+    const open = !(this._activeEl() && this._activeEl().classList.contains('is-open'));
+    // 互斥：打开素材市场前先收起文件组抽屉/画廊，避免右侧与画布上的面板叠压
     if (open) this._closeDocDrawer();
-    this._drawer.classList.toggle('is-open', open);
+    if (this._drawer) this._drawer.classList.toggle('is-open', open && this._marketView === 'drawer');
+    if (this._shelf) this._shelf.classList.toggle('is-open', open && this._marketView === 'shelf');
     this._syncMarketButton(open);
-    if (open) this._loadMarket();
+    if (open) {
+      if (this._marketView === 'shelf') this._syncShelfScrubber();
+      this._loadMarket();
+    }
   },
 
-  /** 收起素材市场抽屉（供文件组抽屉互斥调用；点右上角 × 也走这里，按钮状态同源） */
+  /** 收起素材市场（两视图同源；机身收敛/方形态不再调用它，各面板保持展开） */
   close() {
-    if (!this._drawer) return;
-    this._drawer.classList.remove('is-open');
+    if (this._drawer) this._drawer.classList.remove('is-open');
+    if (this._shelf) this._shelf.classList.remove('is-open');
     this._syncMarketButton(false);
   },
 
-  /** 与文件组抽屉互斥：收起文件组抽屉（其工具栏按钮由 ctrl._hideDocPanel → _syncDocGroupButton 熄灭） */
+  _activeEl() {
+    return this._marketView === 'drawer' ? this._drawer : this._shelf;
+  },
+
+  _isOpen() {
+    return !!(this._activeEl() && this._activeEl().classList.contains('is-open'));
+  },
+
+  /** 切换竖抽屉 ↔ 下挂横向货架：打开态即时换面板；关闭态只记偏好，下次打开生效 */
+  setView(view) {
+    const next = view === 'drawer' ? 'drawer' : 'shelf';
+    const wasOpen = this._isOpen();
+    this._marketView = next;
+    this._persistMarketView();
+    if (wasOpen) {
+      if (this._drawer) this._drawer.classList.toggle('is-open', next === 'drawer');
+      if (this._shelf) this._shelf.classList.toggle('is-open', next === 'shelf');
+      this._syncMarketButton(true);
+      if (next === 'shelf') this._syncShelfScrubber();
+      if (this._allMaterials.length) this._renderMarketBody(this._allMaterials);
+      else this._loadMarket();
+    }
+    this._syncViewButtons();
+  },
+
+  /** 分组折叠态镜像到抽屉 DOM（不重绘 DOM / SVG） */
+  _syncGroupCollapsed(key, collapsed) {
+    [this._bodyEl, this._shelfBodyEl].forEach((body) => {
+      if (!body) return;
+      for (const g of body.querySelectorAll('.bm-market-group')) {
+        if (g.getAttribute('data-series') !== key) continue;
+        g.classList.toggle('is-collapsed', !!collapsed);
+        const h = g.querySelector('.bm-market-group-head');
+        if (h) h.setAttribute('aria-expanded', String(!collapsed));
+      }
+    });
+  },
+
+  /** 货架折叠态就地切换：只切按钮与 display:contents 容器的类，绝不重建轨道 innerHTML/SVG。
+   *  筛选态下货架恒展开，不镜像折叠类，避免「有命中却仍显示收起态」。 */
+  _syncShelfSeriesCollapsed(key, collapsed) {
+    const track = this._shelfTrackEl;
+    if (!track || this._isFiltering()) return;
+    const k = key || '__other__';
+    for (const btn of track.querySelectorAll('.bm-shelf-series')) {
+      if (btn.getAttribute('data-series') !== k) continue;
+      btn.classList.toggle('is-collapsed', !!collapsed);
+      btn.setAttribute('aria-expanded', String(!collapsed));
+      const name = btn.querySelector('.bm-shelf-series-name');
+      btn.setAttribute('title', (collapsed ? '展开' : '收起') + (name ? name.textContent : this._seriesLabel('')));
+    }
+    for (const items of track.querySelectorAll('.bm-shelf-series-items')) {
+      if (items.getAttribute('data-series') !== k) continue;
+      items.classList.toggle('is-collapsed', !!collapsed);
+    }
+  },
+
+  /** 折叠后轨道宽度变化，但不在点击同步路径读 scrollWidth（会强制布局数千个内联 SVG 节点） */
+  _scheduleShelfScrubber() {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => this._syncShelfScrubber());
+    else this._syncShelfScrubber();
+  },
+
+  /** 一键展开/折叠：两视图头部共用同一按钮，切换当前清单全部系列的折叠态。
+   *  就地镜像 DOM（不重建轨道/SVG），与单系列折叠共用 _collapsed 持久化。 */
+  _toggleAllSeries() {
+    if (this._isFiltering()) return;
+    const groups = this._groupMaterials(this._allMaterials || []);
+    if (!groups.length) return;
+    const allCollapsed = groups.every(({ key }) => this._isSeriesCollapsed(key));
+    const collapsed = !allCollapsed;
+    if (collapsed) groups.forEach(({ key }) => { this._collapsed[key || '__other__'] = true; });
+    else this._collapsed = {};
+    for (const { key } of groups) {
+      const k = key || '__other__';
+      this._syncGroupCollapsed(k, collapsed);
+      this._syncShelfSeriesCollapsed(k, collapsed);
+    }
+    this._syncExpandAllButton();
+    this._scheduleShelfScrubber();
+    this._persistCollapsed();
+  },
+
+  /** 一键按钮态：只要有展开的系列，动作就是「全部折叠」；全折完则变为「全部展开」。
+   *  筛选态下折叠不生效，按钮禁用并提示，避免点了没反应。 */
+  _syncExpandAllButton() {
+    const filtering = this._isFiltering();
+    const groups = this._groupMaterials(this._filterMaterials(this._allMaterials || [], this._query, this._typeFilter));
+    const allCollapsed = !filtering && groups.length > 0 && groups.every(({ key }) => this._isSeriesCollapsed(key));
+    [this._drawer, this._shelf].forEach((root) => {
+      const btn = root && root.querySelector('.bm-market-collapse-all');
+      if (!btn) return;
+      btn.classList.toggle('is-all-collapsed', allCollapsed);
+      btn.setAttribute('aria-pressed', String(allCollapsed));
+      btn.setAttribute('aria-label', allCollapsed ? '展开全部系列' : '折叠全部系列');
+      btn.setAttribute('title', filtering ? '清除筛选后可折叠全部系列' : (allCollapsed ? '展开全部系列' : '折叠全部系列'));
+      btn.disabled = filtering;
+    });
+  },
+
+  /** 货架系列按钮点击 → 切换折叠态（与抽屉共用 _collapsed 及 marketSeriesCollapsed 持久化）。
+   *  筛选态下只读：不因浏览搜索结果而改动用户原有的折叠习惯。 */
+  _toggleSeries(key) {
+    if (this._isFiltering()) return;
+    const k = key || '__other__';
+    const collapsed = !this._isSeriesCollapsed(k);
+    this._collapsed[k] = collapsed;
+    this._syncGroupCollapsed(k, collapsed);
+    this._syncShelfSeriesCollapsed(k, collapsed);
+    this._syncExpandAllButton();
+    this._scheduleShelfScrubber();
+    this._persistCollapsed();
+  },
+
+  /** 仅清单/筛选变化时才重建货架轨道（折叠切换走 _syncShelfSeriesCollapsed，不重建） */
+  _renderShelfTrack() {
+    if (!this._shelfTrackEl) return;
+    const all = this._allMaterials || [];
+    const view = this._filterMaterials(all, this._query, this._typeFilter);
+    let seq = 0;   // 货架 SVG 用 ms- 前缀、抽屉用 mt-，两视图各自计数不串色
+    this._shelfTrackEl.innerHTML = this._shelfTrackHtml(view, this._appVersion(), this._escHtml, () => seq++);
+    this._scheduleShelfScrubber();
+  },
+
+  _escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  },
+
+  _syncViewButtons() {
+    [this._drawer, this._shelf].forEach((root) => {
+      if (!root) return;
+      root.querySelectorAll('.bm-market-view-btn').forEach((btn) => {
+        const on = btn.getAttribute('data-view') === this._marketView;
+        btn.classList.toggle('is-on', on);
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    });
+  },
+
+  _persistMarketView() {
+    try {
+      const sm = (typeof window !== 'undefined') && window.storageManager;
+      if (sm && typeof sm.putSetting === 'function') sm.putSetting('typewriter:marketView', this._marketView);
+    } catch (_) { /* 忽略 */ }
+  },
+
+  async _loadMarketView() {
+    try {
+      const sm = (typeof window !== 'undefined') && window.storageManager;
+      if (sm && typeof sm.getSetting === 'function') {
+        const v = await sm.getSetting('typewriter:marketView');
+        if (v === 'drawer' || v === 'shelf') this._marketView = v;
+      }
+    } catch (_) { /* 忽略 */ }
+    this._syncViewButtons();
+  },
+
+  /** 与文件组视图互斥：收起文件组列表抽屉或画布画廊（工具栏按钮由 _hideDocPanel / _hideDocGallery 熄灭） */
   _closeDocDrawer() {
     const ctrl = this._ctrl;
-    if (!ctrl || !ctrl._docPanel) return;
-    if (ctrl._docPanel.classList.contains('is-open') && typeof ctrl._hideDocPanel === 'function') {
+    if (!ctrl) return;
+    if (ctrl._docPanel && ctrl._docPanel.classList.contains('is-open') && typeof ctrl._hideDocPanel === 'function') {
       ctrl._hideDocPanel();
+    }
+    if (ctrl._docGalleryEl && ctrl._docGalleryEl.classList.contains('is-open') && typeof ctrl._hideDocGallery === 'function') {
+      ctrl._hideDocGallery();
     }
   },
 
@@ -128,11 +305,19 @@ export const MaterialMarket = {
     drawer.innerHTML =
       '<div class="bm-market-head">' +
         '<span class="bm-market-title">素材市场</span>' +
-        '<button type="button" class="bm-market-refresh" aria-label="刷新素材清单" title="刷新">' + LucideUtils.createIcon('refreshCw', { size: 16, strokeWidth: 1.8 }) + '</button>' +
-        '<button type="button" class="bm-market-close" aria-label="收起素材市场" title="收起">' + LucideUtils.createIcon('x', { size: 16, strokeWidth: 1.8 }) + '</button>' +
+        // 与横版货架 / 文件组抽屉同构：工具按钮收进胶囊组，材质与尺寸随统一头部规则
+        '<div class="bm-market-drawer-tools">' +
+          '<button type="button" class="bm-market-collapse-all" aria-label="折叠全部系列" title="折叠全部系列" aria-pressed="false">' + ICON_COLLAPSE_ALL + '</button>' +
+          '<button type="button" class="bm-market-refresh" aria-label="刷新素材清单" title="刷新">' + ICON_REFRESH + '</button>' +
+          '<button type="button" class="bm-market-view-btn" data-view="shelf" aria-label="工具栏下挂横向货架" title="横向货架" aria-pressed="false">' + ICON_SHELF + '</button>' +
+          '<button type="button" class="bm-market-view-btn" data-view="drawer" aria-label="右侧竖列表" title="竖排列表" aria-pressed="false">' + ICON_LIST + '</button>' +
+          '<button type="button" class="bm-market-close" aria-label="收起素材市场" title="收起">' + ICON_CLOSE + '</button>' +
+        '</div>' +
       '</div>' +
       // 搜索条独立于 body：body 每次筛选/重绘都会整块替换 innerHTML，搜索框放里面会丢焦点。
       '<div class="bm-market-searchbar">' +
+        // 与横版货架同款：内置放大镜 + 胶囊容器，搜索框不再垫在一条裸白底上
+        '<svg class="bm-market-search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>' +
         '<input type="search" class="bm-market-search" aria-label="搜索素材" placeholder="搜索名称 / 作者 / 系列…" autocomplete="off" spellcheck="false">' +
         '<button type="button" class="bm-market-search-clear" aria-label="清空搜索" title="清空搜索" hidden>×</button>' +
         '<span class="bm-market-result-count" aria-live="polite"></span>' +
@@ -144,6 +329,10 @@ export const MaterialMarket = {
     this._drawer = drawer;
     this._filterEl = drawer.querySelector('.bm-market-filterbar');
     this._bodyEl = drawer.querySelector('.bm-market-body');
+    drawer.querySelector('.bm-market-collapse-all').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._toggleAllSeries();
+    });
     // 刷新：绕过宿主 TTL 缓存强制重拉清单（作者更新后立即看到「可更新」）
     drawer.querySelector('.bm-market-refresh').addEventListener('click', () => {
       this._loadMarket(true);
@@ -154,7 +343,265 @@ export const MaterialMarket = {
     // 抽屉内交互不冒泡到画布（避免触发平移 / 取消选中）
     drawer.addEventListener('pointerdown', (e) => e.stopPropagation());
     drawer.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
+    drawer.querySelectorAll('.bm-market-view-btn').forEach((b) => {
+      b.addEventListener('click', (e) => { e.stopPropagation(); this.setView(b.getAttribute('data-view')); });
+    });
     this._bindSearch(drawer);
+    this._syncViewButtons();
+  },
+
+  /** 工具栏下挂横向货架：锚在 .tw-zoom-bar 下沿，不铺满画布；复用抽屉的搜索/筛选/清单渲染 */
+  _ensureShelf() {
+    if (this._shelf) return;
+    const wrap = this._wrap;
+    const shelf = document.createElement('div');
+    shelf.className = 'bm-market-shelf';
+    shelf.setAttribute('role', 'region');
+    shelf.setAttribute('aria-label', '素材市场（工具栏下挂横向货架）');
+    shelf.innerHTML =
+      '<div class="bm-market-head">' +
+        // 头部与居中工具栏同一行：左组贴左、右组贴右，工具栏夹在中间（两端仍铺满画布）
+        '<div class="bm-market-shelf-left">' +
+          '<span class="bm-market-title">素材市场</span>' +
+          '<div class="bm-market-filterbar"></div>' +
+          // 搜索按需展开：平时隐藏，点 ⌕ 后在胶囊内替换 chips；「全部 N」已含总数，不再重复计数
+          '<div class="bm-market-searchbar">' +
+            // 内置同款放大镜，与工具栏/搜索键同一枚描边 SVG
+            '<svg class="bm-market-search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>' +
+            '<input type="search" class="bm-market-search" aria-label="搜索素材" placeholder="搜索名称 / 作者 / 系列…" autocomplete="off" spellcheck="false">' +
+            '<button type="button" class="bm-market-search-clear" aria-label="清空搜索" title="清空搜索" hidden>×</button>' +
+            '<span class="bm-market-result-count" aria-live="polite"></span>' +
+          '</div>' +
+          '<button type="button" class="bm-market-search-toggle" aria-label="搜索素材" aria-expanded="false" title="搜索素材">' +
+            // 与画布工具栏放大镜同一枚描边 SVG（18px / stroke 1.7 / currentColor），不再用小号文字字符
+            '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>' +
+          '</button>' +
+        '</div>' +
+        '<div class="bm-market-shelf-right">' +
+          '<button type="button" class="bm-market-collapse-all" aria-label="折叠全部系列" title="折叠全部系列" aria-pressed="false">' + ICON_COLLAPSE_ALL + '</button>' +
+          '<button type="button" class="bm-market-refresh" aria-label="刷新素材清单" title="刷新">' + ICON_REFRESH + '</button>' +
+          '<button type="button" class="bm-market-view-btn" data-view="shelf" aria-label="工具栏下挂横向货架" title="横向货架" aria-pressed="false">' + ICON_SHELF + '</button>' +
+          '<button type="button" class="bm-market-view-btn" data-view="drawer" aria-label="右侧竖列表" title="竖排列表" aria-pressed="false">' + ICON_LIST + '</button>' +
+          '<button type="button" class="bm-market-close" aria-label="收起素材市场" title="收起">' + ICON_CLOSE + '</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="bm-market-body bm-market-shelf-body">' +
+        '<div class="market-list bm-market-shelf-track"><div class="market-loading">正在从竹林素材市场加载…</div></div>' +
+        // 专用滑杆：把「翻动素材」的命中区从卡片区收敛到这条细轨，杜绝与画布贴纸/拖素材手势冲突
+        '<div class="bm-market-shelf-scrubber" role="slider" tabindex="0" aria-label="素材滑轨" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">' +
+          // 复用打字机太极印的同一图案，做滑轨的个性化抓手
+          '<div class="bm-market-shelf-scrub-thumb">' +
+            '<svg viewBox="0 0 64 64" aria-hidden="true">' +
+              '<circle class="tw-taiji-field" cx="32" cy="32" r="30"></circle>' +
+              '<path class="tw-taiji-yin" d="M32 2 A30 30 0 0 0 32 62 A15 15 0 0 1 32 32 A15 15 0 0 0 32 2 Z"></path>' +
+              '<circle class="tw-taiji-eye-light" cx="32" cy="17" r="4"></circle>' +
+              '<circle class="tw-taiji-eye-dark" cx="32" cy="47" r="4"></circle>' +
+            '</svg>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    // 与文件组画廊同为 flex 同级节点，但**不能照抄画廊的 insertBefore(canvasLayer) 锚点**：
+    // 运行时 .tw-canvas(flex:1) 与 .tw-mm 都是层根直接子级，querySelector('.tw-mm') 会命中后者，
+    // 把货架插到 .tw-canvas 之后 → 被 flex:1 的画布顶到下方（画廊因显式 hidden 了画布才没暴露）。
+    // 货架不隐藏画布，故必须固定插到层根第一个子级，才能与顶部居中工具栏同高。
+    wrap.insertBefore(shelf, wrap.firstChild);
+    this._shelf = shelf;
+    this._shelfFilterEl = shelf.querySelector('.bm-market-filterbar');
+    this._shelfBodyEl = shelf.querySelector('.bm-market-shelf-body');
+    this._shelfTrackEl = shelf.querySelector('.bm-market-shelf-track');
+    this._shelfScrubEl = shelf.querySelector('.bm-market-shelf-scrubber');
+    this._shelfScrubThumbEl = shelf.querySelector('.bm-market-shelf-scrub-thumb');
+    // 事件委托绑在常驻轨道上：每次重绘 innerHTML 后无需重绑，也不会叠加重复监听
+    this._shelfTrackEl.addEventListener('click', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('.bm-shelf-series') : null;
+      if (!btn) return;
+      e.stopPropagation();
+      this._toggleSeries(btn.getAttribute('data-series'));
+    });
+    this._bindShelfScrubber();
+    this._bindShelfDragIntent();
+    shelf.querySelector('.bm-market-collapse-all').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._toggleAllSeries();
+    });
+    shelf.querySelector('.bm-market-refresh').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._loadMarket(true);
+    });
+    shelf.querySelectorAll('.bm-market-view-btn').forEach((b) => {
+      b.addEventListener('click', (e) => { e.stopPropagation(); this.setView(b.getAttribute('data-view')); });
+    });
+    shelf.querySelector('.bm-market-close').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.close();
+    });
+    shelf.addEventListener('pointerdown', (e) => e.stopPropagation());
+    shelf.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
+    this._bindSearch(shelf);
+    this._bindShelfSearchToggle(shelf);
+    this._syncViewButtons();
+  },
+
+  /** 横版胶囊搜索按需展开：点 ⌕ 用搜索框替换 chips；空输入失焦 / Esc / 再点 ⌕ 自动收回 */
+  _bindShelfSearchToggle(shelf) {
+    const left = shelf.querySelector('.bm-market-shelf-left');
+    const btn = shelf.querySelector('.bm-market-search-toggle');
+    const input = shelf.querySelector('.bm-market-search');
+    if (!left || !btn || !input) return;
+    const setOpen = (open, clearQuery) => {
+      left.classList.toggle('is-searching', !!open);
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (open) input.focus();
+      else if (clearQuery) this._clearSearch();
+      else input.blur();
+    };
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setOpen(!left.classList.contains('is-searching'), true);
+    });
+    input.addEventListener('focusout', () => {
+      setTimeout(() => {
+        if (left.classList.contains('is-searching') && !(input.value || '').trim() && !this._query) {
+          setOpen(false, true);
+        }
+      }, 0);
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.stopImmediatePropagation(); e.preventDefault(); setOpen(false, true); }
+    });
+  },
+
+  /** 专用滑杆驱动横向轨道：把「翻动货架」的命中区收敛到滑轨，卡片区不再响应平移，
+   *  彻底避免与画布贴纸选中/拖动及缩略图拖到画布落素材冲突；滚轮横滚仍可用。 */
+  _bindShelfScrubber() {
+    const track = this._shelfTrackEl, bar = this._shelfScrubEl, thumb = this._shelfScrubThumbEl;
+    if (!track || !bar || !thumb) return;
+    const geometry = () => {
+      const bw = bar.clientWidth || 1;
+      const tw = 26;   // 太极珠抓手固定直径，与 CSS 一致
+      return { bw, tw, travel: Math.max(0, bw - tw), maxScroll: Math.max(0, track.scrollWidth - track.clientWidth) };
+    };
+    const applyRatio = (ratio) => {
+      const g = geometry();
+      if (g.maxScroll <= 0) return;
+      track.scrollLeft = Math.max(0, Math.min(1, ratio)) * g.maxScroll;
+      this._syncShelfScrubber();
+    };
+    let drag = null;
+    bar.addEventListener('pointerdown', (e) => {
+      if (e.button != null && e.button !== 0) return;
+      const g = geometry();
+      if (g.maxScroll <= 0) return;
+      const rect = bar.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const curLeft = parseFloat((thumb.style.transform || '').replace(/[^0-9.-]/g, '')) || 0;
+      const onThumb = x >= curLeft && x <= curLeft + g.tw;
+      drag = { id: e.pointerId, grab: onThumb ? x - curLeft : g.tw / 2 };
+      try { bar.setPointerCapture(e.pointerId); } catch (_) {}
+      bar.classList.add('is-dragging');
+      applyRatio((x - drag.grab) / Math.max(1, g.travel));
+    });
+    bar.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const rect = bar.getBoundingClientRect();
+      applyRatio((e.clientX - rect.left - drag.grab) / Math.max(1, geometry().travel));
+    });
+    const end = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      drag = null;
+      bar.classList.remove('is-dragging');
+      try { bar.releasePointerCapture(e.pointerId); } catch (_) {}
+    };
+    bar.addEventListener('pointerup', end);
+    bar.addEventListener('pointercancel', end);
+    if (typeof window !== 'undefined') window.addEventListener('blur', () => { drag = null; bar.classList.remove('is-dragging'); });
+    track.addEventListener('scroll', () => this._syncShelfScrubber(), { passive: true });
+    if (typeof window !== 'undefined') window.addEventListener('resize', () => this._syncShelfScrubber());
+    bar.addEventListener('keydown', (e) => {
+      const step = 120;
+      if (e.key === 'ArrowRight') track.scrollLeft += step;
+      else if (e.key === 'ArrowLeft') track.scrollLeft -= step;
+      else if (e.key === 'Home') track.scrollLeft = 0;
+      else if (e.key === 'End') track.scrollLeft = track.scrollWidth;
+      else return;
+      e.preventDefault();
+      this._syncShelfScrubber();
+    });
+  },
+
+  /** 滑块长度按「可视宽度 / 总宽度」缩放，位置按 scrollLeft 比例；素材不足一屏时隐藏滑杆 */
+  _syncShelfScrubber() {
+    const track = this._shelfTrackEl, bar = this._shelfScrubEl, thumb = this._shelfScrubThumbEl;
+    if (!track || !bar || !thumb) return;
+    const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth);
+    // 折叠/筛选会缩短轨道：先把越界的 scrollLeft 夹回新上限，再算比例，防止太极珠停在旧位置
+    if (track.scrollLeft > maxScroll) track.scrollLeft = maxScroll;
+    bar.classList.toggle('is-idle', maxScroll <= 0);
+    const bw = bar.clientWidth || 1;
+    const tw = 26;
+    const travel = Math.max(0, bw - tw);
+    const ratio = maxScroll > 0 ? Math.max(0, Math.min(1, track.scrollLeft / maxScroll)) : 0;
+    thumb.style.width = tw + 'px';
+    thumb.style.transform = 'translateX(' + Math.round(ratio * travel) + 'px)';
+    bar.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+  },
+
+  /** 轨道拖拽「方向锁」：按下后看首个超过 8px 的位移方向——
+   *  横向先到 = 逛货架（滚动轨道，且在捕获阶段拦掉 dragstart，不把素材拎起来）；
+   *  纵向先到且落点是可以拖的缩略图 = 才放行「拖到画布落素材」。
+   *  按钮 / 输入框 / 滑杆不参与。 */
+  _bindShelfDragIntent() {
+    const shelf = this._shelf, track = this._shelfTrackEl;
+    if (!shelf || !track) return;
+    let lock = null;   // null | 'h' 横向滚轨道 | 'v' 纵向取素材 | 'n' 忽略
+    let start = null;
+    shelf.addEventListener('pointerdown', (e) => {
+      if (e.button != null && e.button !== 0) return;
+      const t = e.target;
+      if (t && t.closest && t.closest('.market-btn, input, .bm-market-shelf-scrubber, .bm-market-search-toggle, .bm-shelf-series')) return;
+      const thumb = t && t.closest ? t.closest('.bm-market-thumb') : null;
+      const canExtract = !!(thumb && thumb.getAttribute('draggable') === 'true');
+      start = { x: e.clientX, y: e.clientY, scroll: track.scrollLeft, canExtract };
+      lock = null;
+    }, true);
+    if (this._onShelfDragMove) window.removeEventListener('pointermove', this._onShelfDragMove);
+    this._onShelfDragMove = (e) => {
+      if (!start) return;
+      const dx = e.clientX - start.x, dy = e.clientY - start.y;
+      const adx = Math.abs(dx), ady = Math.abs(dy);
+      if (lock === null) {
+        // 阈值必须小于浏览器原生 dragstart 的启动阈值（Chromium 约 4~5px）：
+        // 否则纵向拖缩略图时 dragstart 先于 lock 定方向触发，此时 lock 还是 null 被拦 → 第一次拖不起来。
+        if (Math.max(adx, ady) < 2) return;
+        if (ady > adx) lock = start.canExtract ? 'v' : 'n';   // 纵向：只有可拖缩略图才提取，否则忽略
+        else lock = 'h';                                      // 横向：一律滚轨道
+      }
+      if (lock === 'h') track.scrollLeft = start.scroll - dx;
+    };
+    window.addEventListener('pointermove', this._onShelfDragMove);
+    const end = () => { lock = null; start = null; };
+    if (this._onShelfDragEnd) window.removeEventListener('pointerup', this._onShelfDragEnd);
+    this._onShelfDragEnd = end;
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+    // 只有「纵向已锁且落点可拖」才放行原生 dragstart；其余（横向/未定向/非缩略图）一律拦掉
+    if (this._onShelfDragStart) shelf.removeEventListener('dragstart', this._onShelfDragStart, true);
+    this._onShelfDragStart = (e) => {
+      if (lock === 'v') return;
+      if (e.cancelable !== false) e.preventDefault();
+      e.stopPropagation();
+    };
+    shelf.addEventListener('dragstart', this._onShelfDragStart, true);
+  },
+
+  /** 下挂货架：点击画布不再收起（它只占顶部一条，不应干扰画布选卡/拖贴纸），
+   *  收起只走 × / 工具栏入口再点 / Esc。货架跨画布操作保持常驻展开。 */
+  _bindShelfEscCloser() {
+    if (this._onShelfEsc) document.removeEventListener('keydown', this._onShelfEsc);
+    this._onShelfEsc = (e) => {
+      if (e.key === 'Escape' && this._shelf && this._shelf.classList.contains('is-open')) this.close();
+    };
+    document.addEventListener('keydown', this._onShelfEsc);
   },
 
   /** 搜索接线：type=search 原生 clear 钮 + 自绘清空钮；输入防抖 120ms（小清单，纯本地）。
@@ -188,31 +635,43 @@ export const MaterialMarket = {
     if (this._searchTimer) { clearTimeout(this._searchTimer); this._searchTimer = 0; }
     this._query = '';
     this._typeFilter = '';
-    const input = this._drawer && this._drawer.querySelector('.bm-market-search');
-    const clear = this._drawer && this._drawer.querySelector('.bm-market-search-clear');
-    if (input) { input.value = ''; input.focus(); }
-    if (clear) clear.hidden = true;
+    [this._drawer, this._shelf].forEach((root) => {
+      if (!root) return;
+      const input = root.querySelector('.bm-market-search');
+      const clear = root.querySelector('.bm-market-search-clear');
+      if (input) input.value = '';
+      if (clear) clear.hidden = true;
+    });
     this._renderMarketBody(this._allMaterials);
+  },
+
+  /** 加载态/错误态同步写入两视图 body；货架必须写入常驻轨道节点，
+   *  不能替换 _shelfBodyEl.innerHTML —— 那会销毁绑着按住拖动监听的 _shelfTrackEl，
+   *  导致随后 _renderMarketBody 把卡片写进脱离 DOM 的旧节点、货架空白。 */
+  _setBodiesHtml(html) {
+    if (this._bodyEl) this._bodyEl.innerHTML = html;
+    if (this._shelfTrackEl) this._shelfTrackEl.innerHTML = html;
+    else if (this._shelfBodyEl) this._shelfBodyEl.innerHTML = html;
   },
 
   async _loadMarket(force) {
     const mgr = (typeof window !== 'undefined' && window.storageManager) || null;
     if (!mgr || typeof mgr.fetchMaterialMarketManifest !== 'function') {
-      this._bodyEl.innerHTML = '<div class="market-empty">素材市场功能暂不可用</div>';
+      this._setBodiesHtml('<div class="market-empty">素材市场功能暂不可用</div>');
       return;
     }
-    this._bodyEl.innerHTML = '<div class="market-loading">正在从竹林素材市场加载…</div>';
+    this._setBodiesHtml('<div class="market-loading">正在从竹林素材市场加载…</div>');
     let data;
     try {
       data = await mgr.fetchMaterialMarketManifest(!!force);
     } catch (e) {
-      this._bodyEl.innerHTML = '<div class="market-empty">素材市场加载失败，请稍后重试</div>';
+      this._setBodiesHtml('<div class="market-empty">素材市场加载失败，请稍后重试</div>');
       return;
     }
     this._installedVersions = (data && data.installed) || {}; // 宿主权威版本表 → 「可更新」判定
     const list = (data && data.manifest && data.manifest.materials) || [];
     if (!list.length) {
-      this._bodyEl.innerHTML = '<div class="market-empty">素材市场暂无素材</div>';
+      this._setBodiesHtml('<div class="market-empty">素材市场暂无素材</div>');
       return;
     }
     await this._restoreCollapsed();
@@ -269,15 +728,127 @@ export const MaterialMarket = {
 
   /** chips 点击 → 切换形态筛选并重绘（筛选态仅本次会话有效，不做持久化） */
   _bindTypeChips(list) {
-    (this._filterEl || this._bodyEl).querySelectorAll('.bm-market-chip').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const t = btn.getAttribute('data-type') || '';
-        if (this._typeFilter === t) return;
-        this._typeFilter = t;
-        this._renderMarketBody(list);
+    [this._filterEl, this._shelfFilterEl].forEach((root) => {
+      if (!root) return;
+      root.querySelectorAll('.bm-market-chip').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const t = btn.getAttribute('data-type') || '';
+          if (this._typeFilter === t) return;
+          this._typeFilter = t;
+          this._renderMarketBody(list);
+        });
       });
     });
+  },
+
+  /** 单张素材卡 HTML：抽屉分组列表与下挂扁平单排共用，避免两视图逻辑分叉 */
+  _marketCardHtml(m, i, appVer, esc, forShelf) {
+    const installed = !!this._installed[m.id];
+    // D · minAppVersion 门控：素材要求的宿主版本高于当前 → 明确拒绝（不下载 / 不入沙箱 / 不可拖）
+    const need = m.minAppVersion || '';
+    const blocked = !meetsMinVersion(appVer, need);
+    // 货架按住轨道是「平移」，故把拖素材到画布的把手收敛到缩略图；抽屉仍整卡可拖
+    const canDrag = installed && !blocked;
+    const cardDragAttr = (!forShelf && canDrag) ? ' draggable="true"' : '';
+    const thumbDragAttr = (forShelf && canDrag) ? ' draggable="true"' : '';
+    // C · schema 预留 previewUrl：优先内联预览（素材自带 / 已装源码回填），缺失再按 URL 懒加载
+    const preview = installed && this._installed[m.id].preview ? this._installed[m.id].preview : (m.preview || '');
+    const thumb = preview
+      ? '<div class="bm-market-thumb"' + thumbDragAttr + '>' + SvgIsolate.isolate(preview, (forShelf ? 'ms' : 'mt') + i + '-') + '</div>'
+      : (m.previewUrl
+          ? '<div class="bm-market-thumb"' + thumbDragAttr + '><img class="bm-market-thumb-img" loading="lazy" decoding="async" alt="" src="' + esc(m.previewUrl) + '"></div>'
+          : '<div class="bm-market-thumb bm-market-thumb-empty"' + thumbDragAttr + '>无预览</div>');
+    const typeLabel = m.type === 'sticker' ? '贴纸'
+      : (m.type === 'paper' ? '皮肤'
+        : (m.type === 'font' ? '字体'
+          : (m.type === 'template' ? '模板' : (m.type || ''))));
+    // B · 「可更新」：以宿主权威版本表比对（与主题 / 模块市场同式）
+    const ver = m.version || '';
+    const rec = this._installedVersions[m.id];
+    const hasUpdate = installed && !!ver && !!rec && rec.version !== ver;
+    const ICON = {
+      download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+      trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>',
+      ban: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>'
+    };
+    const btn = blocked
+      ? '<button class="market-btn install is-blocked" disabled data-id="' + esc(m.id) + '" title="不可用" aria-label="不可用">' + ICON.ban + '</button>'
+      : (!installed
+          ? '<button class="market-btn install" data-id="' + esc(m.id) + '" data-url="' + esc(m.url || '') + '" data-version="' + esc(ver) + '" data-min-app="' + esc(need) + '" title="下载" aria-label="下载">' + ICON.download + '</button>'
+          : (hasUpdate
+              ? '<button class="market-btn install" data-action="update" data-id="' + esc(m.id) + '" data-url="' + esc(m.url || '') + '" data-version="' + esc(ver) + '" data-min-app="' + esc(need) + '" title="更新" aria-label="更新">' + ICON.download + '</button>' +
+                '<button class="market-btn uninstall" data-id="' + esc(m.id) + '" title="删除" aria-label="删除">' + ICON.trash + '</button>'
+              : '<button class="market-btn uninstall" data-id="' + esc(m.id) + '" title="删除" aria-label="删除">' + ICON.trash + '</button>'));
+    // 货架隐藏名称列（预览已直观），用 title 兜底可读性：悬停仍可看到素材名
+    const shelfTitle = forShelf ? ' title="' + esc(m.name || m.id) + '"' : '';
+    return '<div class="market-card bm-material-card' + (installed ? ' installed' : '') + '"' + cardDragAttr +
+      ' data-id="' + esc(m.id) + '" data-type="' + esc(m.type || '') + '"' + shelfTitle + '>' +
+      thumb +
+      '<div class="market-card-main">' +
+        '<div class="market-card-head">' +
+          '<span class="market-card-name">' + esc(m.name || m.id) + '</span>' +
+          (hasUpdate ? '<span class="market-update-badge">可更新 v' + esc(ver) + '</span>' : '') +
+          '<span class="bm-material-type">' + typeLabel + '</span>' +
+        '</div>' +
+        (m.author ? '<div class="market-card-author">作者：' + esc(m.author) + (m.version ? ' · v' + esc(m.version) : '') + '</div>' : '') +
+        (blocked
+          ? '<div class="bm-market-hint is-blocked">需插件 ≥ v' + esc(need) + '</div>'
+          : (installed ? '<div class="bm-market-hint">拖入画布使用</div>' : '')) +
+      '</div>' +
+      '<div class="market-card-actions">' + btn + '</div>' +
+    '</div>';
+  },
+
+  /** 系列展示名（两视图单一真源）：有 series 加「系列」后缀，无 series 统一叫「其他素材」 */
+  _seriesLabel(key) {
+    const k = String(key == null ? '' : key).trim();
+    return k ? k + '系列' : '其他素材';
+  },
+
+  /** 是否处于搜索/形态筛选态：筛选时忽略折叠，避免「有命中却因系列收起而看不到」 */
+  _isFiltering() {
+    return !!String(this._query == null ? '' : this._query).trim() || !!this._typeFilter;
+  },
+
+  /** 系列有效折叠态（两视图单一真源；未分组素材用 __other__，筛选态恒展开） */
+  _isSeriesCollapsed(key) {
+    return !this._isFiltering() && !!this._collapsed[key || '__other__'];
+  },
+
+  /** 按 series 归组（两视图共用）：桶顺序与组内顺序都沿用清单原序，无 series 归入空 key */
+  _groupMaterials(list) {
+    const order = [];
+    const buckets = new Map();
+    (Array.isArray(list) ? list : []).forEach((m) => {
+      if (!m) return;
+      const key = m.series || '';
+      if (!buckets.has(key)) { buckets.set(key, []); order.push(key); }
+      buckets.get(key).push(m);
+    });
+    return order.map((key) => ({ key, items: buckets.get(key) }));
+  },
+
+  /** 下挂货架的扁平单排：与抽屉同源分组/命名/计数；系列切换处插一枚可点按竖排系列名
+   *  （折叠＝隐藏该系列卡片，只留常驻按钮以便再次展开），所有卡片仍在同一水平带内。 */
+  _shelfTrackHtml(view, appVer, esc, nextSeq) {
+    const filtering = this._isFiltering();
+    return this._groupMaterials(view).map(({ key, items }) => {
+      const label = this._seriesLabel(key);
+      const collapsed = !filtering && this._isSeriesCollapsed(key);
+      const keyAttr = esc(key || '__other__');
+      const tag = '<button type="button" class="bm-shelf-series' + (collapsed ? ' is-collapsed' : '') + '"' +
+        ' data-series="' + keyAttr + '" aria-expanded="' + (!collapsed) + '"' +
+        (filtering ? ' aria-disabled="true"' : '') +
+        ' title="' + esc((collapsed ? '展开' : '收起') + label) + '">' +
+        '<span class="bm-shelf-series-name">' + esc(label) + '</span>' +
+        '<span class="bm-shelf-series-count">' + items.length + '</span>' +
+        '<span class="bm-market-group-arrow" aria-hidden="true"></span>' +
+        '</button>';
+      // 卡片包一层 display:contents 容器：视觉上仍是扁平单排，折叠时只切容器 is-collapsed
+      const cards = items.map((m) => this._marketCardHtml(m, nextSeq(), appVer, esc, true)).join('');
+      return tag + '<div class="bm-shelf-series-items' + (collapsed ? ' is-collapsed' : '') + '" data-series="' + keyAttr + '">' + cards + '</div>';
+    }).join('');
   },
 
   _renderMarketBody(list) {
@@ -287,132 +858,96 @@ export const MaterialMarket = {
     // D · 宿主版本（bridge 经 app:ready 下发）；未下发时为空串 → 门控放行，不误杀
     const appVer = this._appVersion();
     // 文本统一转义：原实现 name/author 未转义，新增 series 入 DOM 时一并补上
-    const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const esc = this._escHtml;
     // 形态 chips 数量基于全量清单（搜索不该改变「各形态共有多少」的可选项计数）
-    if (this._filterEl) this._filterEl.innerHTML = this._typeChipsHtml(all);
+    const chipsHtml = this._typeChipsHtml(all);
+    if (this._filterEl) this._filterEl.innerHTML = chipsHtml;
+    if (this._shelfFilterEl) this._shelfFilterEl.innerHTML = chipsHtml;
     // 形态筛选 + 搜索 AND 组合，再按 series 分组（分组主轴仍是 series）
     const view = this._filterMaterials(all, this._query, this._typeFilter);
     // 结果计数常驻可见（行业契约：筛选后必须能看到结果数，避免「素材变少」被误读成数据丢失）
-    const countEl = this._drawer && this._drawer.querySelector('.bm-market-result-count');
-    if (countEl) countEl.textContent = (this._query || this._typeFilter) ? ('找到 ' + view.length + ' 个') : ('共 ' + view.length + ' 个');
+    const countText = (this._query || this._typeFilter) ? ('找到 ' + view.length + ' 个') : ('共 ' + view.length + ' 个');
+    [this._drawer, this._shelf].forEach((root) => {
+      const c = root && root.querySelector('.bm-market-result-count');
+      if (c) c.textContent = countText;
+    });
     if (!view.length) {
-      this._bodyEl.innerHTML =
-        '<div class="market-empty">没有匹配的素材<button type="button" class="bm-market-clear-all">清除筛选</button></div>';
+      this._setBodiesHtml('<div class="market-empty">没有匹配的素材<button type="button" class="bm-market-clear-all">清除筛选</button></div>');
       this._bindTypeChips(all);
-      const clearEmpty = this._bodyEl.querySelector('.bm-market-clear-all');
-      if (clearEmpty) clearEmpty.addEventListener('click', () => this._clearSearch());
+      [this._bodyEl, this._shelfBodyEl].forEach((body) => {
+        const clearEmpty = body && body.querySelector('.bm-market-clear-all');
+        if (clearEmpty) clearEmpty.addEventListener('click', () => this._clearSearch());
+      });
       return;
     }
-    // 按 series 分组：组顺序与组内顺序都沿用 manifest 原顺序；无 series 的归入「其他素材」
-    const order = [];
-    const buckets = new Map();
-    view.forEach((m) => {
-      const key = m.series || '';
-      if (!buckets.has(key)) { buckets.set(key, []); order.push(key); }
-      buckets.get(key).push(m);
-    });
+    // 按 series 分组：与货架共用同一归组与命名（_groupMaterials / _seriesLabel），避免两视图口径分叉
     let seq = 0; // 全局递增：保证 SvgIsolate 的实例前缀在分组后仍唯一
-    const groups = order.map((key) => {
-      const items = buckets.get(key);
-      const collapsed = !!this._collapsed[key || '__other__'];
-      const cards = items.map((m) => {
-        const i = seq++;
-        const installed = !!this._installed[m.id];
-        // D · minAppVersion 门控：素材要求的宿主版本高于当前 → 明确拒绝（不下载 / 不入沙箱 / 不可拖）
-        const need = m.minAppVersion || '';
-        const blocked = !meetsMinVersion(appVer, need);
-        // C · schema 预留 previewUrl：优先内联预览（素材自带 / 已装源码回填），缺失再按 URL 懒加载
-        const preview = installed && this._installed[m.id].preview ? this._installed[m.id].preview : (m.preview || '');
-        const thumb = preview
-          ? '<div class="bm-market-thumb">' + SvgIsolate.isolate(preview, 'mt' + i + '-') + '</div>'
-          : (m.previewUrl
-              ? '<div class="bm-market-thumb"><img class="bm-market-thumb-img" loading="lazy" decoding="async" alt="" src="' + esc(m.previewUrl) + '"></div>'
-              : '<div class="bm-market-thumb bm-market-thumb-empty">无预览</div>');
-        const typeLabel = m.type === 'sticker' ? '贴纸'
-          : (m.type === 'paper' ? '皮肤'
-            : (m.type === 'font' ? '字体'
-              : (m.type === 'template' ? '模板' : (m.type || ''))));
-        // B · 「可更新」：以宿主权威版本表比对（与主题 / 模块市场同式）
-        const ver = m.version || '';
-        const rec = this._installedVersions[m.id];
-        const hasUpdate = installed && !!ver && !!rec && rec.version !== ver;
-        const ICON = {
-          download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
-          trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>',
-          ban: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>'
-        };
-        const btn = blocked
-          ? '<button class="market-btn install is-blocked" disabled data-id="' + esc(m.id) + '" title="不可用" aria-label="不可用">' + ICON.ban + '</button>'
-          : (!installed
-              ? '<button class="market-btn install" data-id="' + esc(m.id) + '" data-url="' + esc(m.url || '') + '" data-version="' + esc(ver) + '" data-min-app="' + esc(need) + '" title="下载" aria-label="下载">' + ICON.download + '</button>'
-              : (hasUpdate
-                  ? '<button class="market-btn install" data-action="update" data-id="' + esc(m.id) + '" data-url="' + esc(m.url || '') + '" data-version="' + esc(ver) + '" data-min-app="' + esc(need) + '" title="更新" aria-label="更新">' + ICON.download + '</button>' +
-                    '<button class="market-btn uninstall" data-id="' + esc(m.id) + '" title="删除" aria-label="删除">' + ICON.trash + '</button>'
-                  : '<button class="market-btn uninstall" data-id="' + esc(m.id) + '" title="删除" aria-label="删除">' + ICON.trash + '</button>'));
-        const dragAttr = installed && !blocked ? ' draggable="true"' : '';
-        return '<div class="market-card bm-material-card' + (installed ? ' installed' : '') + '"' + dragAttr +
-          ' data-id="' + esc(m.id) + '" data-type="' + esc(m.type || '') + '">' +
-          thumb +
-          '<div class="market-card-main">' +
-            '<div class="market-card-head">' +
-              '<span class="market-card-name">' + esc(m.name || m.id) + '</span>' +
-              (hasUpdate ? '<span class="market-update-badge">可更新 v' + esc(ver) + '</span>' : '') +
-              '<span class="bm-material-type">' + typeLabel + '</span>' +
-            '</div>' +
-            (m.author ? '<div class="market-card-author">作者：' + esc(m.author) + (m.version ? ' · v' + esc(m.version) : '') + '</div>' : '') +
-            (blocked
-              ? '<div class="bm-market-hint is-blocked">需插件 ≥ v' + esc(need) + '</div>'
-              : (installed ? '<div class="bm-market-hint">拖入画布使用</div>' : '')) +
-          '</div>' +
-          '<div class="market-card-actions">' + btn + '</div>' +
-        '</div>';
-      }).join('');
+    const groups = this._groupMaterials(view).map(({ key, items }) => {
+      const collapsed = this._isSeriesCollapsed(key);
+      const cards = items.map((m) => this._marketCardHtml(m, seq++, appVer, esc)).join('');
       const keyAttr = esc(key || '__other__');
       return '<div class="bm-market-group' + (collapsed ? ' is-collapsed' : '') + '" data-series="' + keyAttr + '">' +
           '<button type="button" class="bm-market-group-head" data-series="' + keyAttr + '" aria-expanded="' + (!collapsed) + '">' +
             '<span class="bm-market-group-arrow"></span>' +
-            '<span class="bm-market-group-name">' + (key ? esc(key) + '系列' : '其他素材') + '</span>' +
+            '<span class="bm-market-group-name">' + esc(this._seriesLabel(key)) + '</span>' +
             '<span class="bm-market-group-count">' + items.length + '</span>' +
           '</button>' +
           '<div class="market-list">' + cards + '</div>' +
         '</div>';
     }).join('');
-    this._bodyEl.innerHTML = groups;
+    // 下挂货架：扁平单排（所有素材同一水平带，无纵向堆叠/竖向滚动）；
+    // 系列名以竖排分隔标签嵌在同一水平带中，不另起一行。轨道节点常驻，按住拖动平移不丢监听。
+    if (this._bodyEl) this._bodyEl.innerHTML = groups;
+    if (this._shelfTrackEl) this._renderShelfTrack();
+    this._syncExpandAllButton();
     // 形态 chips 点击 → 切换筛选并重绘
     this._bindTypeChips(all);
 
-    // 组头点击 → 折叠/展开（卡片始终渲染，靠 CSS 隐藏，切换无需重绘）
-    this._bodyEl.querySelectorAll('.bm-market-group-head').forEach((h) => {
-      h.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const key = h.getAttribute('data-series');
-        const group = h.closest('.bm-market-group');
-        const collapsed = !group.classList.contains('is-collapsed');
-        group.classList.toggle('is-collapsed', collapsed);
-        h.setAttribute('aria-expanded', String(!collapsed));
-        el._collapsed[key] = collapsed;
-        el._persistCollapsed();
+    // 两视图共用同一套卡片事件绑定（折叠/安装/卸载/拖拽），避免逻辑分叉
+    [this._bodyEl, this._shelfBodyEl].forEach((body) => {
+      if (!body) return;
+      // 组头点击 → 折叠/展开（卡片始终渲染，靠 CSS 隐藏，切换无需重绘）
+      body.querySelectorAll('.bm-market-group-head').forEach((h) => {
+        h.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const key = h.getAttribute('data-series');
+          const group = h.closest('.bm-market-group');
+          const collapsed = !group.classList.contains('is-collapsed');
+          group.classList.toggle('is-collapsed', collapsed);
+          h.setAttribute('aria-expanded', String(!collapsed));
+          el._collapsed[key] = collapsed;
+          el._syncGroupCollapsed(key, collapsed);
+          el._syncShelfSeriesCollapsed(key, collapsed);
+          el._syncExpandAllButton();
+          el._scheduleShelfScrubber();
+          el._persistCollapsed();
+        });
       });
-    });
 
-    this._bodyEl.querySelectorAll('.market-btn.install').forEach((b) => {
-      b.addEventListener('click', (e) => {
-        e.stopPropagation();
-        el._install(b.getAttribute('data-id'), b.getAttribute('data-url'), b.getAttribute('data-version') || '', b.getAttribute('data-action') === 'update', b.getAttribute('data-min-app') || '');
+      body.querySelectorAll('.market-btn.install').forEach((b) => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          el._install(b.getAttribute('data-id'), b.getAttribute('data-url'), b.getAttribute('data-version') || '', b.getAttribute('data-action') === 'update', b.getAttribute('data-min-app') || '');
+        });
       });
-    });
-    this._bodyEl.querySelectorAll('.market-btn.uninstall').forEach((b) => {
-      b.addEventListener('click', (e) => {
-        e.stopPropagation();
-        el._uninstall(b.getAttribute('data-id'));
+      body.querySelectorAll('.market-btn.uninstall').forEach((b) => {
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          el._uninstall(b.getAttribute('data-id'));
+        });
       });
-    });
-    this._bodyEl.querySelectorAll('.bm-material-card.installed').forEach((card) => {
-      card.addEventListener('dragstart', (e) => {
-        const id = card.getAttribute('data-id');
-        e.dataTransfer.setData('text/plain', JSON.stringify({ id, type: card.getAttribute('data-type') }));
-        e.dataTransfer.effectAllowed = 'copy';
-      });
+      const bindDragStart = (handle) => {
+        handle.addEventListener('dragstart', (e) => {
+          const card = handle.closest('.bm-material-card');
+          if (!card || !e.dataTransfer) return;
+          const id = card.getAttribute('data-id');
+          e.dataTransfer.setData('text/plain', JSON.stringify({ id, type: card.getAttribute('data-type') }));
+          e.dataTransfer.effectAllowed = 'copy';
+        });
+      };
+      body.querySelectorAll('.bm-material-card.installed').forEach(bindDragStart);
+      // 货架把拖拽把手收敛在缩略图，避免与「按住水平拖轨道」冲突
+      body.querySelectorAll('.bm-market-thumb[draggable="true"]').forEach(bindDragStart);
     });
   },
 
@@ -545,6 +1080,7 @@ export const MaterialMarket = {
     } catch (e) {
       console.warn('[MaterialMarket] 读取折叠态失败:', e && e.message);
     }
+    this._syncExpandAllButton();
   },
 
   /** 重载恢复：按 id 取回源码（优先宿主 material:load 读 vault 文件，取不到则回退持久化里的 code）
@@ -667,6 +1203,8 @@ export const MaterialMarket = {
       const t = e.target;
       if (!t || !t.closest) return false;
       if (t.closest('.bm-market-drawer')) return false;   // 素材抽屉自身：不落卡
+      if (t.closest('.bm-market-shelf')) return false;    // 下挂横向货架自身：不落卡
+      if (t.closest('.tw-doc-gallery')) return false;     // 文件组画廊：组卡片拖拽排序，不落卡
       if (t.closest('.tw-preview-modal')) return false;   // 整篇预览弹窗：不落卡
       return true;
     };
@@ -1197,6 +1735,11 @@ export const MaterialMarket = {
       // 关键：不冒泡到画布 —— 贴纸不是 .tw-card，冒泡上去会被判定为「拖空白」而启动框选 / 平移。
       // （同 CanvasZoomUI 缩放条与卡片浮层的既有约定：浮层内交互一律 stopPropagation。）
       e.stopPropagation();
+      // Alt 拖动复制：自由态贴纸待命，真实拖动后才克隆并拖副本；依附态仍走卡片内微调
+      if (e.altKey && !rec.parentId && ctrl && typeof ctrl._altCopyDrag === 'function') {
+        ctrl._altCopyDrag(e, el);
+        return;
+      }
       // 【依附态】坐标为「相对便签」的 % / em，随父卡整体移动：既不进统一选区，
       // 也不走画布级整体拖拽（否则 Shift 选中后拖卡片，松手按 px 覆写 left/top 弹飞）。
       // 此处改为在便签内微调：屏幕位移先抵消画布缩放、再反向旋转到卡片本地系，最后归一成 % / em。
@@ -1223,12 +1766,13 @@ export const MaterialMarket = {
     let built = false;
     const ensureBuilt = () => {
       if (built) return;
+      // 【根因】2026-12-30 补记
+      // 事故现象：撕拉层渲染出「undefined」文字，内容层隐藏后贴纸看起来「消失」（实测截图）。
+      // 自我纠错：我原把 material.render 解构出来单独调用，误以为它无 this 依赖；
+      // 丢 this 后 this.preview=undefined，故改为 material.render() 方法形式调用，
+      // 与 content 层 isolateStickerHtml 保持一致。
       // 惰性构建：首撕才付隔离成本；两份独立前缀防 url(#id) 串引用。
       // face=正面全尺寸；inner=背胶的全尺寸淡化图案（CSS 里 grayscale+brightness 淡化半透）。
-      // 【根因】必须以 material.render() 方法形式调用：素材 render() 内部用 this.preview，
-      // 若解构出 render 单独调用会丢 this → this.preview=undefined → 撕拉层渲染成「undefined」
-      // 文字（实测截图），且内容层被隐藏后贴纸看起来「消失」。与 content 层
-      // isolateStickerHtml(material, ...) 内部同样走 material.render() 保持一致。
       const mat = this._installed[rec.material];
       const src = mat && typeof mat.render === 'function' ? mat.render() : '';
       face.innerHTML = SvgIsolate.isolate(src, rec.id + '-pf-');
@@ -1244,9 +1788,10 @@ export const MaterialMarket = {
       e.preventDefault(); e.stopPropagation();
       const content = el.querySelector('.bm-sticker-content');
       const r = (content || el).getBoundingClientRect();
-      // 【根因】getBoundingClientRect 是旋转后的轴对齐包围盒：贴纸转 45° 时 120×120 → 170×170，
-      // 用它当尺寸画 face/inner 会把撕起的纸放大 1.41 倍。撕拉几何必须在贴纸「局部坐标系」算：
-      // 尺寸用布局宽高（不含旋转）；指针屏幕坐标绕贴纸中心反向旋转 totalRot 回到局部系。
+      // 【根因】2026-12-30 补记
+      // 事故现象：贴纸转 45° 时 getBoundingClientRect 从 120×120 变 170×170，撕起的纸被放大 1.41 倍。
+      // 自我纠错：我原拿旋转后的轴对齐包围盒当尺寸画 face/inner；改为在贴纸局部坐标系算几何：
+      // 尺寸用布局宽高（不含旋转），指针屏幕坐标经缩放与反向旋转 totalRot 回到局部系。
       const w = (content || el).offsetWidth || r.width || 1;
       const h = (content || el).offsetHeight || r.height || 1;
       const cx = r.left + r.width / 2, cy = r.top + r.height / 2;   // 包围盒中心 = 旋转中心

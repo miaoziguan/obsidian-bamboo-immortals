@@ -1219,6 +1219,8 @@ window.addEventListener('message', (e) => {
 // 监听到达时若打字机按钮尚未挂载则只缓存，待 typewriterFeature 挂载后读取应用，
 // 使按钮初始态与宿主侧栏态一致（抗视图实例重建 / webapp 重载造成的错位）。
 ScrollManager._zen = false;
+// 一键全屏期间的机身宽度锁定态：全屏态保持进全屏前像素宽，不随容器变宽放大
+ScrollManager._zenFrameLock = false;
 window.addEventListener('message', (e) => {
   if (e.data && e.data.type === 'scroll:zen') {
     ScrollManager._zen = !!(e.data.zen);
@@ -1227,6 +1229,25 @@ window.addEventListener('message', (e) => {
       sw.setAttribute('aria-checked', ScrollManager._zen ? 'true' : 'false');
       sw.title = ScrollManager._zen ? '退出全屏：恢复左右侧栏' : '一键全屏：收起左右侧栏';
       sw.setAttribute('aria-label', sw.title);
+    }
+  }
+  if (e.data && e.data.type === 'scroll:zen-frame') {
+    ScrollManager._zenFrameLock = !!(e.data.locked);
+    if (typeof TypewriterFeature !== 'undefined' && typeof TypewriterFeature._setZenFrameLock === 'function') {
+      TypewriterFeature._setZenFrameLock(ScrollManager._zenFrameLock);
+    }
+  }
+  if (e.data && e.data.type === 'scroll:zen-recenter') {
+    if (typeof TypewriterFeature === 'undefined') return;
+    // capture：冻结瞬间记录中心点锚（仅供单栏折叠，不锁机身宽）
+    if (e.data.capture) {
+      if (typeof TypewriterFeature._captureZenWorldCenter === 'function') {
+        TypewriterFeature._captureZenWorldCenter();
+      }
+    } else if (typeof TypewriterFeature._restoreZenWorldCenter === 'function') {
+      // onThaw 先解冻 iframe 再发本消息，经 postMessage 到达时新布局已生效；
+      // 直接读 clientWidth/clientHeight（会强制取最新布局），不用冻结期尺寸（React Flow #4653 的教训）
+      TypewriterFeature._restoreZenWorldCenter();
     }
   }
 });

@@ -84,7 +84,7 @@ describe('缩放条语义分组 DOM', () => {
     expect(groups.every((g) => g.querySelectorAll(':scope > button').length > 0)).toBe(true);
   });
 
-  test('按钮相对顺序与分组前完全一致（不挪动任何入口）', () => {
+  test('按钮分组顺序固定，素材市场置于 canvas 组最末（便签档工具栏最右）', () => {
     const host = document.createElement('div');
     const bar = CanvasZoomUI.mount(host, fullAdapter()).el;
     const acts = Array.from(bar.querySelectorAll('button')).map((b) => b.dataset.act);
@@ -92,7 +92,7 @@ describe('缩放条语义分组 DOM', () => {
     expect(acts).toEqual([
       'goalplan', 'import', 'share-png', 'notes', 'tint', 'hand',
       'out', 'reset', 'in', 'fit',
-      'doc-groups', 'market', 'link-toggle', 'order-badges', 'bg', 'snap-grid', 'snap-objects', 'float', 'light', 'search',
+      'doc-groups', 'link-toggle', 'order-badges', 'bg', 'snap-grid', 'snap-objects', 'float', 'light', 'search', 'market',
     ]);
     expect(new Set(acts).size).toBe(acts.length);
   });
@@ -247,9 +247,10 @@ describe('缩放条呼吸感 CSS 契约', () => {
     const btn = bar.querySelector('.tw-zoom-docgroups');
     expect(btn).not.toBeNull();
     expect(btn.getAttribute('aria-pressed')).toBe('false');
-    // 入口位于 canvas 组内、素材市场键之前（两个右侧抽屉入口相邻，便于理解互斥）
-    const acts = Array.from(bar.querySelectorAll('button')).map((b) => b.dataset.act);
-    expect(acts.indexOf('doc-groups')).toBe(acts.indexOf('market') - 1);
+    // 入口同在 canvas 组内：文件组在组首、素材市场调到组末（便签档工具栏最右）
+    const acts = Array.from(bar.querySelectorAll('.tw-zoom-group--canvas button')).map((b) => b.dataset.act);
+    expect(acts[0]).toBe('doc-groups');
+    expect(acts[acts.length - 1]).toBe('market');
   });
 });
 

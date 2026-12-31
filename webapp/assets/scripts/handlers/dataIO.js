@@ -1,4 +1,42 @@
 import { TypewriterStore } from '../services/TypewriterStore.js';
+
+// 【关键决策】2026-12-30
+// 事故现象：dataIO 四处（单文件导出兜底 / 整包导出兜底 / 单文件导入 / 整包导入）各写一份
+//   UI 偏好映射，已漂移：userThemeChosen 在单文件导入里落进 default 分支写成 ''、另两处漏掉；
+//   autoSaveInterval 在单文件导入里丢成 '' 却在另两处硬编码 '2000'。
+// 自我纠错：我原先按「哪条路径要用就抄一份映射」补代码，导致同一偏好在不同入口表现不一致；
+//   改为单一 normalizeUiPreferences(state) + UI_PREFERENCE_KEYS，四处全部同源。
+const UI_PREFERENCE_KEYS = Object.freeze([
+    'theme', 'autoSyncTheme', 'userThemeChosen', 'weatherEnabled', 'weatherCity', 'weatherExpanded',
+    'quoteSource', 'quoteEnabled', 'colorTheme', 'autoSaveInterval',
+    'displayWidth', 'displayFontScale', 'displayGapScale', 'displayHue',
+    'displayLightness', 'displayBackgroundEnabled',
+]);
+
+/** UI 运行状态 → settings.json 偏好键的唯一归一化入口（所有导出兜底与导入恢复共用） */
+function normalizeUiPreferences(state) {
+    const ui = (state && state.ui) || {};
+    // 与 store.js 初始 ui 的默认开启项保持一致：字段缺省（undefined）按默认 true，
+    // 显式 false 才写 'false'；真实运行态 ui 总有值，此口径仅影响兜底/测试态。
+    const bool = (key, defaultOn) => ui[key] === undefined ? (defaultOn ? 'true' : 'false') : (ui[key] ? 'true' : 'false');
+    const pref = {
+        theme: ui.isDarkMode ? 'dark' : 'light',
+        autoSyncTheme: bool('autoSyncTheme', true),
+        userThemeChosen: bool('userThemeChosen', false),
+        weatherEnabled: bool('weatherEnabled', true),
+        weatherCity: ui.weatherCity || '',
+        weatherExpanded: bool('weatherExpanded', true),
+        quoteSource: ui.quoteSource || '',
+        quoteEnabled: bool('quoteEnabled', true),
+        colorTheme: ui.currentTheme || 'bamboo',
+        autoSaveInterval: '2000',
+    };
+    for (const key of ['displayWidth', 'displayFontScale', 'displayGapScale', 'displayHue', 'displayLightness', 'displayBackgroundEnabled']) {
+        pref[key] = ui[key] || '';
+    }
+    return pref;
+}
+
 window.DataIO = {
 
     /**
@@ -87,23 +125,9 @@ window.DataIO = {
                 case 'goals': raw = s.globalGoals || []; break;
                 case 'settings':
                     raw = {
-                        theme: s.ui.isDarkMode ? 'dark' : 'light',
-                        colorTheme: s.ui.currentTheme || 'bamboo',
+                        ...normalizeUiPreferences(s),
                         balance: s.balance,
                         shopStats: s.stats,
-                        autoSyncTheme: s.ui.autoSyncTheme ? 'true' : 'false',
-                        weatherEnabled: s.ui.weatherEnabled ? 'true' : 'false',
-                        weatherCity: s.ui.weatherCity || '',
-                        weatherExpanded: s.ui.weatherExpanded ? 'true' : 'false',
-                        quoteSource: s.ui.quoteSource || '',
-                        quoteEnabled: s.ui.quoteEnabled ? 'true' : 'false',
-                        autoSaveInterval: '2000',
-                        displayWidth: s.ui.displayWidth || '',
-                        displayFontScale: s.ui.displayFontScale || '',
-                        displayGapScale: s.ui.displayGapScale || '',
-                        displayHue: s.ui.displayHue || '',
-                        displayLightness: s.ui.displayLightness || '',
-                        displayBackgroundEnabled: s.ui.displayBackgroundEnabled || '',
                     };
                     break;
                 case 'purchaseHistory': raw = s.purchaseHistory || { records: [] }; break;
@@ -255,26 +279,11 @@ window.DataIO = {
                 break;
             case 'settings':
                 if (typeof target !== 'object' || Array.isArray(target)) throw new Error('设置数据格式不正确（应为对象）');
-                // 保留当前 UI 偏好不被导入覆盖
-                const cur = store.getState();
-                const uiKeys = ['theme', 'autoSyncTheme', 'userThemeChosen', 'weatherEnabled', 'weatherCity', 'weatherExpanded',
-                    'quoteSource', 'quoteEnabled', 'colorTheme', 'autoSaveInterval',
-                    'displayWidth', 'displayFontScale', 'displayGapScale', 'displayHue',
-                    'displayLightness', 'displayBackgroundEnabled'];
+                // 保留当前 UI 偏好不被导入覆盖（与其余三处共用同一归一化入口）
+                const savedPrefs = normalizeUiPreferences(store.getState());
                 for (const [k, v] of Object.entries(target)) {
-                    if (uiKeys.includes(k)) {
-                        // 保留当前 UI 设置
-                        const curVal = (() => {
-                            switch (k) {
-                                case 'theme': return cur.ui.isDarkMode ? 'dark' : 'light';
-                                case 'autoSyncTheme': return cur.ui.autoSyncTheme ? 'true' : 'false';
-                                case 'weatherEnabled': return cur.ui.weatherEnabled ? 'true' : 'false';
-                                case 'weatherExpanded': return cur.ui.weatherExpanded ? 'true' : 'false';
-                                case 'quoteEnabled': return cur.ui.quoteEnabled ? 'true' : 'false';
-                                case 'colorTheme': return cur.ui.currentTheme || 'bamboo';
-                                default: return cur.ui[k] || '';
-                            }
-                        })();
+                    if (UI_PREFERENCE_KEYS.includes(k)) {
+                        const curVal = savedPrefs[k];
                         if (curVal !== '' && curVal !== null && curVal !== undefined) {
                             await storageManager.putSetting(k, curVal);
                         }
@@ -310,10 +319,9 @@ window.DataIO = {
                 purchaseHistory: s.purchaseHistory,
                 incomeHistory: s.incomeHistory,
                 settings: {
-                    theme: s.ui.isDarkMode ? 'dark' : 'light',
-                    colorTheme: s.ui.currentTheme || 'bamboo',
+                    ...normalizeUiPreferences(s),
                     balance: s.balance,
-                    shopStats: s.stats
+                    shopStats: s.stats,
                 }
             };
         }
@@ -385,27 +393,10 @@ window.DataIO = {
                 throw new Error('备份文件中没有所选范围的数据');
             }
 
-            // 智能 settings 合并：保留当前 UI 偏好不被覆盖
+            // 智能 settings 合并：保留当前 UI 偏好不被覆盖（唯一归一化入口）
             let savedUISettings = {};
             if (data.settings && (scope === 'all' || scope === 'shopOnly')) {
-                const cur = store.getState();
-                savedUISettings = {
-                    theme: cur.ui.isDarkMode ? 'dark' : 'light',
-                    autoSyncTheme: cur.ui.autoSyncTheme ? 'true' : 'false',
-                    weatherEnabled: cur.ui.weatherEnabled ? 'true' : 'false',
-                    weatherCity: cur.ui.weatherCity || '',
-                    weatherExpanded: cur.ui.weatherExpanded ? 'true' : 'false',
-                    quoteSource: cur.ui.quoteSource || '',
-                    quoteEnabled: cur.ui.quoteEnabled ? 'true' : 'false',
-                    colorTheme: cur.ui.currentTheme || 'bamboo',
-                    autoSaveInterval: '2000',
-                    displayWidth: cur.ui.displayWidth || '',
-                    displayFontScale: cur.ui.displayFontScale || '',
-                    displayGapScale: cur.ui.displayGapScale || '',
-                    displayHue: cur.ui.displayHue || '',
-                    displayLightness: cur.ui.displayLightness || '',
-                    displayBackgroundEnabled: cur.ui.displayBackgroundEnabled || '',
-                };
+                savedUISettings = normalizeUiPreferences(store.getState());
             }
 
             await storageManager.importData(data, options);

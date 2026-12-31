@@ -1,7 +1,7 @@
 // ModeController — 从 typewriterFeature 巨型单例（B1 解耦）抽出的子系统。
 // 方法体逐字搬运，所有内部调用经 ctrl._xxx 由 feature 委托壳自动解析回原对象。
 // 共享常量（裸名引用由本 import 提供；测试 harness 剥离 import 时由 twConfig 挂 globalThis 兜底）
-import { ICON_PRINT, ICON_X, ICON_FONT_DOWN, ICON_FONT_UP, ICON_ZOOM_OUT, ICON_ZOOM_IN, ICON_PAPER, ICON_MOVE_UP, ICON_MOVE_DOWN, ICON_LV_UP, ICON_LV_DOWN, ICON_ROTATE } from './twConfig.js';
+import { ICON_GRID, ICON_LIST, ICON_CLOSE, ICON_PRINT, ICON_X, ICON_FONT_DOWN, ICON_FONT_UP, ICON_ZOOM_OUT, ICON_ZOOM_IN, ICON_PAPER, ICON_MOVE_UP, ICON_MOVE_DOWN, ICON_LV_UP, ICON_LV_DOWN, ICON_ROTATE } from './twConfig.js';
 import { STACK_STEP, STACK_LEVELS, TYPE_SPEED, NOTE_CAP, WRITE_FLOW_GAP, SAVE_DEBOUNCE, LOD_DENSITY, ZOOM_MIN, ZOOM_MAX, ZOOM_STEP } from './twConfig.js';
 // 三档差异真源（P2）：抬头 / 输入上限 / 元信息条 / 机身键语义 / 文档种类 / 装饰归属 → 全部查表
 import { ModePolicy, META_IDS } from './modePolicy.js';
@@ -10,6 +10,7 @@ import { FONTS, FONT_LABELS, FONT_FEEDBACK } from './twConfig.js';
 import { PAPERS, PAPER_LABELS, PAPER_FEEDBACK, PAPER_TITLES } from './twConfig.js';
 import { LEVELS, LEVEL_LABELS, LEVEL_FEEDBACK, LEVEL_GROUPS, LEVEL_LADDER } from './twConfig.js';
 import { TypewriterStore } from '../../services/TypewriterStore.js';
+import { DocGallery } from './docGallery.js';
 import { SpatialIndex } from '../../services/SpatialIndex.js';
 import { GeoCache } from '../../services/GeoCache.js';
 import { MindmapFeature } from './mindmapFeature.js';
@@ -195,8 +196,15 @@ export const ModeController = {
       // 【性能·B】不销毁、只「停放」：自由贴纸留在装饰层里隐藏即可，切回便签档时免去全量重建；
       //   依附在卡片里的贴纸会随卡片被清掉，故此时仍走 detach（清空后切回再重建）。
       if (!ModePolicy.ownsStickers(mode) && typeof ctrl._parkStickers === 'function') await ctrl._parkStickers();
-      // 导图自绘层；便签/写作共用同一张卡片画布作为渲染介质，但数据各存各的
-      ctrl._canvas.hidden = ctrl._mode === 'mindmap';
+      // 素材市场属于便签档：离开便签档时收起面板（顶部横向货架 / 右侧竖抽屉都收），
+      // 否则入口按钮已被 applyModeChrome 隐藏、面板却还挂在层根上（切档逻辑不一致）。
+      if (!ModePolicy.ownsStickers(mode) && ctrl._materialMarket && typeof ctrl._materialMarket.close === 'function') {
+        ctrl._materialMarket.close();
+      }
+      // 导图自绘层；便签/写作共用同一张卡片画布作为渲染介质，但数据各存各的。
+      // 文件画廊开着时画布必须保持隐藏（画廊是透明底铺满层根，画布一露内容就透出来）。
+      ctrl._canvas.hidden = ctrl._mode === 'mindmap'
+        || !!(ctrl._docGalleryEl && ctrl._docGalleryEl.classList.contains('is-open'));
       // 写作档外观必须**先于**载入卡片生效：_loadDoc 会量卡片尺寸并做「带入视野」校正，
       // 若此刻还挂着便签的纸样样式，量到的是纸样尺寸（连 aspect-ratio 都不同），位置会算歪。
       ctrl._refreshModeScope();
@@ -302,6 +310,9 @@ export const ModeController = {
   // (was _renderDocPanel)
   async renderDocPanel(ctx) {
     const { state, ctrl } = ctx;
+    // 画廊打开时，所有组变更（切组/改名/删除/切档）统一转发给画廊重渲，避免两处列表漂移
+    if (ctrl._docGalleryEl && ctrl._docGalleryEl.classList.contains('is-open')
+        && typeof ctrl._renderDocGallery === 'function') return ctrl._renderDocGallery();
     ctrl._ensureDocPanel();
     const panel = ctrl._docPanel;
     if (!panel) return;
@@ -325,6 +336,7 @@ export const ModeController = {
       headText = '写作卡片组'; addText = '＋ 新建卡片组';
     }
     const fallback = kind === 'mindmap' ? '未命名思维导图' : (kind === 'notes' ? '未命名便签' : '未命名草稿');
+    if (typeof ctrl._sortDocGroups === 'function') groups = ctrl._sortDocGroups(kind, groups || []);
     // 重渲保留列表滚动位置（切组 / 改名后不跳回顶部）
     const prevBody = panel.querySelector('.tw-doc-list');
     const prevScroll = prevBody ? prevBody.scrollTop : 0;
@@ -337,21 +349,65 @@ export const ModeController = {
     const t2 = document.createElement('span'); t2.className = 'tw-doc-count'; t2.textContent = String(groups.length);
     heading.appendChild(t1); heading.appendChild(t2);
     head.appendChild(heading);
+    // 视图切换与画廊头部同源：列表视图也必须能切回画布画廊，否则偏好记住 list 后画廊入口消失
+    const tools = document.createElement('div');
+    tools.className = 'tw-doc-gallery-tools';
+    if (typeof ctrl._setDocGroupView === 'function') {
+      // 与画廊头部同源的描边 SVG 图标：「画廊」= 网格、「列表」= 列表
+      [
+        { view: 'gallery', icon: ICON_GRID, title: '画廊视图（画布网格）' },
+        { view: 'list', icon: ICON_LIST, title: '列表视图（右侧抽屉）' },
+      ].forEach((v) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'tw-doc-view-btn' + (v.view === 'list' ? ' is-on' : '');
+        btn.dataset.view = v.view;
+        btn.title = v.title;
+        btn.setAttribute('aria-label', v.title);
+        btn.innerHTML = v.icon;   // 常量 SVG，不含任何用户数据
+        btn.addEventListener('click', () => ctrl._setDocGroupView(v.view));
+        tools.appendChild(btn);
+      });
+    }
+    if (typeof ctrl._hasDocGroupOrder === 'function' && ctrl._hasDocGroupOrder(kind)
+        && typeof ctrl._resetDocGroupOrder === 'function') {
+      const reset = document.createElement('button');
+      reset.type = 'button';
+      reset.className = 'tw-doc-order-reset';
+      reset.title = '恢复默认排序（按最近修改时间）';
+      reset.setAttribute('aria-label', '恢复默认排序');
+      reset.textContent = '↺';
+      reset.addEventListener('click', (e) => { e.stopPropagation(); ctrl._resetDocGroupOrder(kind); });
+      tools.appendChild(reset);
+    }
     const close = document.createElement('button');
     close.type = 'button';
     close.className = 'bm-market-close tw-doc-close';
     close.setAttribute('aria-label', '收起文件组');
     close.title = '收起';
-    close.textContent = '×';
+    close.innerHTML = ICON_CLOSE;   // 常量 SVG，与画廊头部同族
     close.addEventListener('click', () => ctrl._hideDocPanel());
-    head.appendChild(close);
+    tools.appendChild(close);
+    head.appendChild(tools);
     panel.appendChild(head);
     const list = document.createElement('div');
     list.className = 'bm-market-body tw-doc-list';
+    let reorderDragId = null;
+    const canReorder = typeof ctrl._reorderDocGroups === 'function';
+    const colorMap = (ctrl._docGroupColors && ctrl._docGroupColors[kind]) || {};
     groups.forEach((g) => {
       const row = document.createElement('div');
       row.className = 'tw-doc-row' + (g.id === curId ? ' is-on' : '');
       row.dataset.id = g.id;
+      // 与画廊同步的自选色指示点（高/中/低；无自选色时不显示）
+      const groupColor = (typeof DocGallery !== 'undefined' && DocGallery && typeof DocGallery.docColorOf === 'function')
+        ? DocGallery.docColorOf(colorMap, g.id) : '';
+      if (groupColor) {
+        const dot = document.createElement('span');
+        dot.className = 'tw-doc-row-dot ' + ({ high: 'is-high', medium: 'is-medium', low: 'is-low' }[groupColor] || '');
+        dot.title = (groupColor === 'high' ? '高' : groupColor === 'medium' ? '中' : '低') + '优先级';
+        row.appendChild(dot);
+      }
       const name = document.createElement('button');
       name.type = 'button';
       name.className = 'tw-doc-name';
@@ -360,6 +416,52 @@ export const ModeController = {
       name.title = '单击切换组';
       name.addEventListener('click', () => ctrl._switchDocGroup(kind, g.id));
       row.appendChild(name);
+      // 相对时间：与画廊卡片同一口径（DocGallery.relativeTime）
+      const time = document.createElement('span');
+      time.className = 'tw-doc-row-time';
+      time.textContent = (typeof DocGallery !== 'undefined' && DocGallery && typeof DocGallery.relativeTime === 'function')
+        ? DocGallery.relativeTime(g.updatedAt) : '';
+      row.appendChild(time);
+      // 拖拽排序：与画廊卡片同逻辑（拖到另一行上即移到其位置，顺序由回调持久化）
+      if (canReorder) {
+        row.draggable = true;
+        row.addEventListener('dragstart', (e) => {
+          if (e.target && e.target.closest && e.target.closest('button')) { e.preventDefault(); return; }
+          reorderDragId = g.id;
+          row.classList.add('is-dragging');
+          try {
+            e.dataTransfer.setData('text/plain', JSON.stringify({ reorderDoc: g.id }));
+            e.dataTransfer.effectAllowed = 'copyMove';
+            e.dataTransfer.dropEffect = 'move';
+          } catch (_) { /* 忽略 */ }
+        });
+        row.addEventListener('dragend', () => {
+          row.classList.remove('is-dragging');
+          list.querySelectorAll('.is-drop-target').forEach((n) => n.classList.remove('is-drop-target'));
+          reorderDragId = null;
+        });
+        row.addEventListener('dragover', (e) => {
+          if (!reorderDragId || reorderDragId === g.id) return;
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+          row.classList.add('is-drop-target');
+        });
+        row.addEventListener('dragleave', () => row.classList.remove('is-drop-target'));
+        row.addEventListener('drop', (e) => {
+          if (!reorderDragId || reorderDragId === g.id) return;
+          e.preventDefault();
+          e.stopPropagation();
+          row.classList.remove('is-drop-target');
+          const ids = groups.map((x) => x.id);
+          const from = ids.indexOf(reorderDragId);
+          const to = ids.indexOf(g.id);
+          if (from < 0 || to < 0 || from === to) return;
+          const next = ids.filter((x) => x !== reorderDragId);
+          const ti = next.indexOf(g.id);
+          next.splice(from < to ? ti + 1 : ti, 0, reorderDragId);
+          ctrl._reorderDocGroups(kind, next);
+        });
+      }
       // 编辑图标：单击即改组名（比双击更直观，也避免与画布双击误触）
       const edit = document.createElement('button');
       edit.type = 'button';
@@ -437,6 +539,8 @@ export const ModeController = {
       await ctrl._persistDoc('write');          // 当前组落盘到它自己的独立文件
       await TypewriterStore.setWritingCurrent(id);
       await ctrl._loadDoc('write');             // 清空当前画布并载入目标组
+      // 换组=换文档：按新组内容包围盒居中，不受 _fitDone（保护运行中手动平移）与目标组存档旧 offset 影响
+      if (typeof ctrl._recenterNotes === 'function') ctrl._recenterNotes();
       if (ctrl._undoStack) ctrl._undoStack.reset();
       ctrl._scheduleRenderLinks();
       await ctrl._refreshDocBtnLabel();
@@ -577,6 +681,8 @@ export const ModeController = {
       await ctrl._persistDoc('notes');
       await TypewriterStore.setNotesCurrent(id);
       await ctrl._loadDoc('notes');
+      // 换组=换文档：按新组内容包围盒居中，不受 _fitDone（保护运行中手动平移）与目标组存档旧 offset 影响
+      if (typeof ctrl._recenterNotes === 'function') ctrl._recenterNotes();
       // 贴纸按便签组独立持久化：切组后按新组重建（贴纸属于某一组，不跨组串味）
       if (typeof ctrl._reloadStickers === 'function') {
         await ctrl._reloadStickers();
@@ -847,6 +953,7 @@ export const ModeController = {
     // 切档时若抽屉开着，按新档位种类重渲列表（三档组列表语义不同）；并异步刷新入口标题。
     if (P.docKind) {
       if (ctrl._docPanel && ctrl._docPanel.classList.contains('is-open') && typeof ctrl._renderDocPanel === 'function') ctrl._renderDocPanel();
+      if (ctrl._docGalleryEl && ctrl._docGalleryEl.classList.contains('is-open') && typeof ctrl._renderDocGallery === 'function') ctrl._renderDocGallery();
       if (typeof ctrl._refreshDocBtnLabel === 'function') ctrl._refreshDocBtnLabel();
     }
     set('#twPrint', (el) => { el.title = P.buttons.print.title; });

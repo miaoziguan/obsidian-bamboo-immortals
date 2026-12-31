@@ -3,6 +3,7 @@ import type { BambooReviewSettings, ScrollLocation } from '../settings/PluginSet
 import { ensureLegacyMarketPapers } from '../host/legacyPaperMigration';
 import { AppHost } from '../host/AppHost';
 import { AppAPI } from '../host/AppAPI';
+import { createZenFrameFreezer, wrapSidebarAnimation, type SidebarSplit } from './zenFrameFreeze';
 import type BambooReviewPlugin from '../../main';
 
 export const VIEW_TYPE_SCROLL = 'bamboo-scroll';
@@ -43,6 +44,63 @@ export class ScrollView extends ItemView {
   private _location: ScrollLocation = 'center';
   /** 「一键全屏」进入前左右侧栏的折叠态（退出时按此恢复；null = 当前不在全屏态） */
   private _zenPrev: { left: boolean; right: boolean } | null = null;
+  /** 原生侧栏 collapse/expand 钩子解绑函数（视图关闭时恢复原方法） */
+  private _sidebarUnwraps: Array<() => void> = [];
+  /** _toggleZen 正在驱动侧栏折叠：冻结/机身锁定/中心锚已由它负责，原生钩子不重复采样 */
+  private _zenToggling = false;
+  /** 「一键全屏」动画期冻结 iframe 尺寸：Obsidian 侧栏折叠是逐帧宽度动画，iframe 跟着逐帧
+   *  resize 会让浏览器每帧重建 iframe 排版/光栅（实测 ~20ms/帧、16 帧 ~360ms），整段切换掉帧卡顿。
+   *  冻结为当前像素尺寸、等容器宽度稳定后一次性解冻（一次 resize），动效顺滑。 */
+  private readonly _zenFreezer = createZenFrameFreezer(
+    {
+      getIframe: () => this.iframe,
+      getContainer: () => (this.containerEl.children[1] as HTMLElement | undefined) ?? null,
+    },
+    {
+      // 退出全屏解冻后才解除机身宽度锁定：此时 iframe 已回到侧栏宽度，不会在展开动画中先变宽再弹回。
+      // 解冻后（新尺寸已稳定）再让 webapp 按「世界中心点守恒」重算视野，避免内容相对新视口漂移。
+      onThaw: () => {
+        if (!this._isZenNow()) this._postZenFrameLock(false);
+        this._postZenRecenter();
+      },
+    }
+  );
+
+  /** 通知 iframe 锁定/解除打字机机身宽度：全屏态保持进全屏前像素宽，不随容器变宽放大 */
+  private _postZenFrameLock(locked: boolean): void {
+    try {
+      this.iframe?.contentWindow?.postMessage({ type: 'scroll:zen-frame', locked }, '*');
+    } catch { /* iframe 未就绪忽略 */ }
+  }
+
+  /** 解冻后通知 webapp 用新容器尺寸重算视野（保持冻结前视口中心的世界点不动） */
+  private _postZenRecenter(): void {
+    try {
+      this.iframe?.contentWindow?.postMessage({ type: 'scroll:zen-recenter' }, '*');
+    } catch { /* iframe 未就绪忽略 */ }
+  }
+
+  /** 冻结瞬间记录中心点锚：供单栏折叠解冻后按新视口尺寸守恒（不发 scroll:zen-frame，不锁机身宽） */
+  private _postZenCenterCapture(): void {
+    try {
+      this.iframe?.contentWindow?.postMessage({ type: 'scroll:zen-recenter', capture: true }, '*');
+    } catch { /* iframe 未就绪忽略 */ }
+  }
+
+  /** 原生侧栏折叠/展开动画前冻结 iframe：单独折叠左栏同样只发生一次 resize，
+   *  避免动画中途 .tw-case 触顶 max-width 触发 _observeScale 一次性切字号/方形态造成「闪一下」。 */
+  private _bindSidebarFreeze(): void {
+    const ws = this.app.workspace as unknown as { leftSplit?: SidebarSplit; rightSplit?: SidebarSplit };
+    const before = () => {
+      if (this._zenToggling) return;
+      this._zenFreezer.freeze();
+      this._postZenCenterCapture();
+    };
+    this._sidebarUnwraps = [
+      wrapSidebarAnimation(ws?.leftSplit, before),
+      wrapSidebarAnimation(ws?.rightSplit, before),
+    ];
+  }
 
   /**
    * 「一键全屏」：同时折叠 Obsidian 左右侧栏以最大化画面；再点一次恢复进入前的状态。
@@ -50,6 +108,12 @@ export class ScrollView extends ItemView {
    * @returns 切换后是否处于全屏态（true = 已全屏，false = 已恢复）
    */
   private _toggleZen(): boolean {
+    this._zenToggling = true;
+    try { return this._toggleZenImpl(); }
+    finally { this._zenToggling = false; }
+  }
+
+  private _toggleZenImpl(): boolean {
     const ws = this.app.workspace as unknown as {
       leftSplit?: { collapse?: () => void; expand?: () => void; collapsed?: boolean };
       rightSplit?: { collapse?: () => void; expand?: () => void; collapsed?: boolean };
@@ -67,6 +131,8 @@ export class ScrollView extends ItemView {
     if (this._zenPrev || (leftCollapsed && rightCollapsed)) {
       const prev = this._zenPrev ?? { left: false, right: false };
       this._zenPrev = null;
+      // 先冻结 iframe 尺寸再启动侧栏展开动画（动画逐帧改宽度，iframe 不跟着逐帧 resize）
+      this._zenFreezer.freeze();
       try {
         if (!prev.left) ws?.leftSplit?.expand?.();
         if (!prev.right) ws?.rightSplit?.expand?.();
@@ -78,6 +144,9 @@ export class ScrollView extends ItemView {
 
     // 进入全屏：记录两侧原始折叠态 → 两侧都折叠
     this._zenPrev = { left: leftCollapsed, right: rightCollapsed };
+    this._zenFreezer.freeze();
+    // 机身保持进全屏前的像素宽，不随全屏容器变宽而放大（--tw-scale 与卡片字号不变）
+    this._postZenFrameLock(true);
     try {
       ws?.leftSplit?.collapse?.();
       ws?.rightSplit?.collapse?.();
@@ -192,12 +261,15 @@ export class ScrollView extends ItemView {
     cw.postMessage({ type: 'scroll:feature', feature: this._feature }, '*');
     cw.postMessage({ type: 'scroll:location', location: this._location }, '*');
     cw.postMessage({ type: 'scroll:zen', zen: this._isZenNow() }, '*');
+    // 全屏态重载 webapp 时同样要保持机身锁定宽度
+    this._postZenFrameLock(this._isZenNow());
   }
 
   async onOpen(): Promise<void> {
     const container: HTMLElement = this.containerEl.children[1] as HTMLElement;
     container.empty();
     container.addClass('bamboo-scroll-container');
+    this._bindSidebarFreeze();
 
     // 隐藏 Obsidian 视图自带的标题栏（「画中卷」+ < > 导航 + … 菜单）：
     // 画中卷是全屏沉浸式视图，这个面包屑导航栏没有实际用途（用户不会在画中卷里前后翻页），
@@ -323,6 +395,9 @@ export class ScrollView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    for (const unwrap of this._sidebarUnwraps) unwrap();
+    this._sidebarUnwraps = [];
+    this._zenFreezer.dispose();
     if (this.cssChangeRef) {
       this.app.workspace.offref(this.cssChangeRef);
       this.cssChangeRef = null;
@@ -426,6 +501,7 @@ export class ScrollView extends ItemView {
    * 无需关闭/重开视图，也不必依赖热重载是否会重建视图实例。
    */
   async reloadWebapp(): Promise<void> {
+    this._zenFreezer.dispose();
     if (this.cssChangeRef) {
       this.app.workspace.offref(this.cssChangeRef);
       this.cssChangeRef = null;

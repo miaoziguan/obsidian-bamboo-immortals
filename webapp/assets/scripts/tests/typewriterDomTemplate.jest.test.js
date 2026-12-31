@@ -86,6 +86,16 @@ describe('buildTypewriterDomHtml 模板契约', () => {
         expect(css).toMatch(/\.tw-beeper \.tw-taiji-orb \{[^}]*position: fixed;[^}]*left: 50%;[^}]*bottom: calc\(var\(--space-32\) \+ var\(--space-8\)\);/);
         expect(css).toMatch(/\.tw-beeper \.tw-taiji-orb \{[^}]*transform: translateX\(-50%\) scale\(0\.72\);/);
         expect(css).toMatch(/\.scroll-typewriter-feature\.tw-collapsed \.tw-taiji-orb \{[^}]*transform: translateX\(-50%\) scale\(1\);/);
+        // 弧面玉珠：76px 大印与 26px 滑轨珠统一「左上偏心柔光 + 下沿内收」材质，太极缩到 50px 留出玉面
+        const orb = css.match(/(?:^|\n)\.tw-beeper \.tw-taiji-orb \{([^}]*)\}/)[1];
+        expect(orb).toMatch(/background:\s*radial-gradient\(120% 120% at 38% 22%/);
+        expect(orb).toMatch(/inset 0 -3px 6px rgba\(var\(--bamboo-deep-rgb\)/);
+        expect(css).toMatch(/\.tw-taiji-orb svg\s*\{\s*width:\s*50px;\s*height:\s*50px;/);
+        expect(css).toMatch(/:host\(:not\(\.dark\)\) \.tw-beeper \.tw-taiji-orb[\s\S]{0,300}?radial-gradient\(120% 120% at 38% 22%/);
+        // 亮色边缘轻化：玉白釉口 + 减淡投影，同时保留渐层外缘 0.64 的 3:1 轮廓对比
+        const lightOrb = (css.match(/:host\(:not\(\.dark\)\) \.tw-beeper \.tw-taiji-orb,[\s\S]*?inset 0 -2px 5px rgba\(var\(--bamboo-deep-rgb\), 0\.08\);\s*\}/) || [])[0];
+        expect(lightOrb).toMatch(/border:\s*1px solid rgba\(var\(--white-rgb\), 0\.65\)/);
+        expect(lightOrb).toMatch(/rgba\(var\(--bamboo-deep-rgb\), 0\.64\) 100%\)/);
         expect(css).toContain('@keyframes tw-taiji-spin');
         expect(css).toContain('prefers-reduced-motion: reduce');
         // button 化后必须清原生外观与全局 min-touch-target(44px)，并保留原药丸度量
@@ -134,6 +144,12 @@ describe('buildTypewriterDomHtml 模板契约', () => {
             expect(block).toContain('0 0 0 0.16em');
             expect(block).not.toContain('inset');
         }
+        // PRINT 图标亮/暗统一用淡化主题色（--bamboo-deep 混 18% 白；纯深竹青过重、白图标仅 1.41:1 看不清）
+        const printBase = css.match(/\.tw-print \{([^}]*)\}/);
+        expect(printBase[1]).toMatch(/color:\s*color-mix\(in srgb, var\(--bamboo-deep\) 82%, rgb\(var\(--white-rgb\)\)\)/);
+        expect(lightPrint[0]).not.toMatch(/color:/);
+        const darkPrint = css.match(/body\.dark \.tw-print, :host\(\.dark\) \.tw-print \{([\s\S]*?)\n\}/);
+        expect(darkPrint[1]).not.toMatch(/color:/);
         // 全系统正上方顶光：机壳/屏幕 180deg，按钮高光水平居中，无斜向光源残留
         expect(css).not.toMatch(/linear-gradient\((?:in oklab )?(?:135|155|160|110)deg/);
         expect(css).toMatch(/\.tw-case \{[^}]*linear-gradient\(180deg/);

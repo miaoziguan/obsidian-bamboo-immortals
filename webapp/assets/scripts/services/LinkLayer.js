@@ -192,98 +192,99 @@ export class LinkLayer {
    *   1) 选边 —— 按两元素相对位置自动挑 上/右/下/左 出线边，线垂直于该边射出；
    *   2) 路线 —— bezier(曲线，默认) / straight(直线)：可逐条切换，并支持拖中点弯曲。
    *  悬空连线（任一端元素已删）自动跳过。 */
-  render() {
+  /** @param {object} [opts]  opts.dirtyIds：拖动期只重算端点涉及这些节点的连线（增量渲染） */
+  render(opts) {
     if (!this._container) return;
     const svg = this.ensureLayer();
-    const items = [];
-    // 【P8 视口剔除】连线端点优先从宿主几何缓存取（卡片被剔时 DOM 已卸载，但仍能精确画连线）；
-    // 未注入 getGeom 时（思维子弹等不剔除的场景）回退到「按 id 查 DOM 元素」的旧逻辑，行为不变。
-    if (typeof this.opts.getGeom === 'function') {
-      // 【性能】同帧几何去重：同一节点常被多条连线共享，旧实现每条线两端各取一次 →
-      // L 条线 = 2L 次 getGeom；而每次 getGeom 内还要取 canvas rect + 视口 scale
-      // + card.getBoundingClientRect() + 2×offsetWidth/Height。拖拽时每帧都跑一遍，
-      // 是「一拖就掉帧、卡越多越明显」的主要来源之一。按 id 记忆化后降到「不同节点数」次。
-      const memo = new Map();
-      const geomOf = (id) => {
-        if (memo.has(id)) return memo.get(id);
-        const g = this.opts.getGeom(id);
-        memo.set(id, g);
-        return g;
-      };
-      this.getLinks().forEach((l) => {
-        // 端点处于入场/退场动画中（如新卡 tw-feed 的 translateY）时 rect 是中间态，
-        // 此刻画出的是悬空错位的线。宿主可用 isDrawable 声明该端点暂不可画，
-        // 动画结束再触发一次 render 即可在终态位置画出第一笔。
-        if (typeof this.opts.isDrawable === 'function'
-          && (!this.opts.isDrawable(l.from) || !this.opts.isDrawable(l.to))) return;
-        const ga = geomOf(l.from);
-        const gb = geomOf(l.to);
-        if (ga && gb) items.push({ l, ga, gb });
-      });
-    } else {
-      // 未注入 getGeom（思维子弹等不剔除场景）：按 id 查 DOM，并转成与 getGeom 同构的几何对象
-      const toGeom = (el) => (el ? {
-        cx: el.offsetLeft + el.offsetWidth / 2,
-        cy: el.offsetTop + el.offsetHeight / 2,
-        hw: el.offsetWidth / 2 || 1,
-        hh: el.offsetHeight / 2 || 1,
-        rot: Number(el.dataset.rot) || 0,
-      } : null);
-      const byId = this._nodeMap();
-      this.getLinks().forEach((l) => {
-        const ga = toGeom(byId.get(l.from));
-        const gb = toGeom(byId.get(l.to));
-        if (ga && gb) items.push({ l, ga, gb });
-      });
-    }
-    // 【P2-3 连线剔除】两端都不在视口时不绘制该连线（isVisible 由导图剔除态提供；便签无剔除则恒真）
-    if (typeof this.opts.isVisible === 'function') {
-      const iv = this.opts.isVisible;
-      for (let i = items.length - 1; i >= 0; i--) {
-        if (!iv(items[i].l.from) && !iv(items[i].l.to)) items.splice(i, 1);
-      }
-    }
-    // 【性能】结构签名：只有连线的增删/顺序变了才重建 DOM。端点移动（拖元素/旋转/缩放）
-    // 时复用已有元素、只改几何属性。
-    const sig = items.map((it) => it.l.from + '>' + it.l.to).join('|');
-    const reusable = this._linkEls.length === items.length
+    const dragging = !!(this.opts.isDragging && this.opts.isDragging());
+    const dirty = (dragging && opts && opts.dirtyIds && opts.dirtyIds.size) ? opts.dirtyIds : null;
+    const links = this.getLinks();
+    // 先按可见性算出结构签名（不读几何），判断能否复用 DOM / 走增量
+    const visibleLinks = typeof this.opts.isVisible === 'function'
+      ? links.filter((l) => this.opts.isVisible(l.from) || this.opts.isVisible(l.to))
+      : links;
+    const sig = visibleLinks.map((l) => l.from + '>' + l.to).join('|');
+    const reusable = this._linkEls.length === visibleLinks.length
       && this._linkSigCache === sig
       && this._linkEls.every((g) => g && g.group && g.group.parentNode === svg);
-    // 【性能】读写分离（两趟）：先把全部几何一次读完（读 offset* 会触发重排），再统一写属性。
-    // 若按「一条线读完就写」交错进行，则每条线写完后的下一次读都被迫同步重排 → 每帧 O(L) 次强制 reflow。
-    const geoms = items.map((it) => this.linkGeom(it));
+    const incremental = !!(dirty && reusable);
+    // items 与 visibleLinks 严格同索引对齐；增量模式下非 dirty 连线留 null，不碰其几何与 DOM
+    const items = new Array(visibleLinks.length).fill(null);
+
+    // 【P8 视口剔除】连线端点优先从宿主几何缓存取（卡片被剔时 DOM 已卸载，但仍能精确画连线）；
+    // 未注入 getGeom 时（思维子弹等不剔除的场景）回退到「按 id 查 DOM 元素」的旧逻辑，行为不变。
+    const memo = new Map();
+    const geomOf = (id) => {
+      if (memo.has(id)) return memo.get(id);
+      const g = typeof this.opts.getGeom === 'function'
+        ? this.opts.getGeom(id)
+        : null;
+      memo.set(id, g);
+      return g;
+    };
+    const toGeom = (el) => (el ? {
+      cx: el.offsetLeft + el.offsetWidth / 2,
+      cy: el.offsetTop + el.offsetHeight / 2,
+      hw: el.offsetWidth / 2 || 1,
+      hh: el.offsetHeight / 2 || 1,
+      rot: Number(el.dataset.rot) || 0,
+    } : null);
+    const byId = typeof this.opts.getGeom === 'function' ? null : this._nodeMap();
+
+    for (let i = 0; i < visibleLinks.length; i++) {
+      const l = visibleLinks[i];
+      if (incremental && !dirty.has(l.from) && !dirty.has(l.to)) continue;
+      // 端点处于入场/退场动画中（如新卡 tw-feed 的 translateY）时 rect 是中间态，
+      // 此刻画出的是悬空错位的线。宿主可用 isDrawable 声明该端点暂不可画。
+      if (typeof this.opts.isDrawable === 'function'
+        && (!this.opts.isDrawable(l.from) || !this.opts.isDrawable(l.to))) continue;
+      const ga = typeof this.opts.getGeom === 'function' ? geomOf(l.from) : toGeom(byId.get(l.from));
+      const gb = typeof this.opts.getGeom === 'function' ? geomOf(l.to) : toGeom(byId.get(l.to));
+      if (ga && gb) items[i] = { l, ga, gb };
+    }
+    // 【性能】读写分离（两趟）：先读几何，再统一写属性，避免逐条交错触发强制重排
+    const geoms = new Array(items.length).fill(null);
+    for (let i = 0; i < items.length; i++) if (items[i]) geoms[i] = this.linkGeom(items[i]);
     // 【交叉跳线】直线之间两两求交，在一条线的 path 上把交点画成拱桥。
-    // 只替换几何里的 d（线身），箭头/命中层仍用原 d——命中保持沿直线，不影响点击。
-    if (typeof window !== 'undefined' && window.LinkRouting && typeof window.LinkRouting.jumpover === 'function') {
-      const lines = geoms.map((g, i) => ({
-        key: items[i].l.from + '>' + items[i].l.to,
+    // 增量/拖动期跳过 O(L²) 求交，松手由 finishDrag 的全量 render 恢复拱桥视觉。
+    if (!incremental && !dragging
+      && typeof window !== 'undefined' && window.LinkRouting && typeof window.LinkRouting.jumpover === 'function') {
+      const full = [];
+      for (let i = 0; i < items.length; i++) if (items[i] && geoms[i]) full.push({ index: i, it: items[i], g: geoms[i] });
+      const lines = full.map(({ it, g }) => ({
+        key: it.l.from + '>' + it.l.to,
         d: g.d, p1: g.p1, p2: g.p2, straight: g.straight,
         from: g.from, to: g.to,
       }));
       const jumps = window.LinkRouting.jumpover(lines);
       jumps.forEach((d, key) => {
         const i = lines.findIndex((ln) => ln.key === key);
-        if (i >= 0) geoms[i] = Object.assign({}, geoms[i], { d, hitD: lines[i].d });
+        if (i >= 0) {
+          full[i].g = Object.assign({}, full[i].g, { d, hitD: lines[i].d });
+          geoms[full[i].index] = full[i].g;
+        }
       });
     }
     if (reusable) {
-      items.forEach((it, i) => this.applyGeom(this._linkEls[i], geoms[i], it.l));
+      // 增量：只对受影响的连线写 DOM，其余连线的 path / 命中层 / 箭头一字不动
+      for (let i = 0; i < items.length; i++) {
+        if (items[i] && geoms[i]) this.applyGeom(this._linkEls[i], geoms[i], items[i].l);
+      }
     } else {
+      const fullItems = [], fullGeoms = [];
+      for (let i = 0; i < items.length; i++) if (items[i] && geoms[i]) { fullItems.push(items[i]); fullGeoms.push(geoms[i]); }
       Array.from(svg.children).forEach((ch) => {
         if (!ch.classList || !ch.classList.contains('is-temp')) svg.removeChild(ch);
       });
-      this._linkEls = items.map((it, i) => this.buildLink(svg, it, geoms[i]));
+      this._linkEls = fullItems.map((it, i) => this.buildLink(svg, it, fullGeoms[i]));
       this._linkSigCache = sig;
-      // 「连线对 → 元素」索引仅在结构变化时重建（供 setActive / highlightFor 命中）。
-      // reusable 时元素映射不变，拖拽每帧无需重建——省去每帧 O(L) 的 Map 分配。
-      // 放 group（组级 opacity 提亮整条线）+ hit（透明命中层），两者都吃 is-active。
       this._byPair = new Map();
-      items.forEach((it, i) => {
+      fullItems.forEach((it, i) => {
         const g = this._linkEls[i];
         if (g) this._byPair.set(it.l.from + '>' + it.l.to, [g.group, g.hit]);
       });
     }
-    if (this._hoverLink) this.renderControls(this._hoverLink.from, this._hoverLink.to);
+    if (!incremental && this._hoverLink) this.renderControls(this._hoverLink.from, this._hoverLink.to);
   }
 
   /** 为一条连线建出全部 SVG 元素（仅结构变化时调用），返回引用供后续复用更新 */
@@ -784,10 +785,11 @@ export class LinkLayer {
   }
 
   /** watchSize 的配对解除：卡片卸载（视口剔除）时必须调用。
-   *  【根因】原先只 observe 不 unobserve：写作档 WRITE_NO_CULL_MAX=300 以下不剔除、超阈值后
-   *  每轮 cull churn 都给这个共享 RO 新增一条对**已 detach 卡片**的强引用观察 —— 长时间平移后
-   *  观察列表只增不减，且每次触发都在已销毁的 container 上排 rAF。这是全板块唯一无界增长的资源。
-   *  ResizeObserver 无「按元素查询是否被观察」的 API，故由调用方保证 mount/unmount 严格配对。 */
+   *  【根因】2026-12-30 补记
+   *  事故现象：写作档超 WRITE_NO_CULL_MAX 后每轮 cull churn 都给共享 RO 新增对已 detach 卡片的强引用，
+   *  长时间平移后观察列表只增不减，且每次触发都在已销毁 container 上排 rAF —— 全板块唯一无界增长资源。
+   *  自我纠错：我原先只 observe 不配 unobserve，误以为卡片 remove 后 RO 会自动释放；
+   *  ResizeObserver 无「按元素查询是否被观察」的 API，故改为由调用方保证 mount/unmount 严格配对。 */
   unwatchSize(el) {
     if (this._linkRo) this._linkRo.unobserve(el);
   }

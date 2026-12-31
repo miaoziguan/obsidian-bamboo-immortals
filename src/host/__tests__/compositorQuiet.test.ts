@@ -1,23 +1,16 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import { createMockApp } from '../../../test/mocks/obsidian';
 import { AppAPI } from '../AppAPI';
 
-// Obsidian 的 HTMLElement.createEl 扩展在 jsdom 中需最小兜底
-(HTMLElement.prototype as any).createEl = function (tag: string, opts?: { attr?: { id?: string } }) {
-  const el = document.createElement(tag);
-  if (opts?.attr?.id) el.id = opts.attr.id;
-  return el;
-};
-
-describe('宿主合成静默：仅由 iframe 交互信令触发（交互期临时冻结，松手恢复）', () => {
+describe('宿主合成静默：仅由 iframe 交互信令触发（样式写在 styles.css，不动态建 style）', () => {
   afterEach(() => {
     document.body.classList.remove('bamboo-canvas-interacting');
-    document.getElementById('bamboo-interacting-style')?.remove();
-    document.body.replaceChildren();
   });
 
-  it('收到本插件 iframe 的 true/false 信令时切换宿主 class 与高特异性样式', async () => {
+  it('收到本插件 iframe 的 true/false 信令时只切换 body class，样式由 styles.css 承载', async () => {
     const mock = createMockApp();
     const api = new AppAPI(mock.app as any, {} as any, async () => {}, 'noise', '.obsidian', {
       isActive: () => false,
@@ -33,12 +26,16 @@ describe('宿主合成静默：仅由 iframe 交互信令触发（交互期临�
 
     await (api as any).onMessage(msg(true));
     expect(document.body.classList.contains('bamboo-canvas-interacting')).toBe(true);
-    const style = document.getElementById('bamboo-interacting-style');
-    expect(style).not.toBeNull();
-    expect(style!.textContent).toMatch(/backdrop-filter:\s*none/);
-    expect(style!.textContent).toMatch(/animation:\s*none/);
-    expect(style!.textContent).toMatch(/transition:\s*none/);
-    expect(style!.textContent).not.toMatch(/!important/);
+    // Obsidian 审核禁区：宿主侧禁止创建/挂载 <style> 元素
+    expect(document.head.querySelectorAll('style')).toHaveLength(0);
+
+    const css = fs.readFileSync(path.join(__dirname, '../../../styles.css'), 'utf8');
+    const block = css.match(/body\.bamboo-canvas-interacting\.bamboo-canvas-interacting[^{]*\{([^}]*)\}/);
+    expect(block).not.toBeNull();
+    expect(block![1]).toMatch(/backdrop-filter:\s*none/);
+    expect(block![1]).toMatch(/animation:\s*none/);
+    expect(block![1]).toMatch(/transition:\s*none/);
+    expect(block![1]).not.toMatch(/!important/);
 
     await (api as any).onMessage(msg(false));
     expect(document.body.classList.contains('bamboo-canvas-interacting')).toBe(false);

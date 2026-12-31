@@ -225,7 +225,7 @@ export function wrapSidebarAnimation(
       onBefore();
       return orig.apply(this, args);
     };
-    split[key] = wrapped as typeof orig;
+    split[key] = wrapped;
     unwraps.push(() => { if (split[key] === wrapped) split[key] = orig; });
   }
   return () => { for (const u of unwraps) u(); };

@@ -1899,3 +1899,13 @@ body.theme-dark .bm-sel-export-menu{
 .theme-dark .bm-sel-export-h{border-right-color:#3a3a3c;}
 .theme-dark .bm-sel-export-panel{border-top-color:#3a3a3c;}
 .theme-dark .bm-sel-export-item:hover{background:rgba(124,184,146,.18);color:#a8d8b8;}
+
+/* 画布交互期合成静默（宿主侧）：拖动/平移期临时冻结装饰性 backdrop-filter 与动画，
+   双类提升特异性压过主题规则，零 !important；由 AppAPI.setHostCompositorQuiet 切换 body class。 */
+body.bamboo-canvas-interacting.bamboo-canvas-interacting,
+body.bamboo-canvas-interacting.bamboo-canvas-interacting * {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  animation: none;
+  transition: none;
+}

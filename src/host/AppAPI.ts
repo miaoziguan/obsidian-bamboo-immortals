@@ -33,19 +33,10 @@ import { moduleRoutes } from './handlers/moduleHandlers';
 // 拖动帧 24~46ms / 尖峰 217~634ms → 节点滞后光标；交互期关闭后回到 16.67ms 零掉帧。
 // 只冻结装饰性合成（毛玻璃 / animation / transition），不动 filter 与 will-change 以免破坏视觉与合成层。
 const HOST_QUIET_CLASS = 'bamboo-canvas-interacting';
-const HOST_QUIET_STYLE_ID = 'bamboo-interacting-style';
 
 function setHostCompositorQuiet(on: boolean): void {
   if (typeof document === 'undefined' || !document.body) return;
-  if (on && !document.getElementById(HOST_QUIET_STYLE_ID)) {
-    const style = document.head.createEl('style', { attr: { id: HOST_QUIET_STYLE_ID } });
-    // 双类提升特异性压过主题规则，零 !important（遵守全仓 !important 审计基线）
-    style.textContent =
-      `body.${HOST_QUIET_CLASS}.${HOST_QUIET_CLASS}, ` +
-      `body.${HOST_QUIET_CLASS}.${HOST_QUIET_CLASS} * {` +
-      'backdrop-filter: none; -webkit-backdrop-filter: none; animation: none; transition: none; }';
-    document.head.appendChild(style);
-  }
+  // 样式规则写在 styles.css（Obsidian 自动加载），宿主侧禁止运行时创建 <style> 元素
   document.body.classList.toggle(HOST_QUIET_CLASS, !!on);
 }
 

@@ -11,6 +11,7 @@ import { PAPERS, PAPER_LABELS, PAPER_FEEDBACK, PAPER_TITLES } from './twConfig.j
 import { LEVELS, LEVEL_LABELS, LEVEL_FEEDBACK, LEVEL_GROUPS, LEVEL_LADDER } from './twConfig.js';
 import { TypewriterStore } from '../../services/TypewriterStore.js';
 import { DocGallery } from './docGallery.js';
+import { SearchBar } from '../../utils/searchBar.js';
 import { SpatialIndex } from '../../services/SpatialIndex.js';
 import { GeoCache } from '../../services/GeoCache.js';
 import { MindmapFeature } from './mindmapFeature.js';
@@ -186,6 +187,10 @@ export const ModeController = {
       if (typeof ctrl._clearPaperGlowVisual === 'function') ctrl._clearPaperGlowVisual();
 
       ctrl._mode = mode;
+      // 切档清空文件组搜索词并撤销 120ms 待提交防抖：否则旧输入框的 submit 会把
+      // 旧查询词复活到新档画廊，而此时搜索条已收起，表现为「无搜索框却筛掉一组文件」。
+      ctrl._docGroupQuery = '';
+      if (typeof ctrl._collapseDocGallerySearch === 'function') ctrl._collapseDocGallerySearch(true);
       // 落笔生光支持写作档与思维子弹档：只在进入便签档时退出，避免隐藏状态仍在生效。
       if (mode === 'notes' && ctrl._light && ctrl._light.mode === 'paper') {
         ctrl._light.mode = 'off';
@@ -337,9 +342,16 @@ export const ModeController = {
     }
     const fallback = kind === 'mindmap' ? '未命名思维导图' : (kind === 'notes' ? '未命名便签' : '未命名草稿');
     if (typeof ctrl._sortDocGroups === 'function') groups = ctrl._sortDocGroups(kind, groups || []);
-    // 重渲保留列表滚动位置（切组 / 改名后不跳回顶部）
+    ctrl._docGroupAllGroups = groups || [];   // 供输入期 0ms 即时计数（onDraft）
+    if (typeof DocGallery !== 'undefined' && DocGallery && typeof DocGallery.filterGroups === 'function') {
+      groups = DocGallery.filterGroups(groups, ctrl._docGroupQuery || '');
+    }
+    // 重渲保留列表滚动位置（切组 / 改名后不跳回顶部）与搜索框焦点/光标
     const prevBody = panel.querySelector('.tw-doc-list');
     const prevScroll = prevBody ? prevBody.scrollTop : 0;
+    const prevSearch = panel.querySelector('.bm-market-search');
+    const searchFocused = !!(prevSearch && document.activeElement === prevSearch);
+    const searchCaret = searchFocused ? prevSearch.selectionStart : null;
     panel.innerHTML = '';
     const head = document.createElement('div');
     head.className = 'bm-market-head tw-doc-head';
@@ -388,10 +400,21 @@ export const ModeController = {
     close.innerHTML = ICON_CLOSE;   // 常量 SVG，与画廊头部同族
     close.addEventListener('click', () => ctrl._hideDocPanel());
     tools.appendChild(close);
+    // 与画廊/竖向素材市场一致：搜索条在头行下方常驻占一行，不设 ⌕
     head.appendChild(tools);
     panel.appendChild(head);
+    panel.insertAdjacentHTML('beforeend',
+      SearchBar.barHtml({
+        label: '搜索文件组', placeholder: '搜索文件组…', cls: 'tw-doc-searchbar', showCount: true, alwaysVisible: true,
+      }));
     const list = document.createElement('div');
     list.className = 'bm-market-body tw-doc-list';
+    if (!groups.length && ctrl._docGroupQuery) {
+      const empty = document.createElement('div');
+      empty.className = 'tw-doc-empty market-empty';
+      empty.textContent = '没有匹配的文件组';
+      list.appendChild(empty);
+    }
     let reorderDragId = null;
     const canReorder = typeof ctrl._reorderDocGroups === 'function';
     const colorMap = (ctrl._docGroupColors && ctrl._docGroupColors[kind]) || {};
@@ -487,6 +510,32 @@ export const ModeController = {
       list.appendChild(row);
     });
     panel.appendChild(list);
+    SearchBar.bind({
+      host: panel,
+      alwaysVisible: true,
+      query: () => ctrl._docGroupQuery,
+      getTimer: () => ctrl._docGroupSearchTimer,
+      setTimer: (t) => { ctrl._docGroupSearchTimer = t; },
+      onDraft: (q) => {
+        const c = panel.querySelector('.bm-market-result-count');
+        if (c && typeof DocGallery !== 'undefined' && DocGallery.filterGroups) {
+          c.textContent = String(DocGallery.filterGroups(ctrl._docGroupAllGroups || [], q).length);
+        }
+      },
+      onQuery: (q) => {
+        if (typeof ctrl._setDocGroupQuery === 'function') ctrl._setDocGroupQuery(q);
+        else { ctrl._docGroupQuery = q; ctrl._renderDocPanel(); }
+      },
+    });
+    const resultCount = panel.querySelector('.bm-market-result-count');
+    if (resultCount) resultCount.textContent = String(groups.length);
+    if (searchFocused && searchCaret != null) {
+      const inp = panel.querySelector('.bm-market-search');
+      if (inp) {
+        inp.focus();
+        try { inp.setSelectionRange(searchCaret, searchCaret); } catch (_) { /* 忽略 */ }
+      }
+    }
     const foot = document.createElement('div');
     foot.className = 'tw-doc-foot';
     const add = document.createElement('button');
@@ -526,13 +575,16 @@ export const ModeController = {
   async switchWritingGroup(ctx, id) {
     const { state, ctrl } = ctx;
     if (ctrl._mode !== 'write' || ctrl._docBusy || ctrl._switching) return;
-    const cur = (await TypewriterStore.getCurrentWritingGroup()).id;
-    // 切换后**不关闭**菜单：用户常需要在同一张列表里连续比对/切换几组，
-    // 每切一次就收起等于逼他重开。选中态由本方法末尾的 _renderDocPanel() 重渲刷新。
-    if (id === cur) return;
+    // 【P2·锁前置】锁必须在首个 await 之前获取：桥接 I/O 偏慢时快速双击同一行「切组」，
+    // 两次调用都在对方置锁前通过了入口守卫 → 两条流程交错 persistDoc/setWritingCurrent/loadDoc，
+    // A 组内存内容被写进 B 组文件（正是这对锁要防的串味路径）。锁前早退路径由 finally 统一解锁。
     ctrl._docBusy = true;
     ctrl._switching = true;   // 切组窗口挡防抖落盘/剔除重挂载（同 setMode 语义），防旧组内容写进新组文件
     try {
+      const cur = (await TypewriterStore.getCurrentWritingGroup()).id;
+      // 切换后**不关闭**菜单：用户常需要在同一张列表里连续比对/切换几组，
+      // 每切一次就收起等于逼他重开。选中态由本方法末尾的 _renderDocPanel() 重渲刷新。
+      if (id === cur) return;
       ctrl._exitAllEdits();
       if (typeof ctrl._clearSaveTimers === 'function') ctrl._clearSaveTimers();   // 防抖 + 最迟落盘闸双清（测试桩缺委托时回退）
       else if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
@@ -616,16 +668,24 @@ export const ModeController = {
     const commit = async () => {
       if (done) return; done = true;
       const v = input.value.trim();
-      if (kind === 'mindmap') {
-        // 思维导图是纯快照导出、不绑定笔记，改名只改组名
-        await MindmapFeature.renameGroup(id, v || cur);
-      } else if (kind === 'notes') {
-        await TypewriterStore.renameNotesGroup(id, v || cur);
-      } else {
-        await TypewriterStore.renameWritingGroup(id, v || cur);
+      // 【P3·错误面】rename 桥接失败（写盘失败/索引失联）此前静默：done 已置位、列表不重渲，
+      // 重命名输入框以原始形态滞留在面板里，无任何提示。失败必须可见并恢复列表。
+      try {
+        if (kind === 'mindmap') {
+          // 思维导图是纯快照导出、不绑定笔记，改名只改组名
+          await MindmapFeature.renameGroup(id, v || cur);
+        } else if (kind === 'notes') {
+          await TypewriterStore.renameNotesGroup(id, v || cur);
+        } else {
+          await TypewriterStore.renameWritingGroup(id, v || cur);
+        }
+        await ctrl._refreshDocBtnLabel();
+        await ctrl._renderDocPanel();
+      } catch (e) {
+        console.error('[ModeController] 重命名失败', e);
+        if (typeof Toast !== 'undefined' && Toast.showToast) Toast.showToast('重命名失败：' + (e && e.message ? e.message : '未知原因'), 'error');
+        if (typeof ctrl._renderDocPanel === 'function') ctrl._renderDocPanel();
       }
-      await ctrl._refreshDocBtnLabel();
-      await ctrl._renderDocPanel();
     };
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); commit(); }
@@ -638,19 +698,22 @@ export const ModeController = {
   async deleteWritingGroup(ctx, id, title) {
     const { state, ctrl } = ctx;
     if (ctrl._mode !== 'write' || ctrl._docBusy || ctrl._switching) return;
-    const idx = await TypewriterStore.ensureWritingIndex();
-    const g = idx.groups[id];
-    if (!g) return;
-    const warn = '确定删除卡片组「' + (title || '未命名草稿') + '」？此操作无法撤销。';
-    if (!window.confirm(warn)) return;
+    // 【P2·锁前置】与 switchWritingGroup 同口径：ensureIndex 是锁前 await，双击/切删交错窗口
+    // 会串味 —— 锁先拿到手，组不存在/用户取消的早退由 finally 统一解锁。
     ctrl._docBusy = true;
     ctrl._switching = true;   // 删组窗口挡防抖落盘（同 setMode 语义）
     try {
+      const idx = await TypewriterStore.ensureWritingIndex();
+      const g = idx.groups[id];
+      if (!g) return;
+      const warn = '确定删除卡片组「' + (title || '未命名草稿') + '」？此操作无法撤销。';
+      if (!window.confirm(warn)) return;
       ctrl._exitAllEdits();
       if (typeof ctrl._clearSaveTimers === 'function') ctrl._clearSaveTimers();   // 防抖 + 最迟落盘闸双清（测试桩缺委托时回退）
       else if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
       const wasCurrent = (await TypewriterStore.getCurrentWritingGroup()).id === id;
       await TypewriterStore.deleteWritingGroup(id);
+      if (typeof ctrl._pruneDocGroupMeta === 'function') ctrl._pruneDocGroupMeta('write', id);   // 【P3】清排序/配色残档
       if (wasCurrent) await ctrl._loadDoc('write');   // 删的是当前组 → 载入新的当前组
       if (ctrl._undoStack) ctrl._undoStack.reset();
       await ctrl._refreshDocBtnLabel();
@@ -669,12 +732,13 @@ export const ModeController = {
   async switchNotesGroup(ctx, id) {
     const { state, ctrl } = ctx;
     if (ctrl._mode !== 'notes' || ctrl._docBusy || ctrl._switching) return;
-    const cur = (await TypewriterStore.getCurrentNotesGroup()).id;
-    // 切换后不关闭菜单（同上：便于连续切换，选中态由 _renderDocPanel 刷新）
-    if (id === cur) return;
+    // 【P2·锁前置】与 switchWritingGroup 同口径：锁前置到首个 await 之前，早退由 finally 解锁。
     ctrl._docBusy = true;
     ctrl._switching = true;   // 切便签组窗口挡防抖落盘（同 setMode 语义）
     try {
+      const cur = (await TypewriterStore.getCurrentNotesGroup()).id;
+      // 切换后不关闭菜单（同上：便于连续切换，选中态由 _renderDocPanel 刷新）
+      if (id === cur) return;
       ctrl._exitAllEdits();
       if (typeof ctrl._clearSaveTimers === 'function') ctrl._clearSaveTimers();   // 防抖 + 最迟落盘闸双清（测试桩缺委托时回退）
       else if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
@@ -733,19 +797,21 @@ export const ModeController = {
   async deleteNotesGroup(ctx, id, title) {
     const { state, ctrl } = ctx;
     if (ctrl._mode !== 'notes' || ctrl._docBusy || ctrl._switching) return;
-    const idx = await TypewriterStore.ensureNotesIndex();
-    const g = idx.groups[id];
-    if (!g) return;
-    const warn = '确定删除便签组「' + (title || '未命名便签') + '」？此操作无法撤销。';
-    if (!window.confirm(warn)) return;
+    // 【P2·锁前置】与 deleteWritingGroup 同口径。
     ctrl._docBusy = true;
     ctrl._switching = true;   // 删便签组窗口挡防抖落盘（同 setMode 语义）
     try {
+      const idx = await TypewriterStore.ensureNotesIndex();
+      const g = idx.groups[id];
+      if (!g) return;
+      const warn = '确定删除便签组「' + (title || '未命名便签') + '」？此操作无法撤销。';
+      if (!window.confirm(warn)) return;
       ctrl._exitAllEdits();
       if (typeof ctrl._clearSaveTimers === 'function') ctrl._clearSaveTimers();   // 防抖 + 最迟落盘闸双清（测试桩缺委托时回退）
       else if (ctrl._saveTimer) { clearTimeout(ctrl._saveTimer); ctrl._saveTimer = null; }
       const wasCurrent = (await TypewriterStore.getCurrentNotesGroup()).id === id;
       await TypewriterStore.deleteNotesGroup(id);
+      if (typeof ctrl._pruneDocGroupMeta === 'function') ctrl._pruneDocGroupMeta('notes', id);   // 【P3】清排序/配色残档
       if (wasCurrent) await ctrl._loadDoc('notes');
       // 贴纸按便签组独立持久化（key 取当前组）：删的是当前组时已载入另一组，
       // 必须按新组重建贴纸层，否则旧组贴纸残留（pid 指向已删卡）会在下次保存时

@@ -161,3 +161,54 @@ describe('素材市场重启恢复', () => {
     } finally { cleanup(); }
   });
 });
+
+// ── P2 第三批：卸载软删除三件套 + 预览隔离缓存 ─────────────────────────
+describe('P2：素材卸载软删除与预览缓存', () => {
+  test('重建遇缺失素材：渲染灰色占位（数据保留 + 计数），不再静默丢弃', () => {
+    const { MaterialMarket, cleanup } = setup({}, {});
+    try {
+      const canvas = document.createElement('div');
+      const ctrl = { _mode: 'notes', _canvas: canvas };
+      MaterialMarket._ensureDecoLayer = jest.fn(() => canvas);
+      MaterialMarket._cardElById = jest.fn(() => null);
+      MaterialMarket._canvasStickers = [];
+      MaterialMarket._rebuildStickersFromArray([
+        { id: 's1', material: 'gone', x: 10, y: 20, w: 80, h: 80 },
+        { id: 's2', material: 'ink', x: 0, y: 0 },
+      ], ctrl);
+      // 占位：缺失素材的贴纸保留记录（软删除核心）并渲染占位
+      expect(MaterialMarket._canvasStickers).toHaveLength(2);
+      expect(MaterialMarket._missingStickerCount).toBe(2);   // fixture 未预置任何素材：两条都占位
+      const rec = MaterialMarket._canvasStickers[0];
+      expect(rec.material).toBe('gone');                       // 数据保留：重装即恢复
+      expect(rec.el.classList.contains('bm-sticker-missing')).toBe(true);
+      expect(rec.el.title).toContain('素材已卸载');
+      expect(rec.el.style.left).toBe('10px');                  // 坐标保留
+      const second = MaterialMarket._canvasStickers[1];
+      expect(second.material).toBe('ink');
+      expect(second.el.classList.contains('bm-sticker-missing')).toBe(true);  // fixture 未装素材：同样占位
+    } finally { cleanup(); }
+  });
+
+  test('_isolatedPreview 缓存：同键只隔离一次；键区分视图/安装态/version', () => {
+    const { MaterialMarket, cleanup } = setup({}, {});
+    try {
+      MaterialMarket._previewIsolateCache = null;
+      const calls = [];
+      const fakeIso = (svg, prefix) => { calls.push(prefix); return '<svg>' + prefix + '</svg>'; };
+      const prev = global.SvgIsolate;
+      global.SvgIsolate = { isolate: fakeIso };
+      try {
+        const m = { id: 'mat1', version: '1.0.0' };
+        const a = MaterialMarket._isolatedPreview(m, '<svg/>', true, true);
+        const b = MaterialMarket._isolatedPreview(m, '<svg/>', true, true);
+        expect(b).toBe(a);                       // 命中缓存
+        expect(calls).toHaveLength(1);
+        expect(calls[0]).toBe('ms-mat1-');
+        MaterialMarket._isolatedPreview(m, '<svg/>', true, false);   // 视图不同 → 新键
+        expect(calls).toHaveLength(2);
+        expect(calls[1]).toBe('mt-mat1-');
+      } finally { if (prev === undefined) delete global.SvgIsolate; else global.SvgIsolate = prev; }
+    } finally { cleanup(); }
+  });
+});

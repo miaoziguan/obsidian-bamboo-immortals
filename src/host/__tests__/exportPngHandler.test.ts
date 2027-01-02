@@ -18,6 +18,13 @@ function makeCtx() {
   const ctx = {
     respond: (id: string, payload: Resp) => responses.push({ id, payload }),
     respondError: (id: string, msg: string) => errors.push({ id, msg }),
+    // 【P1-4】handler 改走 safeModulePath 红线（分段 '..' + 配置目录），mock 与真实现同判定
+    safeModulePath: (raw: string, label?: string) => {
+      const v = (raw || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!v) throw new Error(`${label || '写入路径'}不能为空`);
+      if (v.split(/[\\/]+/).some((seg) => seg === '..')) throw new Error('路径遍历禁止');
+      return v;
+    },
     writeVaultBinary,
     copyImageToClipboard,
   };

@@ -45,6 +45,7 @@ function roundedPath(points) {
 // 跳线路由纯几何：生产走 ESM import，副作用把模块挂到 window，
 // 供 render()（经 loadModule 剥离 import 的测试/旧上下文）以全局兜底取用。
 import { LinkRouting as _LinkRouting } from '../handlers/features/linkRouting.js';
+import { PointerSession } from '../utils/pointerSession.js';
 if (typeof window !== 'undefined' && !window.LinkRouting) window.LinkRouting = _LinkRouting;
 
 export class LinkLayer {
@@ -79,6 +80,7 @@ export class LinkLayer {
     this._linkEls = [];
     this._linkSigCache = '';
     this._ctlEls = null;
+    this._byPair = new Map();    // 【P3】构造即初始化：0 连线首渲不进全量分支时 setActive/_markSelected 不再踩 undefined
     this._hoverLink = null;
     this._selectedLink = null;    // 点选锁定的连线（控件常驻、持续高亮）；null=未选
     this._ctlHover = false;
@@ -111,6 +113,7 @@ export class LinkLayer {
     this._linkSigCache = '';
     this._svg = null;
     this._ctlSvg = null;
+    this._byPair = new Map();   // 【P3】destroy 后不持已卸载 SVG 组引用（下次全量 render 重建）
   }
 
   // ===== 连线层 =====
@@ -257,9 +260,12 @@ export class LinkLayer {
         from: g.from, to: g.to,
       }));
       const jumps = window.LinkRouting.jumpover(lines);
+      // 【P2·性能】预建 key→index 映射：此前每条跳线 findIndex 全量扫描（O(J·L)），
+      // 连线数百条时缩放帧的回写成本随连线数平方增长。
+      const idxByKey = new Map(lines.map((ln, i) => [ln.key, i]));
       jumps.forEach((d, key) => {
-        const i = lines.findIndex((ln) => ln.key === key);
-        if (i >= 0) {
+        const i = idxByKey.get(key);
+        if (i !== undefined) {
           full[i].g = Object.assign({}, full[i].g, { d, hitD: lines[i].d });
           geoms[full[i].index] = full[i].g;
         }
@@ -520,6 +526,7 @@ export class LinkLayer {
 
   /** 给一条线的可见元素加/去 is-selected（CSS 持续高亮，与 hover 的 is-active 独立） */
   _markSelected(from, to, on) {
+    if (!this._byPair) this._byPair = new Map();   // 【P3】同 setActive 兜底
     const arr = this._byPair.get(from + '>' + to);
     if (!arr) return;
     const group = arr[0];
@@ -619,13 +626,11 @@ export class LinkLayer {
         this._scheduleRenderLinks();   // rAF 节流：弯曲手柄拖动时每帧最多重绘一次连线
       };
       const onUp = () => {
-        document.removeEventListener('pointermove', onMove);
-        document.removeEventListener('pointerup', onUp);
+        // 三通道清理由 PointerSession.finish 统一完成
         this._ctlHover = false;
         this.onChange();
       };
-      document.addEventListener('pointermove', onMove);
-      document.addEventListener('pointerup', onUp);
+      PointerSession.start({ onMove, onUp });   // 【机制】三通道+清理统一收口
     });
 
     // ② 线型切换按钮：点击在 直线 → 曲线 → 正交折线 间循环
@@ -724,6 +729,7 @@ export class LinkLayer {
 
   /** 单条连线的 hover 态（由隐形命中层触发）：提亮该线的线体 / 端点 / 箭头 */
   setActive(from, to, on) {
+    if (!this._byPair) this._byPair = new Map();   // 【P3】0 连线首渲前被调用时兜底（此前 undefined → TypeError）
     const arr = this._byPair.get(from + '>' + to);
     if (!arr) return;
     arr.forEach((el) => el.classList.toggle('is-active', !!on));
@@ -881,8 +887,6 @@ export class LinkLayer {
     const onUp = () => {
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
       apply();
-      document.removeEventListener('pointermove', onMove);
-      document.removeEventListener('pointerup', onUp);
       if (target) target.classList.remove('is-link-target');
       if (temp.parentNode) temp.parentNode.removeChild(temp);
       if (snapEl.parentNode) snapEl.parentNode.removeChild(snapEl);
@@ -894,8 +898,18 @@ export class LinkLayer {
       }
       this._clearHitCache();   // 拖拽结束，快照作废（下次拖拽会重建）
     };
-    document.addEventListener('pointermove', onMove);
-    document.addEventListener('pointerup', onUp);
+    // 【P2】pointercancel（触控被系统接管：滚动/来电/掌压）：只清预览与状态，**绝不执行
+    // 落点副作用** —— 此前无 cancel 监听，onUp 不执行、监听与预览线滞留，下一次任意
+    // pointerup 会用取消前的 lastX/lastY 误建连线或凭空在旧落点新建子弹。
+    const onCancel = () => {
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      if (target) target.classList.remove('is-link-target');
+      if (temp.parentNode) temp.parentNode.removeChild(temp);
+      if (snapEl.parentNode) snapEl.parentNode.removeChild(snapEl);
+      this._clearHitCache();
+    };
+    // 【机制】三通道+清理统一收口；onCancel 显式传入（缺省会走 onUp 的落点副作用）
+    PointerSession.start({ onMove, onUp, onCancel });
   }
 
   /** 读一遍所有端点元素的几何，返回快照数组（容器局部坐标）。不改缓存，调用方自行决定用法。

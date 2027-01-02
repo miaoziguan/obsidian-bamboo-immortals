@@ -135,6 +135,8 @@ export const ALL_MESSAGE_TYPES = [
   'scroll:location',
   'scroll:feature',
   'scroll:zen',
+  'scroll:zen-frame',     // 一键全屏期机身宽度锁定开关（宿主 → webapp）
+  'scroll:zen-recenter',  // 世界中心点守恒：capture=冻结瞬间记锚 / 否则解冻恢复（宿主 → webapp）
   'theme:syncPaletteEnabled',
   'theme:nativeBgChanged', // 悬浮菜单「显示原色」：webapp 点击后请求宿主广播给所有视图
   'nav:prevDay',

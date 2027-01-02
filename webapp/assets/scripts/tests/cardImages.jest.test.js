@@ -238,17 +238,20 @@ describe('粘贴 / 拖入图片（落盘成 vault 文件）', () => {
     const { card, text, ctrl } = fixture('甲');
     window.storageManager = { writeVaultImage: jest.fn(async () => ({ ok: true, path: '画中卷/assets/pasted-3.png' })) };
     CardInteractions.enterEdit({ state: {}, ctrl }, card);
-    const spy = jest.spyOn(CardInteractions, 'insertImageFiles').mockResolvedValue(1);
-    const ev = new window.Event('paste', { bubbles: true, cancelable: true });
-    ev.clipboardData = {
-      files: [fileOf('shot.png', 'image/png')],
-      items: [],
-      getData: () => '不应走到这里',
-    };
-    text.dispatchEvent(ev);
-    expect(ev.defaultPrevented).toBe(true);
-    expect(spy).toHaveBeenCalledTimes(1);
-    spy.mockRestore();
+    // 【EditorSession 拆分】粘贴处理在 editorSession.js 内走 this.insertImageFiles
+    // （EditorSession 自身方法）——spy 必须挂在 EditorSession 上，挂 CardInteractions 壳收不到。
+    const spy = jest.spyOn(window.EditorSession, 'insertImageFiles').mockResolvedValue(1);
+    try {
+      const ev = new window.Event('paste', { bubbles: true, cancelable: true });
+      ev.clipboardData = {
+        files: [fileOf('shot.png', 'image/png')],
+        items: [],
+        getData: () => '不应走到这里',
+      };
+      text.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(true);
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally { spy.mockRestore(); }   // 断言失败也不泄漏 spy（否则后续用例连环假失败）
   });
 
   // 非编辑态：图直接拖到卡片上（没有 contenteditable、没有选区）→ 追加到正文末尾。

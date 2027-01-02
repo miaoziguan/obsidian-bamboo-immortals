@@ -1197,6 +1197,8 @@ ScrollManager._hf = new Promise((resolve) => {
     resolve(feature);
   };
   const onFeature = (e) => {
+    // 【P3·来源过滤】只接受宿主（window.parent）的注入信令，拒绝同窗口其它 iframe 伪造
+    if (e.source !== window.parent) return;
     if (e.data && e.data.type === 'scroll:feature') settle(e.data.feature || null);
   };
   const t = setTimeout(() => settle(null), 2000);
@@ -1206,6 +1208,7 @@ ScrollManager._hf = new Promise((resolve) => {
 // 画中卷停靠位置广播：宿主在 iframe 加载后 / 移动后 postMessage 注入，用于点亮当前栏对应的点。
 ScrollManager._location = 'center';
 window.addEventListener('message', (e) => {
+  if (e.source !== window.parent) return;   // 【P3·来源过滤】只认宿主
   if (e.data && e.data.type === 'scroll:location') {
     const loc = e.data.location;
     if (loc === 'left' || loc === 'center' || loc === 'right') {
@@ -1222,6 +1225,7 @@ ScrollManager._zen = false;
 // 一键全屏期间的机身宽度锁定态：全屏态保持进全屏前像素宽，不随容器变宽放大
 ScrollManager._zenFrameLock = false;
 window.addEventListener('message', (e) => {
+  if (e.source !== window.parent) return;   // 【P3·来源过滤】只认宿主（伪造可锁全屏态/重写视口中心）
   if (e.data && e.data.type === 'scroll:zen') {
     ScrollManager._zen = !!(e.data.zen);
     const sw = document.getElementById('twZenSwitch');

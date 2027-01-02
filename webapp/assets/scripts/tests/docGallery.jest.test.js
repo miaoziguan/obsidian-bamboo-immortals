@@ -10,6 +10,7 @@ const { loadModule } = require('./__helpers__/testUtils');
 loadModule('handlers/features/twConfig.js', []);
 const { DocGallery } = loadModule('handlers/features/docGallery.js', ['DocGallery']);
 global.DocGallery = DocGallery;
+const { SearchBar } = loadModule('utils/searchBar.js', ['SearchBar']);
 const { ModeController } = loadModule('handlers/features/ModeController.js', ['ModeController']);
 const { TypewriterFeature } = loadModule('handlers/features/typewriterFeature.js', ['TypewriterFeature'], {});
 
@@ -23,6 +24,8 @@ const idx = {
     g2: { id: 'g2', title: '便签乙', updatedAt: NOW - 35 * DAY },
   },
 };
+const idxCopy = () => JSON.parse(JSON.stringify(idx));
+const docOf = (text) => ({ version: 2, notes: [{ id: 'n1', x: 0, y: 0, w: 1, text }], links: [], canvasOffset: { x: 0, y: 0 } });
 const puts = [];
 global.window = global.window || {};
 global.window.storageManager = {
@@ -574,5 +577,463 @@ describe('从文件画廊/列表切组后：换文档即居中（不被 _fitDone
     // _fitDone 仍保护运行中手动平移，不被切组居中改动破坏
     const ci = fs.readFileSync(path.join(__dirname, '..', 'handlers', 'features', 'CardInteractions.js'), 'utf8');
     expect(ci).toMatch(/if \(!canvas \|\| ctrl\._fitDone\) return;/);
+  });
+});
+
+describe('画廊两阶段渲染：骨架立即 + 后台补图 + stale-while-revalidate 缓存', () => {
+  const flush = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+
+  test('首帧骨架不等读盘：文档慢读时组名/时间/占位立即就位，读完后逐卡就地补图（保留三色点）', async () => {
+    const ctrl = makeCtrl('notes');
+    ctrl._docGroupColors = { notes: { g1: 'high' } };
+    const resolvers = [];
+    const prev = global.TypewriterStore;
+    global.TypewriterStore = {
+      ensureNotesIndex: async () => idxCopy(),
+      loadDoc: () => new Promise((res) => resolvers.push(res)),
+    };
+    try {
+      const opening = ctrl._showDocGallery();
+      await flush();   // 首帧只等索引（微任务级）——骨架已就位，文档读仍挂起
+      expect(ctrl._docGalleryEl.classList.contains('is-open')).toBe(true);
+      const g1 = ctrl._docGalleryEl.querySelector('.tw-doc-card[data-id="g1"]');
+      expect(g1.querySelector('.tw-doc-card-name').textContent).toBe('便签甲');
+      expect(g1.querySelector('.tw-doc-thumb-card')).toBeNull();      // 占位底（慢读中无内容缩略图）
+      expect(g1.querySelector('.tw-doc-colors')).not.toBeNull();      // 三色点已就位
+      resolvers.forEach((r) => r(docOf('一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十')));
+      await opening;
+      await ctrl._galleryRefreshJob;
+      const svg = ctrl._docGalleryEl.querySelector('.tw-doc-card[data-id="g1"] .tw-doc-thumb-svg');
+      expect(svg.classList.contains('tw-doc-thumb-late')).toBe(true); // 补图走淡入
+      expect(svg.querySelector('.tw-doc-thumb-card')).not.toBeNull(); // 内容缩略图
+      expect(ctrl._docGalleryEl.querySelector('.tw-doc-card[data-id="g1"] .tw-doc-colors')).not.toBeNull();  // 补图保留三色点
+    } finally { global.TypewriterStore = prev; }
+  });
+
+  test('缓存复用：第二轮首帧直接画缓存缩略图（读盘挂起也不空白），真值只在后台校验', async () => {
+    const ctrl = makeCtrl('notes');
+    const gates = [];
+    const prev = global.TypewriterStore;
+    global.TypewriterStore = {
+      ensureNotesIndex: async () => idxCopy(),
+      loadDoc: () => new Promise((res) => gates.push(res)),
+    };
+    try {
+      await ctrl._showDocGallery();       // 第一轮：骨架 + worker 挂起
+      gates.forEach((r) => r(docOf('内容')));
+      await ctrl._galleryRefreshJob;      // 第一轮补图完成，缓存已填充
+      global.TypewriterStore.loadDoc = () => new Promise(() => {});   // 第二轮读盘永不放行
+      await ctrl._renderDocGallery();     // 第二轮首帧必须来自缓存
+      const svg = ctrl._docGalleryEl.querySelector('.tw-doc-card[data-id="g1"] .tw-doc-thumb-svg');
+      expect(svg.querySelector('.tw-doc-thumb-card')).not.toBeNull();
+    } finally { global.TypewriterStore = prev; }
+  });
+
+  test('代际作废：新一轮渲染接管后，旧轮挂起读到的旧文档不再写入新 DOM', async () => {
+    const ctrl = makeCtrl('notes');
+    const round1 = [];
+    let round = 1;
+    const prev = global.TypewriterStore;
+    global.TypewriterStore = {
+      ensureNotesIndex: async () => idxCopy(),
+      loadDoc: () => {
+        if (round === 1) return new Promise((res) => round1.push(res));
+        return Promise.resolve(docOf('很长的第二轮文本'.repeat(10)));
+      },
+    };
+    try {
+      await ctrl._showDocGallery();       // 第一轮骨架（读盘挂起）
+      round = 2;
+      await ctrl._renderDocGallery();     // 第二轮完整渲染（gen 递增，旧轮作废）
+      round1.forEach((r) => r(docOf('旧')));
+      await ctrl._galleryRefreshJob;
+      await flush();
+      // 第二轮长文本 → 3 条占位条；旧轮「旧」文本只有 1 条，若旧轮写入即变 1 条
+      const bars = ctrl._docGalleryEl.querySelectorAll('.tw-doc-card[data-id="g1"] .tw-doc-thumb-ink');
+      expect(bars.length).toBe(3);
+    } finally { global.TypewriterStore = prev; }
+  });
+
+  test('渲染单飞：进行中再触发只置 dirty，收尾合并补跑，绝不两轮并发', async () => {
+    const ctrl = makeCtrl('notes');
+    let peak = 0, cur = 0;
+    const prev = global.TypewriterStore;
+    global.TypewriterStore = {
+      ensureNotesIndex: async () => {
+        cur += 1; peak = Math.max(peak, cur);
+        await flush(8);
+        cur -= 1;
+        return idxCopy();
+      },
+      loadDoc: async () => docOf('x'),
+    };
+    try {
+      await ctrl._showDocGallery();              // 开画廊（第一轮渲染完成，inflight 已释放）
+      const p1 = ctrl._renderDocGallery();
+      const p2 = ctrl._renderDocGallery();   // inflight 中 → 置 dirty 立即返回
+      expect(ctrl._galleryRenderPending).toBe(true);
+      await p1;
+      await flush(40);                        // 收尾补跑轮（索引 8ms + 补图微任务）
+      expect(ctrl._galleryRenderPending).toBe(false);
+      expect(peak).toBe(1);                   // 同一时刻只有一轮 inner 在读索引
+      expect(ctrl._docGalleryEl.querySelectorAll('.tw-doc-card')).toHaveLength(2);
+    } finally { global.TypewriterStore = prev; }
+  });
+
+  test('索引一次读：一次渲染只 ensure 一次索引（旧实现 list+getCurrent 同索引读两遍）', async () => {
+    const ctrl = makeCtrl('notes');
+    let ensureCalls = 0;
+    const prev = global.TypewriterStore;
+    global.TypewriterStore = {
+      ensureNotesIndex: async () => { ensureCalls += 1; return idxCopy(); },
+      loadDoc: async () => docOf('x'),
+    };
+    try {
+      await ctrl._showDocGallery();
+      await ctrl._galleryRefreshJob;
+      expect(ensureCalls).toBe(1);
+    } finally { global.TypewriterStore = prev; }
+  });
+
+  test('已删除组的缓存条目在下一轮渲染时被清掉（防会话内小泄漏）', async () => {
+    const ctrl = makeCtrl('notes');
+    const prev = global.TypewriterStore;
+    const idx2 = idxCopy();
+    global.TypewriterStore = {
+      ensureNotesIndex: async () => idx2,
+      loadDoc: async () => docOf('x'),
+    };
+    try {
+      await ctrl._showDocGallery();
+      await ctrl._galleryRefreshJob;
+      expect(ctrl._galleryDocCache.notes.size).toBe(2);
+      delete idx2.groups.g2;              // 磁盘删组
+      await ctrl._renderDocGallery();
+      await ctrl._galleryRefreshJob;
+      expect(ctrl._galleryDocCache.notes.size).toBe(1);
+    } finally { global.TypewriterStore = prev; }
+  });
+
+  test('unmount 清会话状态（缓存/代际/单飞归零）；DOM 已清时补图不抛不写', () => {
+    const ctrl = makeCtrl('notes');
+    ctrl._galleryEnsureDocCache().notes.set('g1', docOf('x'));
+    ctrl._galleryRenderGen = 7;
+    const src = fs.readFileSync(path.join(__dirname, '..', 'handlers', 'features', 'typewriterFeature.js'), 'utf8');
+    expect(src).toMatch(/this\._galleryDocCache = null;/);
+    expect(src).toMatch(/this\._galleryRenderGen = 0;/);
+    ctrl._docGalleryEl = null;
+    expect(() => ctrl._galleryApplyThumb('g1', 'notes', docOf('x'))).not.toThrow();
+  });
+
+  test('补图幂等：缩略图签名相同不替换不淡入（防「已显示内容重放淡入」的闪烁），内容变化才替换', async () => {
+    const ctrl = makeCtrl('notes');
+    const prev = global.TypewriterStore;
+    const doc = docOf('一二三四五六七八九十一二三四五六七八九十');
+    global.TypewriterStore = {
+      ensureNotesIndex: async () => idxCopy(),
+      loadDoc: async () => doc,
+    };
+    try {
+      await ctrl._showDocGallery();
+      await ctrl._galleryRefreshJob;
+      const svg1 = ctrl._docGalleryEl.querySelector('.tw-doc-card[data-id="g1"] .tw-doc-thumb-svg');
+      // 读盘返回相同内容（签名相同）→ 不替换：节点引用不变（无重放淡入 = 无闪烁）
+      ctrl._galleryApplyThumb('g1', 'notes', docOf('一二三四五六七八九十一二三四五六七八九十'));
+      const svg2 = ctrl._docGalleryEl.querySelector('.tw-doc-card[data-id="g1"] .tw-doc-thumb-svg');
+      expect(svg2).toBe(svg1);
+      // 内容变化（占位条数变化）→ 替换并淡入
+      ctrl._galleryApplyThumb('g1', 'notes', docOf('更长的内容'.repeat(10)));
+      const svg3 = ctrl._docGalleryEl.querySelector('.tw-doc-card[data-id="g1"] .tw-doc-thumb-svg');
+      expect(svg3).not.toBe(svg1);
+      expect(svg3.classList.contains('tw-doc-thumb-late')).toBe(true);
+    } finally { global.TypewriterStore = prev; }
+  });
+
+  test('同签名重渲跳过整屏重建（卡片节点引用不变）；布局变化（改色）才重建', async () => {
+    const ctrl = makeCtrl('notes');
+    const prev = global.TypewriterStore;
+    global.TypewriterStore = {
+      ensureNotesIndex: async () => idxCopy(),
+      loadDoc: async () => docOf('x'),
+    };
+    try {
+      await ctrl._showDocGallery();
+      const card1 = ctrl._docGalleryEl.querySelector('.tw-doc-card[data-id="g1"]');
+      await ctrl._renderDocGallery();   // 同 kind 同组同色同序（切档双 chrome 场景）
+      expect(ctrl._docGalleryEl.querySelector('.tw-doc-card[data-id="g1"]')).toBe(card1);
+      ctrl._docGroupColors = { notes: { g1: 'high' } };   // 改色 → 布局签名变化 → 必须重建
+      await ctrl._renderDocGallery();
+      const card2 = ctrl._docGalleryEl.querySelector('.tw-doc-card[data-id="g1"]');
+      expect(card2).not.toBe(card1);
+      expect(card2.dataset.docColor).toBe('high');
+    } finally { global.TypewriterStore = prev; }
+  });
+});
+
+// ── 文件组搜索框（画廊 ⌕ 展开，与横向素材市场同一做法；抽屉常驻）──
+describe('文件组搜索：模糊过滤与 ⌕ 展开搜索条', () => {
+  test('filterGroups：空查询保持原序；有查询按模糊分降序；无匹配返回空', () => {
+    const groups = [
+      { id: 'a', title: '项目规划' },
+      { id: 'b', title: '规划整理' },
+      { id: 'c', title: '便签随记' },
+    ];
+    expect(DocGallery.filterGroups(groups, '')).toBe(groups);          // 空查询原样返回
+    const hit = DocGallery.filterGroups(groups, '规划');
+    // fuzzyScore 词首命中加权：「规划整理」以词首命中 > 「项目规划」中间命中
+    expect(hit.map((g) => g.id)).toEqual(['b', 'a']);
+    expect(DocGallery.filterGroups(groups, '不存在的组')).toEqual([]);
+  });
+
+  test('画廊 buildGallery：头部左侧 ⌕ 触发、下方搜索条默认收起且占一行；无匹配显示空态提示', () => {
+    const built = DocGallery.buildGallery({
+      groups: [], curId: null, kind: 'notes', headText: '便签组', fallback: '未命名便签',
+      view: 'gallery', docs: new Map(), query: '不存在',
+    });
+    const head = built.el.querySelector('.tw-doc-gallery-head');
+    const btn = head.querySelector('.bm-market-search-toggle');
+    const search = built.el.querySelector('.tw-doc-searchbar');
+    const body = built.el.querySelector('.tw-doc-gallery-body');
+    expect(btn).not.toBeNull();                                             // 与横向货架同款 ⌕
+    expect(btn.getAttribute('aria-expanded')).toBe('false');
+    expect(head.querySelector('.tw-doc-gallery-title').contains(btn)).toBe(true);  // ⌕ 在左侧标题胶囊内
+    expect(search.hidden).toBe(true);                                       // 默认收起，点 ⌕ 才展开
+    expect(head.nextElementSibling).toBe(search);                            // 搜索条在头行下方占一行
+    expect(search.nextElementSibling).toBe(body);                            // 不覆盖滚动 body
+    expect(search.querySelector('.bm-market-search').getAttribute('aria-label')).toBe('搜索文件组');
+    expect(body.querySelector('.tw-doc-empty').textContent).toBe('没有匹配的文件组');
+  });
+
+  test('画廊 SearchBar.bind：点 ⌕ 展开并增高一行，再点收起清空；已有查询词恢复展开', () => {
+    jest.useFakeTimers();
+    try {
+      const built = DocGallery.buildGallery({
+        groups: [{ id: 'g1', title: '便签甲' }], curId: 'g1', kind: 'notes',
+        headText: '便签组', fallback: '未命名便签', view: 'gallery', docs: new Map(), query: '',
+      });
+      document.body.innerHTML = '';
+      document.body.appendChild(built.el);
+      const btn = built.el.querySelector('.bm-market-search-toggle');
+      const bar = built.el.querySelector('.bm-market-searchbar');
+      const input = built.el.querySelector('.bm-market-search');
+      const onQuery = jest.fn();
+      SearchBar.bind({ host: built.el, btn, query: () => '', onQuery });
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      expect(bar.hidden).toBe(false);
+      expect(built.el.classList.contains('is-search-bar-open')).toBe(true);
+      expect(btn.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(input);
+      input.value = '便签';
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+      jest.advanceTimersByTime(120);
+      expect(onQuery).toHaveBeenLastCalledWith('便签');
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      expect(bar.hidden).toBe(true);
+      expect(built.el.classList.contains('is-search-bar-open')).toBe(false);
+      expect(input.value).toBe('');
+
+      const rebuilt = DocGallery.buildGallery({
+        groups: [{ id: 'g1', title: '便签甲' }], curId: 'g1', kind: 'notes',
+        headText: '便签组', fallback: '未命名便签', view: 'gallery', docs: new Map(), query: '便签',
+      });
+      document.body.innerHTML = '';
+      document.body.appendChild(rebuilt.el);
+      SearchBar.bind({
+        host: rebuilt.el, btn: rebuilt.el.querySelector('.bm-market-search-toggle'),
+        query: () => '便签', onQuery,
+      });
+      expect(rebuilt.el.querySelector('.bm-market-searchbar').hidden).toBe(false);  // 重渲恢复展开态
+      expect(rebuilt.el.classList.contains('is-search-bar-open')).toBe(true);
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('画廊关闭收口：空查询收起 ⌕ 搜索条并清防抖；有查询词保留展开态待重开恢复', async () => {
+    const ctrl = makeCtrl('notes');
+    await ctrl._showDocGallery();
+    const btn = ctrl._docGalleryEl.querySelector('.bm-market-search-toggle');
+    const bar = ctrl._docGalleryEl.querySelector('.bm-market-searchbar');
+    btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(bar.hidden).toBe(false);
+    expect(ctrl._docGalleryEl.classList.contains('is-search-bar-open')).toBe(true);
+    ctrl._docGroupSearchTimer = setTimeout(() => {}, 1000);
+    ctrl._hideDocGallery();
+    expect(bar.hidden).toBe(true);
+    expect(btn.getAttribute('aria-expanded')).toBe('false');
+    expect(ctrl._docGalleryEl.classList.contains('is-search-bar-open')).toBe(false);
+    expect(ctrl._docGroupSearchTimer).toBe(0);
+
+    ctrl._docGroupQuery = '规划';
+    await ctrl._showDocGallery();
+    expect(ctrl._docGalleryEl.querySelector('.bm-market-searchbar').hidden).toBe(false);  // 有查询词自动展开
+    ctrl._hideDocGallery();
+    expect(ctrl._docGalleryEl.querySelector('.bm-market-searchbar').hidden).toBe(false);  // 保留展开态
+    ctrl._docGroupQuery = '';
+  });
+
+  test('搜索收窄不误删未命中组缓存（alive 用全量组），放宽查询首帧即命中缓存', async () => {
+    const ctrl = makeCtrl('notes');
+    const prev = global.TypewriterStore;
+    global.TypewriterStore = {
+      ensureNotesIndex: async () => idxCopy(),
+      loadDoc: async () => docOf('内容'),
+    };
+    try {
+      await ctrl._showDocGallery();
+      await ctrl._galleryRefreshJob;
+      expect(ctrl._galleryDocCache.notes.size).toBe(2);
+      ctrl._docGroupQuery = '便签甲';
+      await ctrl._renderDocGallery();
+      await ctrl._galleryRefreshJob;
+      expect(ctrl._galleryDocCache.notes.size).toBe(2);                  // g2 未命中但缓存保留
+      ctrl._docGroupQuery = '';
+      await ctrl._renderDocGallery();
+      expect(ctrl._galleryDocCache.notes.has('g2')).toBe(true);
+      expect(ctrl._docGalleryEl.querySelector('.tw-doc-card[data-id="g2"] .tw-doc-thumb-card')).not.toBeNull();
+    } finally { global.TypewriterStore = prev; }
+  });
+
+  test('切档撤销待提交搜索防抖并收起 ⌕ 展开态，旧输入框不复活查询词', async () => {
+    jest.useFakeTimers();
+    const ctrl = makeCtrl('notes');
+    const prev = global.TypewriterStore;
+    global.TypewriterStore = {
+      ensureNotesIndex: async () => idxCopy(),
+      loadDoc: async () => docOf('内容'),
+      setMode: async () => true,
+    };
+    // 只验搜索收口：把 setMode 的画卡/落盘/音频等重步骤打桩，避免拉起整套画布依赖
+    Object.assign(ctrl, {
+      _ensureAudio: jest.fn(), _playGearSound: jest.fn(), _persistDoc: jest.fn(async () => {}),
+      _exitAllEdits: jest.fn(), _clearSelection: jest.fn(), _parkStickers: jest.fn(async () => {}),
+      _refreshModeScope: jest.fn(), _applyModeChrome: jest.fn(), _buildCards: jest.fn(),
+      _loadDoc: jest.fn(async () => {}), _reloadStickers: jest.fn(async () => {}),
+      _scheduleRenderLinks: jest.fn(), _undoStack: { reset: jest.fn() }, _showScreenMsg: jest.fn(),
+    });
+    const setQuerySpy = jest.spyOn(ctrl, '_setDocGroupQuery');
+    const prevPC = global.PersistenceCoordinator;
+    global.PersistenceCoordinator = { clearSaveTimers: jest.fn(), _clearSaveTimers: jest.fn() };
+    try {
+      await ctrl._showDocGallery();
+      const btn = ctrl._docGalleryEl.querySelector('.bm-market-search-toggle');
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      const input = ctrl._docGalleryEl.querySelector('.bm-market-search');
+      input.value = '便签甲';
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+      expect(ctrl._docGroupSearchTimer).toBeTruthy();
+      await ModeController.setMode({ state: {}, ctrl }, 'write');
+      expect(ctrl._docGroupQuery).toBe('');
+      expect(ctrl._docGroupSearchTimer).toBe(0);
+      expect(ctrl._docGalleryEl.querySelector('.bm-market-searchbar').hidden).toBe(true);
+      expect(btn.getAttribute('aria-expanded')).toBe('false');
+      expect(ctrl._docGalleryEl.classList.contains('is-search-bar-open')).toBe(false);
+      jest.advanceTimersByTime(150);
+      expect(setQuerySpy).not.toHaveBeenCalled();   // 旧输入未在新档复活
+    } finally {
+      setQuerySpy.mockRestore();
+      global.TypewriterStore = prev;
+      global.PersistenceCoordinator = prevPC;
+      jest.useRealTimers();
+    }
+  });
+
+  test('画廊搜索零桥接读盘：同一次打开内反复收窄/放宽只读一次，主动重开才全量校验', async () => {
+    const ctrl = makeCtrl('notes');
+    let reads = 0;
+    const prev = global.TypewriterStore;
+    global.TypewriterStore = {
+      ensureNotesIndex: async () => idxCopy(),
+      loadDoc: async () => { reads += 1; return docOf('内容'); },
+    };
+    try {
+      await ctrl._showDocGallery();
+      await ctrl._galleryRefreshJob;
+      expect(reads).toBe(2);                       // 首开全量读
+      ctrl._docGroupQuery = '便签甲';
+      await ctrl._renderDocGallery();
+      await ctrl._galleryRefreshJob;
+      ctrl._docGroupQuery = '';
+      await ctrl._renderDocGallery();
+      await ctrl._galleryRefreshJob;
+      expect(reads).toBe(2);                       // 搜索收窄/放宽零读盘
+      await ctrl._hideDocGallery();
+      await ctrl._showDocGallery();                // 主动重开：校验一次
+      await ctrl._galleryRefreshJob;
+      expect(reads).toBe(4);
+    } finally { global.TypewriterStore = prev; }
+  });
+
+  test('组文档落盘标脏：只重读该组，其余组命中缓存', async () => {
+    const ctrl = makeCtrl('notes');
+    const readIds = [];
+    const prev = global.TypewriterStore;
+    global.TypewriterStore = {
+      ensureNotesIndex: async () => idxCopy(),
+      loadDoc: async (kind, id) => { readIds.push(id); return docOf('内容'); },
+    };
+    try {
+      await ctrl._showDocGallery();
+      await ctrl._galleryRefreshJob;
+      expect(readIds).toHaveLength(2);
+      readIds.length = 0;
+      ctrl._markGalleryDocDirty('notes', 'g1');
+      await ctrl._renderDocGallery();
+      await ctrl._galleryRefreshJob;
+      expect(readIds).toEqual(['g1']);             // 仅标脏组回源
+    } finally { global.TypewriterStore = prev; }
+  });
+
+  test('画廊搜索条带结果数：输入期 0ms 即时刷新计数，120ms 后重绘列表', async () => {
+    jest.useFakeTimers();
+    const ctrl = makeCtrl('notes');
+    const prev = global.TypewriterStore;
+    global.TypewriterStore = {
+      ensureNotesIndex: async () => idxCopy(),
+      loadDoc: async () => docOf('内容'),
+    };
+    try {
+      await ctrl._showDocGallery();
+      ctrl._docGalleryEl.querySelector('.bm-market-search-toggle')
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      const count = ctrl._docGalleryEl.querySelector('.bm-market-result-count');
+      expect(count.textContent).toBe('2');
+      const input = ctrl._docGalleryEl.querySelector('.bm-market-search');
+      input.value = '便签甲';
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+      expect(count.textContent).toBe('1');                                 // 0ms 即时反馈
+      expect(ctrl._docGalleryEl.querySelectorAll('.tw-doc-card')).toHaveLength(2);  // DOM 仍待防抖
+      jest.advanceTimersByTime(130);
+      await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+      expect(ctrl._docGalleryEl.querySelectorAll('.tw-doc-card')).toHaveLength(1);
+      expect(count.textContent).toBe('1');
+    } finally { global.TypewriterStore = prev; jest.useRealTimers(); }
+  });
+
+  test('空查询开关画廊 ⌕ 不触发整屏重渲（避免按钮开关掉帧）', async () => {
+    const ctrl = makeCtrl('notes');
+    const prev = global.TypewriterStore;
+    global.TypewriterStore = {
+      ensureNotesIndex: async () => idxCopy(),
+      loadDoc: async () => docOf('内容'),
+    };
+    const renderSpy = jest.spyOn(ctrl, '_renderDocGallery');
+    try {
+      await ctrl._showDocGallery();
+      renderSpy.mockClear();
+      const btn = ctrl._docGalleryEl.querySelector('.bm-market-search-toggle');
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      expect(ctrl._docGalleryEl.querySelector('.bm-market-searchbar').hidden).toBe(false);
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      expect(ctrl._docGalleryEl.querySelector('.bm-market-searchbar').hidden).toBe(true);
+      expect(renderSpy).not.toHaveBeenCalled();
+    } finally { renderSpy.mockRestore(); global.TypewriterStore = prev; }
+  });
+
+  test('落盘失效钩子接线对称（mount 订阅 / unmount 退订）', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'handlers', 'features', 'typewriterFeature.js'), 'utf8');
+    const store = fs.readFileSync(path.join(__dirname, '..', 'services', 'TypewriterStore.js'), 'utf8');
+    expect(src).toMatch(/TypewriterStore\.onDocSaved\(/);
+    expect(src).toMatch(/if \(this\._docSavedOff\) \{ this\._docSavedOff\(\); this\._docSavedOff = null; \}/);
+    expect(store).toMatch(/_emitDocSaved\(desc\.kind, gid\)/);
+    expect(store).toMatch(/_emitDocSaved\('mindmap', id\)/);
   });
 });

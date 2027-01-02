@@ -148,7 +148,11 @@ export function createZenFrameFreezer(
       const diff = natural - s.frozenHeight;
       if (natural > 0 && Math.abs(diff) > 0.5 && Math.abs(diff) <= HEIGHT_COMPENSATE_MAX) {
         setProps(iframe, { height: `${s.frozenHeight}px`, flex: '0 0 auto' });
-        const RO = deps.win?.ResizeObserver;
+        // 【P2】高度补偿释放守卫改用 freeze 时解析出的真实窗口（session.win）：此前用
+        // deps.win?.ResizeObserver，而生产调用方从不传 deps.win（测试显式传了，掩盖缺口）
+        // → 守卫在生产环境永不创建，补偿高度锁一旦挂上就没有任何释放路径，
+        // 窗口 resize 后画布高度永久停在冻结值（裁切/死区），直到下一次 freeze/thaw。
+        const RO = (s.win && s.win.ResizeObserver) ? s.win.ResizeObserver : deps.win?.ResizeObserver;
         const baseH = container ? container.getBoundingClientRect().height : 0;
         if (container && RO) {
           const guardRO = new RO(() => {
@@ -212,6 +216,8 @@ export interface SidebarSplit {
 /** 在侧栏 collapse/expand 启动前挂钩冻结 iframe：把冻结机制从「一键全屏专属」提升为
  *  任意侧栏折叠动画通用，避免原生单独折叠左栏时 iframe 逐帧 resize 引发布局跳变/掉帧。
  *  返回解绑函数（视图关闭时恢复原方法）；重复包装同一 split 时以最外层为准，解按 LIFO 生效。 */
+const WRAPPER_ORIG = Symbol('zenFreezeWrapOrig');
+
 export function wrapSidebarAnimation(
   split: SidebarSplit | null | undefined,
   onBefore: () => void
@@ -225,8 +231,24 @@ export function wrapSidebarAnimation(
       onBefore();
       return orig.apply(this, args);
     };
+    (wrapped as unknown as { [key: symbol]: unknown })[WRAPPER_ORIG] = orig;
     split[key] = wrapped;
-    unwraps.push(() => { if (split[key] === wrapped) split[key] = orig; });
+    // 【P3·双 leaf】双画中卷并存时按打开顺序（FIFO）关闭：此前 unwrap 只认「自己仍是栈顶」，
+    // 先关的视图空转、后关的把已关闭视图的包装函数还原回 split（死闭包永久持有旧实例）。
+    // 改为沿包装链向内找最近一层仍是「我包装的」的层并解一层 —— 与打开顺序无关。
+    unwraps.push(() => {
+      let cur: unknown = split[key];
+      // 自己的包装还在当前槽位 → 直接解
+      if (cur === wrapped) { split[key] = orig; return; }
+      // 否则沿链找「标记着 orig === 我原函数」的包装层，把它替换回 orig（穿透多层包装）
+      let guard = 0;
+      while (cur && typeof cur === 'function' && guard < 16) {
+        const innerOrig = (cur as unknown as { [key: symbol]: unknown })[WRAPPER_ORIG];
+        if (innerOrig === orig) { split[key] = orig; return; }
+        cur = typeof innerOrig === 'function' ? innerOrig : undefined;
+        guard += 1;
+      }
+    });
   }
   return () => { for (const u of unwraps) u(); };
 }

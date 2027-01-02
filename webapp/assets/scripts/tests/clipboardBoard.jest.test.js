@@ -154,14 +154,14 @@ describe('写作档剪贴板', () => {
     const e = boardEvent('paste', { 'text/plain': '- 根\n  - 子' });
     expect(TypewriterFeature._onWriteBoardPaste.call(c, e)).toBe(true);
     // 连续列表行被 splitDraft 合成一块 → 一张大纲卡（与按钮路径同形态）
-    expect(c._spawn).toHaveBeenCalledWith('根\n  - 子', 'ul', { inPlace: true });   // detectLevel 剥首行 marker，渲染时补 bullet；不播吐纸仪式
+    expect(c._spawn).toHaveBeenCalledWith('根\n  - 子', 'ul', { inPlace: true, x: 16, y: 16 });   // P2：写作档单卡粘贴以粘贴锚点落卡（此前落世界原点 (0,0)）   // detectLevel 剥首行 marker，渲染时补 bullet；不播吐纸仪式
     expect(c._importDraft).not.toHaveBeenCalled();
   });
 
   test('画布粘贴单块 / 结构化载荷 / 空文本', () => {
     const c = { _spawn: jest.fn(), _importDraft: jest.fn(), _showScreenMsg: jest.fn() };
     expect(TypewriterFeature._onWriteBoardPaste.call(c, boardEvent('paste', { 'text/plain': '一句话' }))).toBe(true);
-    expect(c._spawn).toHaveBeenCalledWith('一句话', expect.any(String), { inPlace: true });
+    expect(c._spawn).toHaveBeenCalledWith('一句话', expect.any(String), { inPlace: true, x: 16, y: 16 });
 
     const board = JSON.stringify({ kind: 'write', cards: [{ text: '甲', level: 'h2' }, { text: '乙', level: 'ul' }] });
     expect(TypewriterFeature._onWriteBoardPaste.call(c, boardEvent('paste', { [MIME]: board }))).toBe(true);

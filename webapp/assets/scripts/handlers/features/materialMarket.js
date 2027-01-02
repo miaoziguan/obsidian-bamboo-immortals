@@ -32,6 +32,9 @@ import { isolateStickerHtml, evictStickerIsolate } from '../../utils/stickerIsol
 import { meetsMinVersion } from '../../utils/semver.js';
 // 动态 <style>/查询须走 shadow 抽象层：画中卷运行在 Shadow DOM 内，市场纸纹 css 若插到 document.head 将穿透不进 shadow 内的 .tw-card
 import { getStyleMount, byId } from '../../utils/domRef.js';
+import { PointerSession } from '../../utils/pointerSession.js';
+import { TaijiScrubber } from '../../utils/taijiScrubber.js';
+import { SearchBar } from '../../utils/searchBar.js';
 
 // 素材搜索复用卡片搜索的模糊匹配（子序列打分：词首/连续命中加权），
 // 只做即时过滤+排序，不引入浮层 UI，避免重复造一套匹配算法。
@@ -58,6 +61,8 @@ export const MaterialMarket = {
   _fonts: {},     // name -> material（type=font，css 已注入）
   _templates: {}, // name -> material（type=template）
   _installed: {}, // id -> material（全部已下载，含 __code 源码）
+  _previewIsolateCache: null, // 【P2·性能】市场预览隔离缓存：键 = 视图|id|安装态|version（_marketCardHtml 惰性建）
+  _missingStickerCount: 0,    // 【软删除】重建时遇到缺失素材的占位计数（_restoreStickers 末尾汇总提示后清零）
   _installedVersions: {}, // id -> { version, installedAt }（宿主权威版本表，用于「可更新」判定）
   _canvasStickers: [], // 画布贴纸：{ id, material, x, y, z, w, h, rot, el }（独立持久化，不入便签模型；永远浮于卡片之上）
   _menu: null,         // 右键层级菜单 DOM
@@ -66,7 +71,9 @@ export const MaterialMarket = {
   _typeFilter: '',     // 形态筛选：'' = 全部；'sticker' 贴纸 | 'paper' 皮肤 | 'font' 字体 | 'template' 模板（仅本次会话，不持久化）
   _query: '',          // 搜索词：与形态筛选 AND 组合；仅本次会话有效，不持久化（同 _typeFilter）
   _allMaterials: [],   // 当前清单缓存：搜索/筛选重绘时无需回源，避免异步竞态
-  _searchTimer: 0,     // 搜索输入防抖句柄
+  _searchTimer: 0,     // 兼容保留（两视图已各自用独立防抖句柄）
+  _shelfSearchTimer: 0,// 横货架搜索防抖：与竖抽屉分开，避免 120ms 内切视图互相覆盖查询
+  _drawerSearchTimer: 0,
   _persistedMeta: {},  // 已安装素材的 {version, installedAt} 快照（持久化时保留宿主写入的元数据，避免被覆盖）
 
   /** feature.mount 时调用：记 ctrl/wrap，挂抽屉与画布 drop 监听（幂等） */
@@ -111,6 +118,9 @@ export const MaterialMarket = {
 
   /** 收起素材市场（两视图同源；机身收敛/方形态不再调用它，各面板保持展开） */
   close() {
+    // 收起时撤销两视图待提交防抖，避免面板关闭后仍触发一次重绘
+    if (this._shelfSearchTimer) { clearTimeout(this._shelfSearchTimer); this._shelfSearchTimer = 0; }
+    if (this._drawerSearchTimer) { clearTimeout(this._drawerSearchTimer); this._drawerSearchTimer = 0; }
     if (this._drawer) this._drawer.classList.remove('is-open');
     if (this._shelf) this._shelf.classList.remove('is-open');
     this._syncMarketButton(false);
@@ -134,6 +144,9 @@ export const MaterialMarket = {
       if (this._drawer) this._drawer.classList.toggle('is-open', next === 'drawer');
       if (this._shelf) this._shelf.classList.toggle('is-open', next === 'shelf');
       this._syncMarketButton(true);
+      // 切视图时把当前查询回填到新活动视图输入框（两视图各自维护 DOM，_query 是单一真源）
+      const bar = next === 'drawer' ? this._drawerSearchBar : this._shelfSearchBar;
+      if (bar && typeof bar.syncQuery === 'function') bar.syncQuery();
       if (next === 'shelf') this._syncShelfScrubber();
       if (this._allMaterials.length) this._renderMarketBody(this._allMaterials);
       else this._loadMarket();
@@ -155,10 +168,10 @@ export const MaterialMarket = {
   },
 
   /** 货架折叠态就地切换：只切按钮与卡片行容器的类，绝不重建轨道 innerHTML/SVG。
-   *  筛选态下货架恒展开，不镜像折叠类，避免「有命中却仍显示收起态」。 */
+   *  折叠与筛选完全解耦：筛选标签/搜索下同样镜像折叠态，两视图保持一致。 */
   _syncShelfSeriesCollapsed(key, collapsed) {
     const track = this._shelfTrackEl;
-    if (!track || this._isFiltering()) return;
+    if (!track) return;
     const k = key || '__other__';
     for (const btn of track.querySelectorAll('.bm-shelf-series')) {
       if (btn.getAttribute('data-series') !== k) continue;
@@ -182,7 +195,6 @@ export const MaterialMarket = {
   /** 一键展开/折叠：两视图头部共用同一按钮，切换当前清单全部系列的折叠态。
    *  就地镜像 DOM（不重建轨道/SVG），与单系列折叠共用 _collapsed 持久化。 */
   _toggleAllSeries() {
-    if (this._isFiltering()) return;
     const groups = this._groupMaterials(this._allMaterials || []);
     if (!groups.length) return;
     const allCollapsed = groups.every(({ key }) => this._isSeriesCollapsed(key));
@@ -200,26 +212,26 @@ export const MaterialMarket = {
   },
 
   /** 一键按钮态：只要有展开的系列，动作就是「全部折叠」；全折完则变为「全部展开」。
-   *  筛选态下折叠不生效，按钮禁用并提示，避免点了没反应。 */
-  _syncExpandAllButton() {
-    const filtering = this._isFiltering();
-    const groups = this._groupMaterials(this._filterMaterials(this._allMaterials || [], this._query, this._typeFilter));
-    const allCollapsed = !filtering && groups.length > 0 && groups.every(({ key }) => this._isSeriesCollapsed(key));
+   *  与筛选解耦：筛选态下仍按当前结果分组计算，仅在无结果时禁用。 */
+  _syncExpandAllButton(groups) {
+    const list = Array.isArray(groups)
+      ? groups
+      : this._groupMaterials(this._filterMaterials(this._allMaterials || [], this._query, this._typeFilter));
+    const allCollapsed = list.length > 0 && list.every(({ key }) => this._isSeriesCollapsed(key));
     [this._drawer, this._shelf].forEach((root) => {
       const btn = root && root.querySelector('.bm-market-collapse-all');
       if (!btn) return;
       btn.classList.toggle('is-all-collapsed', allCollapsed);
       btn.setAttribute('aria-pressed', String(allCollapsed));
       btn.setAttribute('aria-label', allCollapsed ? '展开全部系列' : '折叠全部系列');
-      btn.setAttribute('title', filtering ? '清除筛选后可折叠全部系列' : (allCollapsed ? '展开全部系列' : '折叠全部系列'));
-      btn.disabled = filtering;
+      btn.setAttribute('title', allCollapsed ? '展开全部系列' : '折叠全部系列');
+      btn.disabled = list.length === 0;
     });
   },
 
   /** 货架系列按钮点击 → 切换折叠态（与抽屉共用 _collapsed 及 marketSeriesCollapsed 持久化）。
-   *  筛选态下只读：不因浏览搜索结果而改动用户原有的折叠习惯。 */
+   *  筛选态下照常生效，与形态/搜索筛选完全解耦。 */
   _toggleSeries(key) {
-    if (this._isFiltering()) return;
     const k = key || '__other__';
     const collapsed = !this._isSeriesCollapsed(k);
     this._collapsed[k] = collapsed;
@@ -230,11 +242,12 @@ export const MaterialMarket = {
     this._persistCollapsed();
   },
 
-  /** 仅清单/筛选变化时才重建货架轨道（折叠切换走 _syncShelfSeriesCollapsed，不重建） */
-  _renderShelfTrack() {
+  /** 仅清单/筛选变化时才重建货架轨道（折叠切换走 _syncShelfSeriesCollapsed，不重建）。
+   *  可传入 _renderMarketBody 已算好的 view，避免每键重复过滤。 */
+  _renderShelfTrack(view) {
     if (!this._shelfTrackEl) return;
     const all = this._allMaterials || [];
-    const view = this._filterMaterials(all, this._query, this._typeFilter);
+    if (!Array.isArray(view)) view = this._filterMaterials(all, this._query, this._typeFilter);
     let seq = 0;   // 货架 SVG 用 ms- 前缀、抽屉用 mt-，两视图各自计数不串色
     this._shelfTrackEl.innerHTML = this._shelfTrackHtml(view, this._appVersion(), this._escHtml, () => seq++);
     this._scheduleShelfScrubber();
@@ -314,14 +327,10 @@ export const MaterialMarket = {
           '<button type="button" class="bm-market-close" aria-label="收起素材市场" title="收起">' + ICON_CLOSE + '</button>' +
         '</div>' +
       '</div>' +
-      // 搜索条独立于 body：body 每次筛选/重绘都会整块替换 innerHTML，搜索框放里面会丢焦点。
-      '<div class="bm-market-searchbar">' +
-        // 与横版货架同款：内置放大镜 + 胶囊容器，搜索框不再垫在一条裸白底上
-        '<svg class="bm-market-search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>' +
-        '<input type="search" class="bm-market-search" aria-label="搜索素材" placeholder="搜索名称 / 作者 / 系列…" autocomplete="off" spellcheck="false">' +
-        '<button type="button" class="bm-market-search-clear" aria-label="清空搜索" title="清空搜索" hidden>×</button>' +
-        '<span class="bm-market-result-count" aria-live="polite"></span>' +
-      '</div>' +
+      // 搜索条在 head 与列表之间占一行（有站位、不覆盖内容；与横货架/文件组统一）
+      SearchBar.barHtml({
+        label: '搜索素材', placeholder: '搜索名称 / 作者 / 系列…', showCount: true, alwaysVisible: true,
+      }) +
       // 形态筛选条同搜索条：常驻在 head/body 之间，不随清单滚动，滚动素材时随时可切形态。
       '<div class="bm-market-filterbar"></div>' +
       '<div class="bm-market-body"><div class="market-loading">正在从竹林素材市场加载…</div></div>';
@@ -329,6 +338,11 @@ export const MaterialMarket = {
     this._drawer = drawer;
     this._filterEl = drawer.querySelector('.bm-market-filterbar');
     this._bodyEl = drawer.querySelector('.bm-market-body');
+    // 【太极语言复用】竖向抽屉滚动区挂垂直太极滑轨（同横向货架细轨+玉珠语言）；
+    // 滑轨 DOM 挂在 drawer 上（body 内容反复重渲不换节点，scroll 监听保持有效）
+    if (typeof TaijiScrubber !== 'undefined') {
+      this._drawerScrubber = TaijiScrubber.attachVertical({ host: drawer, scroller: this._bodyEl, label: '素材滑轨' });
+    }
     drawer.querySelector('.bm-market-collapse-all').addEventListener('click', (e) => {
       e.stopPropagation();
       this._toggleAllSeries();
@@ -364,18 +378,7 @@ export const MaterialMarket = {
         '<div class="bm-market-shelf-left">' +
           '<span class="bm-market-title">素材市场</span>' +
           '<div class="bm-market-filterbar"></div>' +
-          // 搜索按需展开：平时隐藏，点 ⌕ 后在胶囊内替换 chips；「全部 N」已含总数，不再重复计数
-          '<div class="bm-market-searchbar">' +
-            // 内置同款放大镜，与工具栏/搜索键同一枚描边 SVG
-            '<svg class="bm-market-search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>' +
-            '<input type="search" class="bm-market-search" aria-label="搜索素材" placeholder="搜索名称 / 作者 / 系列…" autocomplete="off" spellcheck="false">' +
-            '<button type="button" class="bm-market-search-clear" aria-label="清空搜索" title="清空搜索" hidden>×</button>' +
-            '<span class="bm-market-result-count" aria-live="polite"></span>' +
-          '</div>' +
-          '<button type="button" class="bm-market-search-toggle" aria-label="搜索素材" aria-expanded="false" title="搜索素材">' +
-            // 与画布工具栏放大镜同一枚描边 SVG（18px / stroke 1.7 / currentColor），不再用小号文字字符
-            '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>' +
-          '</button>' +
+          SearchBar.buttonHtml('bm-market-search-toggle') +
         '</div>' +
         '<div class="bm-market-shelf-right">' +
           '<button type="button" class="bm-market-collapse-all" aria-label="折叠全部系列" title="折叠全部系列" aria-pressed="false">' + ICON_COLLAPSE_ALL + '</button>' +
@@ -385,6 +388,11 @@ export const MaterialMarket = {
           '<button type="button" class="bm-market-close" aria-label="收起素材市场" title="收起">' + ICON_CLOSE + '</button>' +
         '</div>' +
       '</div>' +
+      // 搜索条在头行下方占一行；展开时货架整体增高 40px（见 CSS is-search-bar-open），
+      // 不覆盖卡片也不压矮 134px 轨道
+      SearchBar.barHtml({
+        label: '搜索素材', placeholder: '搜索名称 / 作者 / 系列…', showCount: true,
+      }) +
       '<div class="bm-market-body bm-market-shelf-body">' +
         '<div class="market-list bm-market-shelf-track"><div class="market-loading">正在从竹林素材市场加载…</div></div>' +
         // 专用滑杆：把「翻动素材」的命中区从卡片区收敛到这条细轨，杜绝与画布贴纸/拖素材手势冲突
@@ -436,39 +444,41 @@ export const MaterialMarket = {
       this.close();
     });
     shelf.addEventListener('pointerdown', (e) => e.stopPropagation());
-    shelf.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
-    this._bindSearch(shelf);
+    // 【滚轮翻动货架】垂直滚轮（鼠标主通道）转横向 scrollLeft；筛选条/输入框内放行原生
+    // （filterbar 是独立横向可滚区）；触控板横滑（deltaX 主导）不拦截、保留原生惯性；
+    // stopPropagation 维持货架浮层语义（滚轮永不平移画布，滚到头自然停住）。
+    // scroll 事件已驱动太极珠同步（_bindShelfScrubber），无需额外 sync。
+    shelf.addEventListener('wheel', (e) => {
+      e.stopPropagation();
+      const t = e.target;
+      if (t && typeof t.closest === 'function' && t.closest('.bm-market-filterbar, input, textarea, select')) return;
+      const track = this._shelfTrackEl;
+      if (!track) return;
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;   // 触控板横滑：放行原生（保留惯性）
+      const dy = e.deltaY;
+      if (!dy) return;
+      e.preventDefault();
+      // deltaMode=1（Firefox 按行）换算成像素（约 32px/行）
+      track.scrollLeft += dy * (e.deltaMode === 1 ? 32 : 1);
+    }, { passive: false });
+    // 横货架搜索只由 _bindShelfSearchToggle（⌕ 展开模式）绑定；
+    // 不要再调 _bindSearch（常驻模式）——会抢占 input.dataset.searchBound 守卫导致 Esc/防抖失效
     this._bindShelfSearchToggle(shelf);
     this._syncViewButtons();
   },
 
-  /** 横版胶囊搜索按需展开：点 ⌕ 用搜索框替换 chips；空输入失焦 / Esc / 再点 ⌕ 自动收回 */
+  /** 横版搜索与竖抽屉/文件组统一：点头部 ⌕ 在头部下方展开搜索条，再点/Esc/空失焦收回。 */
   _bindShelfSearchToggle(shelf) {
-    const left = shelf.querySelector('.bm-market-shelf-left');
-    const btn = shelf.querySelector('.bm-market-search-toggle');
-    const input = shelf.querySelector('.bm-market-search');
-    if (!left || !btn || !input) return;
-    const setOpen = (open, clearQuery) => {
-      left.classList.toggle('is-searching', !!open);
-      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-      if (open) input.focus();
-      else if (clearQuery) this._clearSearch();
-      else input.blur();
-    };
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      setOpen(!left.classList.contains('is-searching'), true);
+    this._shelfSearchBar = SearchBar.bind({
+      host: shelf,
+      btn: shelf.querySelector('.bm-market-search-toggle'),
+      query: () => this._query,
+      getTimer: () => this._shelfSearchTimer,
+      setTimer: (t) => { this._shelfSearchTimer = t; },
+      onDraft: (q) => this._syncResultCount(q),
+      onQuery: (q) => this._onSearchQuery(q, 'shelf'),
     });
-    input.addEventListener('focusout', () => {
-      setTimeout(() => {
-        if (left.classList.contains('is-searching') && !(input.value || '').trim() && !this._query) {
-          setOpen(false, true);
-        }
-      }, 0);
-    });
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { e.stopImmediatePropagation(); e.preventDefault(); setOpen(false, true); }
-    });
+    return this._shelfSearchBar;
   },
 
   /** 专用滑杆驱动横向轨道：把「翻动货架」的命中区收敛到滑轨，卡片区不再响应平移，
@@ -514,9 +524,15 @@ export const MaterialMarket = {
     };
     bar.addEventListener('pointerup', end);
     bar.addEventListener('pointercancel', end);
-    if (typeof window !== 'undefined') window.addEventListener('blur', () => { drag = null; bar.classList.remove('is-dragging'); });
+    // 【P3】blur/resize 监听幂等：_bindShelfScrubber 随货架重建反复调用，匿名闭包无引用
+    // 无法摘除 → 每次重建多挂一份（旧闭包持旧 bar）。改存引用、先摘旧再挂新。
+    if (this._onShelfBlur) window.removeEventListener('blur', this._onShelfBlur);
+    this._onShelfBlur = () => { drag = null; bar.classList.remove('is-dragging'); };
+    if (typeof window !== 'undefined') window.addEventListener('blur', this._onShelfBlur);
     track.addEventListener('scroll', () => this._syncShelfScrubber(), { passive: true });
-    if (typeof window !== 'undefined') window.addEventListener('resize', () => this._syncShelfScrubber());
+    if (this._onShelfResize) window.removeEventListener('resize', this._onShelfResize);
+    this._onShelfResize = () => this._syncShelfScrubber();
+    if (typeof window !== 'undefined') window.addEventListener('resize', this._onShelfResize);
     bar.addEventListener('keydown', (e) => {
       const step = 120;
       if (e.key === 'ArrowRight') track.scrollLeft += step;
@@ -580,7 +596,12 @@ export const MaterialMarket = {
     };
     window.addEventListener('pointermove', this._onShelfDragMove);
     const end = () => { lock = null; start = null; };
-    if (this._onShelfDragEnd) window.removeEventListener('pointerup', this._onShelfDragEnd);
+    if (this._onShelfDragEnd) {
+      window.removeEventListener('pointerup', this._onShelfDragEnd);
+      // 【P3】旧 end 的 pointercancel 也必须对称摘除：每次重建货架只摘 pointerup，
+      // pointercancel 引用随重建持续累积（旧闭包持旧 track 引用）。
+      window.removeEventListener('pointercancel', this._onShelfDragEnd);
+    }
     this._onShelfDragEnd = end;
     window.addEventListener('pointerup', end);
     window.addEventListener('pointercancel', end);
@@ -604,45 +625,70 @@ export const MaterialMarket = {
     document.addEventListener('keydown', this._onShelfEsc);
   },
 
-  /** 搜索接线：type=search 原生 clear 钮 + 自绘清空钮；输入防抖 120ms（小清单，纯本地）。
-   *  键盘：Escape 清空（与画布/浮层同语义）；输入框内吞掉按键，避免触发画布快捷键（H/空格/⌘±）。 */
+  /** 竖抽屉常驻搜索条绑定（防抖 / Esc 清空 / × 清空由 SearchBar 统一处理） */
   _bindSearch(drawer) {
-    const input = drawer.querySelector('.bm-market-search');
-    if (!input) return;
-    input.addEventListener('input', () => {
-      const clear = drawer.querySelector('.bm-market-search-clear');
-      if (clear) clear.hidden = !input.value;
-      if (this._searchTimer) clearTimeout(this._searchTimer);
-      this._searchTimer = setTimeout(() => {
-        this._searchTimer = 0;
-        this._query = (input.value || '').trim();
-        this._renderMarketBody(this._allMaterials);
-      }, 120);
+    this._drawerSearchBar = SearchBar.bind({
+      host: drawer,
+      alwaysVisible: true,
+      query: () => this._query,
+      getTimer: () => this._drawerSearchTimer,
+      setTimer: (t) => { this._drawerSearchTimer = t; },
+      onDraft: (q) => this._syncResultCount(q),
+      onQuery: (q) => this._onSearchQuery(q, 'drawer'),
     });
-    input.addEventListener('keydown', (e) => {
-      e.stopPropagation();
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        this._clearSearch();
-      }
-    });
-    const clear = drawer.querySelector('.bm-market-search-clear');
-    if (clear) clear.addEventListener('click', () => this._clearSearch());
+    return this._drawerSearchBar;
   },
 
   /** 清空搜索与形态筛选，恢复全量清单（不做持久化，与 _typeFilter 同策略） */
   _clearSearch() {
+    if (this._shelfSearchTimer) { clearTimeout(this._shelfSearchTimer); this._shelfSearchTimer = 0; }
+    if (this._drawerSearchTimer) { clearTimeout(this._drawerSearchTimer); this._drawerSearchTimer = 0; }
     if (this._searchTimer) { clearTimeout(this._searchTimer); this._searchTimer = 0; }
     this._query = '';
     this._typeFilter = '';
     [this._drawer, this._shelf].forEach((root) => {
       if (!root) return;
+      // 仅横版货架（⌕ 展开模式）收起搜索条并撤掉增高；竖抽屉搜索条常驻
+      if (root.classList.contains('bm-market-shelf')) {
+        const bar = root.querySelector('.bm-market-searchbar');
+        const btn = root.querySelector('.bm-market-search-toggle');
+        if (bar) bar.hidden = true;
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+        root.classList.remove('is-search-bar-open');
+      }
       const input = root.querySelector('.bm-market-search');
       const clear = root.querySelector('.bm-market-search-clear');
       if (input) input.value = '';
       if (clear) clear.hidden = true;
     });
     this._renderMarketBody(this._allMaterials);
+  },
+
+  /** 搜索查询提交：_query 是单一真源，同步两视图输入框后再重绘（含结果数） */
+  _onSearchQuery(q, from) {
+    if (this._query === q) return;   // 空查询收起 ⌕ / Esc 不重绘 204 张卡，避免开关瞬帧掉帧
+    this._query = q;
+    // 只回填「另一视图」的输入框：若连提交方一起 syncQuery，会把刚被 Esc/× 清空的输入框写回旧查询；
+    // 且必须在新 _query 落定后再 sync，否则回填的是旧值。
+    if (from !== 'drawer' && this._drawerSearchBar && typeof this._drawerSearchBar.syncQuery === 'function') {
+      this._drawerSearchBar.syncQuery();
+    }
+    if (from !== 'shelf' && this._shelfSearchBar && typeof this._shelfSearchBar.syncQuery === 'function') {
+      this._shelfSearchBar.syncQuery();
+    }
+    this._renderMarketBody(this._allMaterials);
+  },
+
+  /** 输入期 0ms 即时反馈：只更新两视图结果数（102 素材约 0.4ms），
+   *  120ms 防抖后再做完整 DOM 重绘 —— 消除「敲完字等结果数」的感知卡顿。 */
+  _syncResultCount(q) {
+    const query = (q || '').trim();
+    const count = this._filterMaterials(this._allMaterials || [], query, this._typeFilter).length;
+    const text = (query || this._typeFilter) ? ('找到 ' + count + ' 个') : ('共 ' + count + ' 个');
+    [this._drawer, this._shelf].forEach((root) => {
+      const c = root && root.querySelector('.bm-market-result-count');
+      if (c) c.textContent = text;
+    });
   },
 
   /** 加载态/错误态同步写入两视图 body；货架必须写入常驻轨道节点，
@@ -655,6 +701,10 @@ export const MaterialMarket = {
   },
 
   async _loadMarket(force) {
+    // 【P3·竞态令牌】打开面板（cached）后立刻点「刷新」（force）：cached 响应后完成会覆盖
+    // force 的结果。代际令牌只让最新一次调用的响应落 DOM。
+    const gen = (this._loadMarketGen = (this._loadMarketGen || 0) + 1);
+    const stale = () => gen !== this._loadMarketGen;
     const mgr = (typeof window !== 'undefined' && window.storageManager) || null;
     if (!mgr || typeof mgr.fetchMaterialMarketManifest !== 'function') {
       this._setBodiesHtml('<div class="market-empty">素材市场功能暂不可用</div>');
@@ -664,6 +714,7 @@ export const MaterialMarket = {
     let data;
     try {
       data = await mgr.fetchMaterialMarketManifest(!!force);
+    if (stale()) return;   // 【P3】已被更新的加载调用取代：丢弃本响应
     } catch (e) {
       this._setBodiesHtml('<div class="market-empty">素材市场加载失败，请稍后重试</div>');
       return;
@@ -742,6 +793,22 @@ export const MaterialMarket = {
     });
   },
 
+  /** 【P2·性能】预览隔离缓存：键 = 视图 + 素材 id + 安装态 + version。此前每次重渲
+   *  （搜索每击键 / 筛选切换 / 双视图渲染）对全部可见预览各做一遍完整的逐 id 替换与
+   *  <style> 作用域化（字符串处理 O(preview 长度)），且抽屉与货架两视图对同一批素材
+   *  各做一遍 —— 大清单下输入搜索明显卡顿。前缀改用素材 id（屏内天然唯一），不再用
+   *  序号 i（i 随排序漂移会让缓存键失效）。仅 preview 非空时调用。 */
+  _isolatedPreview(m, preview, installed, forShelf) {
+    const isoKey = (forShelf ? 's|' : 't|') + m.id + '|' + (installed ? 'i' : 'm') + '|' + (m.version || '');
+    if (!this._previewIsolateCache) this._previewIsolateCache = new Map();
+    let isolated = this._previewIsolateCache.get(isoKey);
+    if (isolated == null) {
+      isolated = SvgIsolate.isolate(preview, (forShelf ? 'ms-' : 'mt-') + m.id + '-');
+      this._previewIsolateCache.set(isoKey, isolated);
+    }
+    return isolated;
+  },
+
   /** 单张素材卡 HTML：抽屉分组列表与下挂扁平单排共用，避免两视图逻辑分叉 */
   _marketCardHtml(m, i, appVer, esc, forShelf) {
     const installed = !!this._installed[m.id];
@@ -755,7 +822,7 @@ export const MaterialMarket = {
     // C · schema 预留 previewUrl：优先内联预览（素材自带 / 已装源码回填），缺失再按 URL 懒加载
     const preview = installed && this._installed[m.id].preview ? this._installed[m.id].preview : (m.preview || '');
     const thumb = preview
-      ? '<div class="bm-market-thumb"' + thumbDragAttr + '>' + SvgIsolate.isolate(preview, (forShelf ? 'ms' : 'mt') + i + '-') + '</div>'
+      ? '<div class="bm-market-thumb"' + thumbDragAttr + '>' + this._isolatedPreview(m, preview, installed, forShelf) + '</div>'
       : (m.previewUrl
           ? '<div class="bm-market-thumb"' + thumbDragAttr + '><img class="bm-market-thumb-img" loading="lazy" decoding="async" alt="" src="' + esc(m.previewUrl) + '"></div>'
           : '<div class="bm-market-thumb bm-market-thumb-empty"' + thumbDragAttr + '>无预览</div>');
@@ -806,14 +873,9 @@ export const MaterialMarket = {
     return k ? k + '系列' : '其他素材';
   },
 
-  /** 是否处于搜索/形态筛选态：筛选时忽略折叠，避免「有命中却因系列收起而看不到」 */
-  _isFiltering() {
-    return !!String(this._query == null ? '' : this._query).trim() || !!this._typeFilter;
-  },
-
-  /** 系列有效折叠态（两视图单一真源；未分组素材用 __other__，筛选态恒展开） */
+  /** 系列有效折叠态（两视图单一真源；未分组素材用 __other__；与筛选完全解耦） */
   _isSeriesCollapsed(key) {
-    return !this._isFiltering() && !!this._collapsed[key || '__other__'];
+    return !!this._collapsed[key || '__other__'];
   },
 
   /** 按 series 归组（两视图共用）：桶顺序与组内顺序都沿用清单原序，无 series 归入空 key */
@@ -832,14 +894,12 @@ export const MaterialMarket = {
   /** 下挂货架的扁平单排：与抽屉同源分组/命名/计数；系列切换处插一枚可点按竖排系列名
    *  （折叠＝隐藏该系列卡片，只留常驻按钮以便再次展开），所有卡片仍在同一水平带内。 */
   _shelfTrackHtml(view, appVer, esc, nextSeq) {
-    const filtering = this._isFiltering();
     return this._groupMaterials(view).map(({ key, items }) => {
       const label = this._seriesLabel(key);
-      const collapsed = !filtering && this._isSeriesCollapsed(key);
+      const collapsed = this._isSeriesCollapsed(key);
       const keyAttr = esc(key || '__other__');
       const tag = '<button type="button" class="bm-shelf-series' + (collapsed ? ' is-collapsed' : '') + '"' +
         ' data-series="' + keyAttr + '" aria-expanded="' + (!collapsed) + '"' +
-        (filtering ? ' aria-disabled="true"' : '') +
         ' title="' + esc((collapsed ? '展开' : '收起') + label) + '">' +
         '<span class="bm-shelf-series-name">' + esc(label) + '</span>' +
         '<span class="bm-shelf-series-count">' + items.length + '</span>' +
@@ -863,7 +923,7 @@ export const MaterialMarket = {
     const chipsHtml = this._typeChipsHtml(all);
     if (this._filterEl) this._filterEl.innerHTML = chipsHtml;
     if (this._shelfFilterEl) this._shelfFilterEl.innerHTML = chipsHtml;
-    // 形态筛选 + 搜索 AND 组合，再按 series 分组（分组主轴仍是 series）
+    // 形态筛选 + 搜索 AND 组合只算一次，结果同时喂给两视图计数、活动视图卡片与折叠按钮态
     const view = this._filterMaterials(all, this._query, this._typeFilter);
     // 结果计数常驻可见（行业契约：筛选后必须能看到结果数，避免「素材变少」被误读成数据丢失）
     const countText = (this._query || this._typeFilter) ? ('找到 ' + view.length + ' 个') : ('共 ' + view.length + ' 个');
@@ -873,6 +933,9 @@ export const MaterialMarket = {
     });
     if (!view.length) {
       this._setBodiesHtml('<div class="market-empty">没有匹配的素材<button type="button" class="bm-market-clear-all">清除筛选</button></div>');
+      this._syncExpandAllButton([]);       // 空结果：禁用一键折叠，按钮态与空列表一致
+      this._scheduleShelfScrubber();       // 空态货架滑轨同步归 is-idle
+      if (this._drawerScrubber) this._drawerScrubber.sync();   // 空态内容变短：太极滑轨同步（不足一屏自动 is-idle）
       this._bindTypeChips(all);
       [this._bodyEl, this._shelfBodyEl].forEach((body) => {
         const clearEmpty = body && body.querySelector('.bm-market-clear-all');
@@ -881,8 +944,9 @@ export const MaterialMarket = {
       return;
     }
     // 按 series 分组：与货架共用同一归组与命名（_groupMaterials / _seriesLabel），避免两视图口径分叉
+    const grouped = this._groupMaterials(view);
     let seq = 0; // 全局递增：保证 SvgIsolate 的实例前缀在分组后仍唯一
-    const groups = this._groupMaterials(view).map(({ key, items }) => {
+    const groups = grouped.map(({ key, items }) => {
       const collapsed = this._isSeriesCollapsed(key);
       const cards = items.map((m) => this._marketCardHtml(m, seq++, appVer, esc)).join('');
       const keyAttr = esc(key || '__other__');
@@ -895,11 +959,13 @@ export const MaterialMarket = {
           '<div class="market-list">' + cards + '</div>' +
         '</div>';
     }).join('');
+    // 两视图共享清单与折叠态（双视图实时同步是既有契约，不能只重建活动视图）
+    if (this._bodyEl) this._bodyEl.innerHTML = groups;
     // 下挂货架：扁平单排（所有素材同一水平带，无纵向堆叠/竖向滚动）；
     // 系列名以竖排分隔标签嵌在同一水平带中，不另起一行。轨道节点常驻，按住拖动平移不丢监听。
-    if (this._bodyEl) this._bodyEl.innerHTML = groups;
-    if (this._shelfTrackEl) this._renderShelfTrack();
-    this._syncExpandAllButton();
+    this._renderShelfTrack(view);
+    if (this._drawerScrubber) this._drawerScrubber.sync();   // 内容高度变化：太极滑轨同步（RO 的观察子节点随 innerHTML 换代，靠这里兜底）
+    this._syncExpandAllButton(grouped);
     // 形态 chips 点击 → 切换筛选并重绘
     this._bindTypeChips(all);
 
@@ -975,6 +1041,10 @@ export const MaterialMarket = {
   async _uninstall(id) {
     const m = this._installed[id];
     if (!m) return;
+    // 【软删除·可见性①】卸载前检测画布引用：贴纸数据保留（重装素材即无损恢复），
+    // 但引用它的贴纸将转为「素材已卸载」占位 —— 必须让用户知情（failure-visible 红线：
+    // 此前卸载无任何引用提示，重启后贴纸静默消失，用户视角等同数据丢失）。
+    const usedBy = (this._canvasStickers || []).filter((s) => s && s.material === id);
     if (m.type === 'paper') {
       const style = byId('bm-paper-' + id);
       if (style) style.remove();
@@ -989,9 +1059,27 @@ export const MaterialMarket = {
     delete this._papers[id];
     delete this._fonts[id];
     delete this._templates[id];
+    // 【软删除·可见性②】已挂载的引用贴纸立刻转为占位（不等下次重建），并驱逐其隔离缓存。
+    // rec 数据原样保留（_saveStickers 继续持久化引用）→ 重装同 id 素材后 _rebuildStickersFromArray
+    // 会用真实素材重建，贴纸原样恢复。
+    for (const s of usedBy) {
+      if (m) { try { evictStickerIsolate(m, s.id); } catch (_) { /* 缓存不可用则忽略 */ } }
+      if (s.el && s.el.classList) {
+        s.el.classList.add('bm-sticker-missing');
+        s.el.title = '素材已卸载：重装该素材即可恢复这张贴纸';
+        s.el.textContent = '?';
+        s.el.innerHTML = '';
+        s.el.textContent = '?';
+      }
+    }
+    if (this._previewIsolateCache) {
+      this._previewIsolateCache.delete('s|' + id + '|i|' + (m.version || ''));
+      this._previewIsolateCache.delete('t|' + id + '|i|' + (m.version || ''));
+    }
     await this._persist();
     await this._rerender();
-    if (typeof Toast !== 'undefined') Toast.showToast('「' + (m.name || id) + '」已删除', 'success');
+    const refNote = usedBy.length ? ('（' + usedBy.length + ' 个画布贴纸已转为占位，重装素材可恢复）') : '';
+    if (typeof Toast !== 'undefined') Toast.showToast('「' + (m.name || id) + '」已删除' + refNote, 'success');
   },
 
   /** 按类型把已安装素材接入对应管线（CSS 注入 / 循环注册）；id 为安装时传入的素材 id（素材对象本身无 id 字段） */
@@ -1137,7 +1225,13 @@ export const MaterialMarket = {
     }
   },
 
-  /** 安全加载：静态审计 + 沙箱执行，取出 window.__bamboo_material_<id> */
+  /** 安全加载：静态审计 + 沙箱执行，取出 window.__bamboo_material_<id>。
+   *  【威胁模型明示（2027-01 审计 P2）】本函数的静态审计是「启发式护栏」而非安全边界：
+   *  字符串剥离正则无法覆盖 window['fe'+'tch'] 式拼接，且延迟执行可落在 window 属性恢复
+   *  之后 —— 恶意素材有构造性绕过路径。当前的安全假设是「信任市场源（仓库由维护者
+   *  发布、CI 闸门把关）」，审计主要防的是素材作者的无意越界（误用 parent/fetch 等），
+   *  而非对抗性攻击。若未来开放第三方上传，必须换成真隔离（Worker / sandboxed iframe
+   *  + postMessage 协议），不能继续加固正则。 */
   _sandboxEval(code, id) {
     const noStrings = code
       .replace(/`(?:\\.|[^`\\])*`/g, '``')
@@ -1559,12 +1653,10 @@ export const MaterialMarket = {
       apply();
       el.classList.remove('dragging');
       if (moved) this._saveStickers();
-      document.removeEventListener('pointermove', onMove);
-      document.removeEventListener('pointerup', onUp);
+      // 三通道清理由 PointerSession.finish 统一完成（不再手写 removeEventListener）
     };
     el.classList.add('dragging');
-    document.addEventListener('pointermove', onMove);
-    document.addEventListener('pointerup', onUp);
+    PointerSession.start({ onMove, onUp });   // 【机制】三通道+清理统一收口（pointercancel 缺省走 onUp 收尾）
     return rw0;
   },
 
@@ -1960,8 +2052,7 @@ export const MaterialMarket = {
       this._saveStickers();
       el.classList.remove('dragging');      // 旋转结束：恢复 drop-shadow
       el.style.willChange = '';
-      document.removeEventListener('pointermove', onMove);
-      document.removeEventListener('pointerup', onUp);
+      // 三通道清理由 PointerSession.finish 统一完成
     };
     handle.addEventListener('pointerdown', (e) => {
       e.preventDefault();
@@ -1978,8 +2069,7 @@ export const MaterialMarket = {
       lastAngle = angleOf(cx0, cy0, e.clientX, e.clientY);
       el.style.zIndex = String(++ctrl._zTop);
       rec.z = Number(el.style.zIndex);
-      document.addEventListener('pointermove', onMove);
-      document.addEventListener('pointerup', onUp);
+      PointerSession.start({ onMove, onUp });   // 【机制】三通道+清理统一收口
     });
     handle.addEventListener('dblclick', (e) => {
       e.preventDefault(); e.stopPropagation();
@@ -2044,8 +2134,7 @@ export const MaterialMarket = {
       SnapResolver.clearGuides(ctrl);
       this._saveStickers();
       el.classList.remove('dragging');      // 缩放结束：恢复 drop-shadow
-      document.removeEventListener('pointermove', onMove);
-      document.removeEventListener('pointerup', onUp);
+      // 三通道清理由 PointerSession.finish 统一完成
     };
     handle.addEventListener('pointerdown', (e) => {
       e.preventDefault();
@@ -2060,8 +2149,7 @@ export const MaterialMarket = {
         ? ObjectSnap.targetsOf(ctrl, new Set(), el, ObjectSnap.regionOf(rec)) : [];
       el.style.zIndex = String(++ctrl._zTop);
       rec.z = Number(el.style.zIndex);
-      document.addEventListener('pointermove', onMove);
-      document.addEventListener('pointerup', onUp);
+      PointerSession.start({ onMove, onUp });   // 【机制】三通道+清理统一收口
     });
     handle.addEventListener('dblclick', (e) => {
       e.preventDefault(); e.stopPropagation();
@@ -2241,6 +2329,11 @@ export const MaterialMarket = {
       if (!ctrl._canvas) return;
       this._rebuildStickersFromArray(arr, ctrl);
       this._mountedStickerKey = key;   // 记录已挂载的组，供下次同组切回时跳过重建
+      // 【软删除·可见性④】缺失素材的占位贴纸一次性汇总提示（不逐条刷屏）
+      if (this._missingStickerCount > 0 && typeof Toast !== 'undefined' && Toast.showToast) {
+        Toast.showToast(this._missingStickerCount + ' 个贴纸因素材已卸载暂未显示，重装素材即可恢复', 'warning');
+        this._missingStickerCount = 0;
+      }
       // 注：重建时每条贴纸 z=0，由 _buildStickerEl 走 ++_zTop 统一置顶（高于重建后的卡片），
       // 故切档 / 重载后贴纸始终浮于卡片之上，无需再按 front/back 重排。
     } catch (e) {
@@ -2250,9 +2343,40 @@ export const MaterialMarket = {
 
   /** 从落盘/快照形态的贴纸数组重建 DOM（_restoreStickers 与撤销恢复共用唯一真源） */
   _rebuildStickersFromArray(arr, ctrl) {
+    this._missingStickerCount = 0;
     for (const s of arr) {
       const material = this._installed[s.material];
-      if (!material) continue;   // 素材已删除 / 未安装 → 不重建
+      if (!material) {
+        // 【软删除·可见性③】素材已卸载 / 未安装：贴纸记录保留（数据不丢，重装即恢复），
+        // 渲染灰色占位并计数 —— 此前静默 continue，重启后贴纸无提示消失。
+        const rec = {
+          id: s.id, material: s.material,
+          x: Number(s.x) || 0, y: Number(s.y) || 0, z: 0,
+          w: Number(s.w) || 120, h: Number(s.h) || 120, rot: Number(s.rot) || 0,
+          flipX: !!s.fx, flipY: !!s.fy,
+          parentId: s.pid || null,
+          rx: Number(s.rx), ry: Number(s.ry), rw: Number(s.rw), rh: Number(s.rh),
+          behind: !!s.bh,
+          el: null,
+        };
+        const hostCard = rec.parentId ? this._cardElById(ctrl, rec.parentId) : null;
+        if (rec.parentId && !hostCard) rec.parentId = null;
+        const el = document.createElement('div');
+        el.className = 'bm-sticker bm-sticker-missing';
+        el.dataset.material = rec.material;
+        el.title = '素材已卸载：重装该素材即可恢复这张贴纸';
+        el.textContent = '?';
+        el.style.left = rec.x + 'px';
+        el.style.top = rec.y + 'px';
+        el.style.width = rec.w + 'px';
+        el.style.height = rec.h + 'px';
+        if (hostCard && rec.parentId) hostCard.appendChild(el);
+        else (this._ensureDecoLayer(ctrl) || ctrl._canvas).appendChild(el);
+        rec.el = el;
+        this._canvasStickers.push(rec);
+        this._missingStickerCount += 1;
+        continue;
+      }
       // z 传 0 = 重建时统一置顶（由 _buildStickerEl 取 ++_zTop）。
       // 不能沿用落盘的旧 z：切档会重建卡片并让 _zTop 继续递增（实测 14 → 20），
       // 沿用旧值会让贴纸被新卡片压在下面 —— 即「切走再切回贴纸不见了，重启才回来」。

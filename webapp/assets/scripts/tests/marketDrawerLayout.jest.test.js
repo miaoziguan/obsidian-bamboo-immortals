@@ -136,7 +136,7 @@ describe('右侧抽屉头部：与横版货架/文件画廊同一胶囊头部', 
     expect(CSS).toMatch(/\.tw-doc-gallery \.tw-doc-gallery-head,\s*\.bm-market-shelf \.bm-market-head,\s*\.bm-market-drawer \.bm-market-head\s*\{[^}]*min-height:\s*62px/);
     expect(CSS).toMatch(/\.bm-market-shelf \.bm-market-head \.bm-market-title,\s*\.bm-market-drawer \.bm-market-head \.bm-market-title/);
     // 抽屉工具组也是胶囊
-    expect(CSS).toMatch(/\.tw-doc-gallery-tools,\s*\.bm-market-shelf-right,\s*\.bm-market-drawer-tools\s*\{[^}]*height:\s*36px/);
+    expect(CSS).toMatch(/\.tw-doc-gallery-tools,\s*\.bm-market-shelf-left,\s*\.bm-market-shelf-right,\s*\.bm-market-drawer-tools\s*\{[^}]*height:\s*36px/);
     // 抽屉按钮统一 24px 方钮、不透明
     expect(CSS).toMatch(/\.bm-market-drawer \.bm-market-head button\s*\{[^}]*min-width:\s*24px[^}]*height:\s*24px/);
     expect(CSS).toMatch(/\.bm-market-drawer \.bm-market-head \.bm-market-close,\s*\.bm-market-drawer \.bm-market-head \.bm-market-refresh,\s*\.bm-market-drawer \.bm-market-head \.bm-market-view-btn,\s*\.bm-market-drawer \.bm-market-head \.tw-doc-view-btn\s*\{[^}]*width:\s*24px; height:\s*24px[^}]*opacity:\s*1/);

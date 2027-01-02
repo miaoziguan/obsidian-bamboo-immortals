@@ -11,6 +11,8 @@
  */
 
 import { ICON_GRID, ICON_LIST, ICON_CLOSE } from './twConfig.js';
+import { fuzzyScore } from '../../utils/cardSearch.js';
+import { SearchBar } from '../../utils/searchBar.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -154,6 +156,47 @@ function thumbSvg(kind, doc, palette) {
   return svg;
 }
 
+/** 缩略图视觉签名：只投影 thumbSvg 实际画出来的东西（卡片矩形/占位条/连线），
+ *  文本内容变化若不改变占位条数（同长度），签名不变 —— 正好与视觉一致。
+ *  空文档与 null 统一为 'empty'（占位底与空内容图视觉相同），避免占位→空图的多余替换。 */
+function thumbSig(kind, doc) {
+  const d = doc;
+  const items = d ? (kind === 'mindmap'
+    ? (Array.isArray(d.nodes) ? d.nodes : [])
+    : (Array.isArray(d.notes) ? d.notes : [])) : [];
+  const links = (d && Array.isArray(d.links)) ? d.links : [];
+  if (!items.length) return 'empty';
+  let s = items.length + '|' + links.length;
+  for (let i = 0; i < items.length; i++) {
+    const n = items[i] || {};
+    s += '|' + (n.id == null ? '' : String(n.id)) + ',' + (Math.round(Number(n.x) || 0))
+      + ',' + (Math.round(Number(n.y) || 0)) + ',' + (kind === 'mindmap' ? 150 : 340 * (Number(n.paperW) || 1))
+      + ',' + String(n.text || '').length;
+  }
+  for (let i = 0; i < links.length; i++) {
+    const l = links[i] || {};
+    s += '|' + (l.from == null ? '' : String(l.from)) + '>' + (l.to == null ? '' : String(l.to));
+  }
+  return s;
+}
+
+/** 组名模糊过滤：复用 cardSearch.js 的模糊打分（词首/连续命中加权），保持命中分降序；
+ *  测试环境未注入 fuzzyScore 时回退大小写不敏感子串匹配。 */
+function filterGroups(groups, query) {
+  const q = String(query == null ? '' : query).trim();
+  const list = Array.isArray(groups) ? groups : [];
+  if (!q) return list;
+  if (typeof fuzzyScore === 'function') {
+    return list
+      .map((g, i) => ({ g, i, s: fuzzyScore(String((g && g.title) || ''), q) }))
+      .filter((x) => x.s > 0)
+      .sort((a, b) => (b.s - a.s) || (a.i - b.i))
+      .map((x) => x.g);
+  }
+  const lower = q.toLowerCase();
+  return list.filter((g) => String((g && g.title) || '').toLowerCase().includes(lower));
+}
+
 /** 构建画布画廊 DOM；交互全部由调用方回调注入，避免与宿主状态耦合 */
 function buildGallery(o) {
   const groups = Array.isArray(o.groups) ? o.groups : [];
@@ -178,6 +221,8 @@ function buildGallery(o) {
   t2.className = 'tw-doc-count';
   t2.textContent = String(groups.length);
   title.appendChild(t1); title.appendChild(t2);
+  // 与横向素材货架同一表达：⌕ 在头部左侧标题胶囊内，点击后在下方流内展开搜索条（常量 HTML）
+  title.insertAdjacentHTML('beforeend', SearchBar.buttonHtml('bm-market-search-toggle'));
   head.appendChild(title);
 
   const tools = document.createElement('div');
@@ -217,6 +262,11 @@ function buildGallery(o) {
   tools.appendChild(close);
   head.appendChild(tools);
   root.appendChild(head);
+  // 搜索条在头行下方占一行（默认收起，由头部 ⌕ 展开；与横向素材货架一致）
+  root.insertAdjacentHTML('beforeend',
+    SearchBar.barHtml({
+      label: '搜索文件组', placeholder: '搜索文件组…', cls: 'tw-doc-searchbar', showCount: true,
+    }));
 
   const body = document.createElement('div');
   body.className = 'bm-market-body tw-doc-gallery-body';
@@ -224,6 +274,12 @@ function buildGallery(o) {
   grid.className = 'tw-doc-gallery-grid';
   let reorderDragId = null;
   const colors = (o.colors && typeof o.colors === 'object') ? o.colors : {};
+  if (!groups.length && o.query) {
+    const empty = document.createElement('div');
+    empty.className = 'tw-doc-empty market-empty';
+    empty.textContent = '没有匹配的文件组';
+    grid.appendChild(empty);
+  }
   groups.forEach((g) => {
     const card = document.createElement('div');
     card.className = 'tw-doc-card' + (g.id === curId ? ' is-on' : '');
@@ -347,7 +403,10 @@ function buildGallery(o) {
   grid.appendChild(add);
   body.appendChild(grid);
   root.appendChild(body);
-  return { el: root, body };
+  return { el: root, body, search: root.querySelector('.tw-doc-searchbar') };
 }
 
-export const DocGallery = { paletteFor, relativeTime, thumbSvg, buildGallery, DOC_COLORS, docColorOf };
+export const DocGallery = {
+  paletteFor, relativeTime, thumbSvg, thumbSig, buildGallery, filterGroups,
+  DOC_COLORS, docColorOf,
+};

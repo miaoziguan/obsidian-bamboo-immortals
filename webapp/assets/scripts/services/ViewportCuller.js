@@ -1418,10 +1418,10 @@ export const ViewportCuller = {
       text: note.text,
     };
     const card = ctrl._createCardEl(el);
-    // 【O(1) 规范化回写】createCardEl 只写 DOM 呈现并夹取（clamp），不再逐卡走
-    // WritingDoc.set* 的 O(N) 不可变重建（N 卡 = O(N²)，恢复/撤销/切档长任务根源）。
-    // 夹取后的 zoom/rot/paper/paperW 在这里同步回模型（写作档 rot 分支不动 el.rot，
-    // 「只关呈现、不动模型」语义保持不变）。
+    // 【O(1) 规范化回写】createCardEl 只写 DOM 呈现并夹取（clamp）；夹取后的 zoom/rot/paperW/paper
+    // 在这里同步回模型（写作档 rot 分支不动 el.rot，「只关呈现、不动模型」语义保持不变）。
+    // level/fontScale 的回写在 createCardEl 内经 _applyLevel/_applyFontScale 走 WritingDoc.set* ——
+    // 两函数已加同值短路（稳态原样返回原数组），不再构成 N 卡建卡的 O(N²) 模型拷贝。
     if (el.zoom !== note.zoom) note.zoom = el.zoom;
     if (el.paperW !== note.paperW) note.paperW = el.paperW;
     if (el.rot !== note.rot) note.rot = el.rot;
@@ -1714,6 +1714,17 @@ export const ViewportCuller = {
     const { state, ctrl } = ctx;
     if (!card) return;
     const id = card.dataset && card.dataset.id;
+    // 【P2】编辑态卡被直接删除（不经 exitEdit，如工具条 × / 撤销 / 归档）时，document 级
+    // 监听随闭包永久残留：selectionchange 每次选区变化都对已删卡执行 getSel/placeEditTools，
+    // 捕获 pointerdown 同理。text 级监听随卡片子树 GC 无需处理（下方已有）。
+    if (card._editSelHandler) {
+      document.removeEventListener('selectionchange', card._editSelHandler.doc);
+      card._editSelHandler = null;
+    }
+    if (card._toolDocHandler) {
+      document.removeEventListener('pointerdown', card._toolDocHandler, true);
+      card._toolDocHandler = null;
+    }
     if (card._editHandlers || card._editBlur) {
       const text = card.querySelector('.tw-card-text');
       if (text) {
@@ -1726,6 +1737,13 @@ export const ViewportCuller = {
       }
       card._editHandlers = null;
       card._editBlur = null;
+    }
+    // 【机制·card._disposers】卡片级副资源统一释放：监听/定时器/句柄由创建处注册 disposer
+    // （enterEdit 的 document 级监听、手势闭包等），disposeCard 一次遍历收口 ——
+    // 新增卡级副资源只需 push 一个 disposer，不再依赖在 disposeCard 里逐条手写摘除。
+    if (Array.isArray(card._disposers)) {
+      for (const fn of card._disposers) { try { fn(); } catch (_) { /* 单个失败不阻断其余 */ } }
+      card._disposers.length = 0;
     }
     if (id) {
       if (ctrl._editingId === id) ctrl._editingId = null;

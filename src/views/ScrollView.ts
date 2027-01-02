@@ -353,7 +353,10 @@ export class ScrollView extends ItemView {
         cls: 'bamboo-review-frame',
         attr: {
           src: blobUrl,
-          allow: 'camera; microphone; clipboard-read; clipboard-write',
+          // 【P3·最小授权】画中卷本体无摄像头/麦克风需求；该 iframe 内会执行远程市场
+          // 下载的素材代码，过度授权（camera/microphone）等于给第三方代码开权限弹窗诱导。
+          // 保留剪贴板（导出 PNG 复制需要）。
+          allow: 'clipboard-read; clipboard-write',
         },
       });
       this.iframe.setCssStyles({

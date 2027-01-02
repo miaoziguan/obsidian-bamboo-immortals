@@ -1095,13 +1095,17 @@ body.dark .tw-print, :host(.dark) .tw-print {
 }
 .tw-taiji-orb svg { width: 50px; height: 50px; display: block; }
 .tw-taiji-orb .tw-taiji-field,
-.bm-market-shelf-scrub-thumb .tw-taiji-field { fill: rgba(var(--white-rgb), 0.88); }
+.bm-market-shelf-scrub-thumb .tw-taiji-field,
+.bm-taiji-scrubber-thumb .tw-taiji-field { fill: rgba(var(--white-rgb), 0.88); }
 .tw-taiji-orb .tw-taiji-yin,
-.bm-market-shelf-scrub-thumb .tw-taiji-yin { fill: rgba(var(--bamboo-deep-rgb), 0.88); }
+.bm-market-shelf-scrub-thumb .tw-taiji-yin,
+.bm-taiji-scrubber-thumb .tw-taiji-yin { fill: rgba(var(--bamboo-deep-rgb), 0.88); }
 .tw-taiji-orb .tw-taiji-eye-light,
-.bm-market-shelf-scrub-thumb .tw-taiji-eye-light { fill: rgba(var(--white-rgb), 0.96); }
+.bm-market-shelf-scrub-thumb .tw-taiji-eye-light,
+.bm-taiji-scrubber-thumb .tw-taiji-eye-light { fill: rgba(var(--white-rgb), 0.96); }
 .tw-taiji-orb .tw-taiji-eye-dark,
-.bm-market-shelf-scrub-thumb .tw-taiji-eye-dark { fill: rgba(var(--bamboo-deep-rgb), 0.88); }
+.bm-market-shelf-scrub-thumb .tw-taiji-eye-dark,
+.bm-taiji-scrubber-thumb .tw-taiji-eye-dark { fill: rgba(var(--bamboo-deep-rgb), 0.88); }
 .tw-taiji-orb:hover {
   box-shadow:
     inset 0 1px 2px rgba(var(--white-rgb), 0.95),
@@ -1142,7 +1146,11 @@ body:not(.dark) .tw-taiji-orb .tw-taiji-eye-light,
 :host(:not(.dark)) .bm-market-shelf-scrub-thumb .tw-taiji-field,
 body:not(.dark) .bm-market-shelf-scrub-thumb .tw-taiji-field,
 :host(:not(.dark)) .bm-market-shelf-scrub-thumb .tw-taiji-eye-light,
-body:not(.dark) .bm-market-shelf-scrub-thumb .tw-taiji-eye-light {
+body:not(.dark) .bm-market-shelf-scrub-thumb .tw-taiji-eye-light,
+:host(:not(.dark)) .bm-taiji-scrubber-thumb .tw-taiji-field,
+body:not(.dark) .bm-taiji-scrubber-thumb .tw-taiji-field,
+:host(:not(.dark)) .bm-taiji-scrubber-thumb .tw-taiji-eye-light,
+body:not(.dark) .bm-taiji-scrubber-thumb .tw-taiji-eye-light {
   fill: rgb(var(--jade-cream-rgb));
 }
 :host(:not(.dark)) .tw-taiji-orb .tw-taiji-yin,
@@ -1152,7 +1160,11 @@ body:not(.dark) .tw-taiji-orb .tw-taiji-eye-dark,
 :host(:not(.dark)) .bm-market-shelf-scrub-thumb .tw-taiji-yin,
 body:not(.dark) .bm-market-shelf-scrub-thumb .tw-taiji-yin,
 :host(:not(.dark)) .bm-market-shelf-scrub-thumb .tw-taiji-eye-dark,
-body:not(.dark) .bm-market-shelf-scrub-thumb .tw-taiji-eye-dark {
+body:not(.dark) .bm-market-shelf-scrub-thumb .tw-taiji-eye-dark,
+:host(:not(.dark)) .bm-taiji-scrubber-thumb .tw-taiji-yin,
+body:not(.dark) .bm-taiji-scrubber-thumb .tw-taiji-yin,
+:host(:not(.dark)) .bm-taiji-scrubber-thumb .tw-taiji-eye-dark,
+body:not(.dark) .bm-taiji-scrubber-thumb .tw-taiji-eye-dark {
   fill: rgba(var(--bamboo-deep-rgb), 0.80);
 }
 /* Hover 抬升一级：偏移与模糊增大、单层 alpha 略降，不动画分层阴影 */

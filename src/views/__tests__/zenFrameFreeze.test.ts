@@ -193,6 +193,32 @@ describe('zenFrameFreeze：全屏动画期冻结 iframe 尺寸', () => {
     expect(iframe.props.get('flex')).toBe('1 1 auto');
   });
 
+  test('deps 不传 win（生产形态 ScrollView）：高度补偿守卫仍能创建并可释放（P2 回归锁）', () => {
+    const iframeRect = { width: 1100, height: 728 };
+    const iframe = fakeEl(iframeRect);
+    const container = fakeEl({ width: 1100, height: 728 });
+    const win = makeWin();
+    const iframeEl = iframe as unknown as HTMLElement;
+    (iframeEl as unknown as { ownerDocument: { defaultView: FreezeWindow } }).ownerDocument = { defaultView: win };
+    // 关键差异：deps 不传 win —— 生产调用方（ScrollView.ts）就是这个形态；旧实现 thaw 里
+    // 用 deps.win?.ResizeObserver 建释放守卫 → 生产环境守卫永不创建，高度锁无释放路径
+    const freezer = createZenFrameFreezer(
+      { getIframe: () => iframeEl, getContainer: () => container as unknown as HTMLElement },
+      {}
+    );
+    freezer.freeze();
+    iframeRect.height = 736;   // 模拟 Bamboo China 侧栏全折：主题装饰差 8px（≤16px 锁回冻结高度）
+    vi.advanceTimersByTime(120);
+    expect(iframe.props.get('height')).toBe('728px');
+    expect(iframe.props.get('flex')).toBe('0 0 auto');
+    const guardRO = FakeRO.instances[FakeRO.instances.length - 1];
+    expect(guardRO.observed).toBe(container);   // 【关键】守卫存在（旧实现为空）
+    container.getBoundingClientRect = () => ({ width: 1100, height: 900 } as DOMRect);
+    guardRO.fire();
+    expect(iframe.props.has('height')).toBe(false);
+    expect(iframe.props.get('flex')).toBe('1 1 auto');
+  });
+
   test('iframe 高度差超阈值（真实布局变化）不锁高度；无高度差不写 height', () => {
     const a = { width: 1100, height: 728 };
     const f1 = setup(a);

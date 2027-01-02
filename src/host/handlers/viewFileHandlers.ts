@@ -18,6 +18,7 @@ export type ViewFileHost = Pick<HostContext,
     | 'printDailyCompleted'
     | 'syncGoalPlan'
     | 'openVaultFileByPath'
+    | 'safeModulePath'
     | 'writeVaultText'
     | 'writeVaultBinary'
     | 'copyImageToClipboard'
@@ -79,14 +80,18 @@ const handleOpenFile: RouteHandler<ViewFileHost> = async (ctx, id, payload) => {
     }
 };
 
-/** 思维子弹导出为 Markdown：写入 Vault 任意相对路径（不受画中卷目录限制） */
+/** 思维子弹导出为 Markdown：写入 Vault 相对路径 */
 const handleExportMindmap: RouteHandler<ViewFileHost> = async (ctx, id, payload) => {
     try {
         const raw = typeof payload.path === 'string' ? payload.path.trim() : '';
         if (!raw) throw new Error('未提供文件路径');
-        if (raw.includes('..')) throw new Error('路径遍历禁止');
+        // 【P1-4】写路径红线与 assertSafeModulePath 同一威胁模型：分段 '..' 判定
+        // （原 includes('..') 会误伤「笔记..md」类合法文件名）+ 用户配置目录红线。
+        // 调用方是 iframe 内代码（含市场素材），此桥此前可写 Vault 任意文件（含 .obsidian），
+        // 是该沙箱唯一的落盘出口 —— 红线必须在此收口，不能只留给 module:* 桥。
+        const safePath = ctx.safeModulePath(raw, '导出文件路径');
         const content = typeof payload.content === 'string' ? payload.content : '';
-        const full = await ctx.writeVaultText(raw, content);
+        const full = await ctx.writeVaultText(safePath, content);
         ctx.respond(id, { ok: true, path: full });
     } catch (e) {
         ctx.respondError(id, e instanceof Error ? e.message : '导出失败');
@@ -98,14 +103,15 @@ const handleExportPng: RouteHandler<ViewFileHost> = async (ctx, id, payload) => 
     try {
         const raw = typeof payload.path === 'string' ? payload.path.trim() : '';
         if (!raw) throw new Error('未提供文件路径');
-        if (raw.includes('..')) throw new Error('路径遍历禁止');
         if (!raw.toLowerCase().endsWith('.png')) throw new Error('导出文件必须是 .png');
+        // 【P1-4】与 exportMindmap 同口径：分段 '..' + 配置目录红线（替代 includes 误伤判定）
+        const safePath = ctx.safeModulePath(raw, '导出文件路径');
         const base64 = typeof payload.base64 === 'string' ? payload.base64 : '';
         if (!base64) throw new Error('图片数据为空');
         // 上限 8MB：防止异常 payload 打满内存 / 移动端大 buffer 写入挂起
         if (base64.length > 8 * 1024 * 1024) throw new Error('图片数据过大');
         if (!/^[A-Za-z0-9+/=]+$/.test(base64)) throw new Error('图片数据格式非法');
-        const full = await ctx.writeVaultBinary(raw, base64);
+        const full = await ctx.writeVaultBinary(safePath, base64);
         ctx.respond(id, { ok: true, path: full });
     } catch (e) {
         ctx.respondError(id, e instanceof Error ? e.message : '导出 PNG 失败');

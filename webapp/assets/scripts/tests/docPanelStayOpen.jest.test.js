@@ -109,3 +109,70 @@ describe('文件组抽屉在切换后保持打开', () => {
     expect(isOpen(ctrl)).toBe(false);
   });
 });
+
+// ── P2：切组锁前置（首个 await 前获取）──────────────────────────────────
+// 背景（全量审计 P2）：锁在首个 await 之后才获取，桥接 I/O 偏慢时快速双击同一行「切组」，
+// 两次调用都在对方置锁前通过入口守卫 → 两条流程交错 persistDoc/setWritingCurrent/loadDoc，
+// A 组内存内容被写进 B 组文件。修复：锁前置到守卫之后、任何 await 之前，早退由 finally 解锁。
+describe('P2：切组锁前置', () => {
+  function mkLockedCtrl() {
+    return {
+      _mode: 'notes',
+      _docBusy: false,
+      _switching: false,
+      _saveTimer: null,
+      _pendingModeDir: 0,
+      _undoStack: { reset: jest.fn() },
+      _exitAllEdits: jest.fn(),
+      _clearSaveTimers: jest.fn(),
+      _persistDoc: jest.fn(async () => {}),
+      _loadDoc: jest.fn(async () => {}),
+      _reloadStickers: jest.fn(async () => {}),
+      _recenterNotes: jest.fn(),
+      _scheduleRenderLinks: jest.fn(),
+      _showScreenMsg: jest.fn(),
+      _refreshDocBtnLabel: jest.fn(async () => {}),
+      _renderDocPanel: jest.fn(async () => {}),
+    };
+  }
+
+  it('慢索引下连续两次 switchNotesGroup：第二次被锁挡，persistDoc/loadDoc 各只跑一次', async () => {
+    const ctrl = mkLockedCtrl();
+    let resolveCur;
+    const orig = TypewriterStore.getCurrentNotesGroup;
+    TypewriterStore.getCurrentNotesGroup = () => new Promise((r) => { resolveCur = r; });
+    TypewriterStore.setNotesCurrent = jest.fn(async () => {});
+    try {
+      const p1 = ModeController.switchNotesGroup({ state: {}, ctrl }, 'g2');
+      const p2 = ModeController.switchNotesGroup({ state: {}, ctrl }, 'g2');   // 第一次已持锁 → 同步 return
+      expect(ctrl._docBusy).toBe(true);        // 【关键】锁在首个 await 前已获取
+      resolveCur({ id: 'g1' });
+      await p1;
+      await new Promise((r) => setTimeout(r, 0));
+      expect(ctrl._persistDoc).toHaveBeenCalledTimes(1);   // 旧实现（锁后置）= 2 次
+      expect(ctrl._loadDoc).toHaveBeenCalledTimes(1);
+      expect(ctrl._docBusy).toBe(false);
+      expect(ctrl._switching).toBe(false);
+    } finally {
+      TypewriterStore.getCurrentNotesGroup = orig;
+      delete TypewriterStore.setNotesCurrent;
+    }
+  });
+
+  it('同组早退（锁前置后）也由 finally 解锁，不留死锁', async () => {
+    const ctrl = mkLockedCtrl();
+    const orig = TypewriterStore.getCurrentNotesGroup;
+    TypewriterStore.getCurrentNotesGroup = async () => ({ id: 'g1' });
+    TypewriterStore.setNotesCurrent = jest.fn(async () => {});
+    try {
+      await ModeController.switchNotesGroup({ state: {}, ctrl }, 'g1');   // 当前组即目标组 → 早退
+      expect(ctrl._docBusy).toBe(false);
+      expect(ctrl._switching).toBe(false);
+      await ModeController.switchNotesGroup({ state: {}, ctrl }, 'g2');   // 解锁后可再次切换
+      expect(ctrl._loadDoc).toHaveBeenCalledTimes(1);
+    } finally {
+      TypewriterStore.getCurrentNotesGroup = orig;
+      delete TypewriterStore.setNotesCurrent;
+    }
+  });
+});

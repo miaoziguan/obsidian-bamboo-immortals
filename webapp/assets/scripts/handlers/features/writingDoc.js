@@ -180,7 +180,13 @@ export const WritingDoc = {
     const out = [];
     const seen = new Set();
     (Array.isArray(notes) ? notes : []).forEach((n) => {
-      if (!n || typeof n.id !== 'string' || !n.id || seen.has(n.id)) return;
+      if (!n || typeof n.id !== 'string' || !n.id) return;
+      if (seen.has(n.id)) {
+        // 【P3·可见性】重复 id 的卡在读档时被静默丢弃（连同其内容）——至少让控制台知道
+        // 丢了什么，便于排查上游生成重复 id 的路径（主粘贴路径已重映射 id，此处是纵深防御）。
+        console.warn('[WritingDoc] normalize 丢弃重复 id 的卡片：', n.id);
+        return;
+      }
       seen.add(n.id);
       // 【市场纸样/字体持久化】原逻辑按内置 FONTS/PAPERS 清单校正，凡市场素材一律回落 classic/plain
       // —— 这会在 loadDoc 归一化时把「已持久化的市场纸样」静默销毁，导致「梦珑皮肤重启后变默认」。
@@ -582,9 +588,14 @@ export const WritingDoc = {
     return notes.map((n) => (n.id === id ? Object.assign({}, n, { paper: p }) : n));
   },
 
-  /** 结构级别：非法值回落正文（'p'），与 _applyLevel 一致 */
+  /** 结构级别：非法值回落正文（'p'），与 _applyLevel 一致。
+   *  【P2·同值短路】createCardEl 每张卡都会经 _applyLevel 调到这里回写规范化值：
+   *  无短路 = N 卡建卡触发 N 次 O(N) 不可变重建（恢复/撤销/切档的 O(N²) 长任务根源）。
+   *  目标项已是该级别时原样返回原数组（稳态零拷贝；旧数据首次固化仍会正常写一次）。 */
   setLevel(notes, id, level) {
     const lv = this.LEVELS.indexOf(level) >= 0 ? level : 'p';
+    const target = notes.find((n) => n.id === id);
+    if (target && target.level === lv) return notes;
     return notes.map((n) => (n.id === id ? Object.assign({}, n, { level: lv }) : n));
   },
 
@@ -596,8 +607,12 @@ export const WritingDoc = {
     return notes.map((n) => (n.id === id ? Object.assign({}, n, { zoom: this._clampZoom(zoom) }) : n));
   },
 
+  /** 【P2·同值短路】与 setLevel 同理由：createCardEl 每卡经 _applyFontScale 调到这里，
+   *  稳态（fontScale 已固化）下原样返回，建卡路径零模型拷贝。 */
   setFontScale(notes, id, fontScale) {
     const fs = (isFinite(Number(fontScale)) && Number(fontScale) > 0) ? Number(fontScale) : 1;
+    const target = notes.find((n) => n.id === id);
+    if (target && target.fontScale === fs) return notes;
     return notes.map((n) => (n.id === id ? Object.assign({}, n, { fontScale: fs }) : n));
   },
 

@@ -66,7 +66,17 @@ export class UndoStack {
     const cur = this._capture();
     const prev = this._undo.pop();
     if (cur) this._redo.push(cur);
-    this._restore(prev);
+    // 【P3·失败原子化】restore 抛错时回滚栈操作（prev 退回 undo、cur 退出 redo），
+    // 否则 prev 这一步历史永久丢失且界面半恢复；onChange 也必须照调（栈已回滚=状态未变，
+    // 但调用方依赖 onChange 触发保存/刷新对齐）。失败本身继续上抛给调用方可见。
+    try {
+      this._restore(prev);
+    } catch (e) {
+      if (cur) this._redo.pop();
+      this._undo.push(prev);
+      this._onChange();
+      throw e;
+    }
     this._onChange();
     return true;
   }
@@ -77,7 +87,14 @@ export class UndoStack {
     const cur = this._capture();
     const next = this._redo.pop();
     if (cur) this._undo.push(cur);
-    this._restore(next);
+    try {
+      this._restore(next);
+    } catch (e) {
+      if (cur) this._undo.pop();
+      this._redo.push(next);
+      this._onChange();
+      throw e;
+    }
     this._onChange();
     return true;
   }

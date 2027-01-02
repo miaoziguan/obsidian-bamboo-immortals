@@ -864,6 +864,11 @@ export class AppAPI {
     this.themeBridge.detachIframe();
 
     window.setTimeout(() => {
+      // 【设计内取舍（2027-01 审计 P3，明示勿当 bug）】detach 收尾窗口（≤1.9s）之后到达的
+      // storage:write* 会被静默丢弃：关闭动画期间用户继续输入且慢盘使落盘超窗，最后几次
+      // 编辑丢失且无提示。曾实现「迟到写观察器 + Notice」，但会在 detach 后延长监听生命
+      // 周期，违反「detach 收尾后监听全部对称摘除」契约（有测试锁定）——两害相权取对称
+      // 摘除（数据模型上 detach 前已 flush，丢失窗口极窄；且超窗写本就无法保证落盘时序）。
       try {
         for (const t of targets) {
           if (handler) t.removeEventListener('message', handler);
@@ -979,8 +984,11 @@ export class AppAPI {
     // 不能只认 this.iframe（可能仍绑定在另一个已打开的视图上）。
     if (msg && msg.type === 'bamboo:canvas-interacting') {
       const src = event.source as Window | null;
-      if (src && typeof document !== 'undefined'
-        && Array.from(document.querySelectorAll<HTMLIFrameElement>('iframe.bamboo-review-frame')).some((f) => f.contentWindow === src)) {
+      // 【P2·popout】按消息所属文档（activeDocument）查 iframe，与 _listenMessages 的
+      // 多窗口约定一致 —— 主窗口 document 查不到 popout 文档里的画中卷 iframe，
+      // 会导致 popout 下宿主毛玻璃静默完全失效（拖动帧尖峰回归）。
+      if (src && typeof activeDocument !== 'undefined'
+        && Array.from(activeDocument.querySelectorAll<HTMLIFrameElement>('iframe.bamboo-review-frame')).some((f) => f.contentWindow === src)) {
         this._setHostInteracting(msg.payload === true);
       }
       return;

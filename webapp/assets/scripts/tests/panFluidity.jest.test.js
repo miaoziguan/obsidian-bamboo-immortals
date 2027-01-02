@@ -93,7 +93,9 @@ describe('三模式平移流畅度：静默落盘与冗余 UI 门控', () => {
       _links: [{ from: 'a', to: 'b' }],
       _els: mounted, _selId: null, _selSet: null, _editId: null, _dragSet: null,
       _noteCards: new Map(), _nodeGeo: new Map(), _spatialDirty: false,
-      _batchMeasure: jest.fn(),
+      // 【P2 新契约】mount 闭包不再逐节点写 geo，改为有新挂载时 _batchMeasure 合帧补测一次；
+      // mock 按真实语义为已挂载节点写几何（供新节点 geo 断言）。
+      _batchMeasure: jest.fn(function () { for (const [id] of mounted) this._nodeGeo.set(id, { cx: 10, cy: 10, hw: 20, hh: 20 }); }),
       _linkLayer: { render: jest.fn() },
       _paintSelection: jest.fn(),
       _geoOf: jest.fn(() => ({ cx: 10, cy: 10, hw: 20, hh: 20 })),
@@ -105,17 +107,17 @@ describe('三模式平移流畅度：静默落盘与冗余 UI 门控', () => {
     expect(mm._linkLayer.render).not.toHaveBeenCalled();
     expect(mm._paintSelection).not.toHaveBeenCalled();
 
-    // 平移使一颗新节点进入可见区 → 只补测新节点 + 重画一次
+    // 平移使一颗新节点进入可见区 → 合帧补测一次（mount 闭包已不再逐节点读 offset*）+ 重画一次
     mm._nodes.push({ id: 'c', x: 150, y: 150 });
     mm._cullView({ panning: true });
-    expect(mm._batchMeasure).not.toHaveBeenCalled();
+    expect(mm._batchMeasure).toHaveBeenCalledTimes(1);   // 【P2】有新挂载才补测，且只 1 次重排
     expect(mm._nodeGeo.has('c')).toBe(true);
     expect(mm._linkLayer.render).toHaveBeenCalledTimes(1);
     expect(mm._paintSelection).toHaveBeenCalledTimes(1);
 
     // 非平移（结构变更 / 缩放）仍走全量路径
     mm._cullView();
-    expect(mm._batchMeasure).toHaveBeenCalledTimes(1);
+    expect(mm._batchMeasure).toHaveBeenCalledTimes(2);
     expect(mm._linkLayer.render).toHaveBeenCalledTimes(2);
   });
 

@@ -5,6 +5,10 @@ import path from 'node:path';
 import { createMockApp } from '../../../test/mocks/obsidian';
 import { AppAPI } from '../AppAPI';
 
+// 【P2·popout】AppAPI 改用 Obsidian 全局 activeDocument（消息所属文档）匹配 iframe；
+// 纯 jsdom 单窗口测试里该全局不存在，指回 document（与单窗口语义一致）。
+(globalThis as unknown as { activeDocument: Document }).activeDocument = document;
+
 describe('宿主合成静默：仅由 iframe 交互信令触发（样式写在 styles.css，不动态建 style）', () => {
   afterEach(() => {
     document.body.classList.remove('bamboo-canvas-interacting');

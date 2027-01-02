@@ -2538,6 +2538,8 @@
   left: clamp(var(--space-24), 7%, 56px);
   right: clamp(var(--space-24), 7%, 56px);
   height: 196px;
+  /* ⌕ 开关时与搜索条 max-height 同步做 200ms 高度过渡，避免整条货架与卡片瞬间跳 24px */
+  transition: height var(--duration-fast) cubic-bezier(0.2, 0.8, 0.2, 1);
   flex-direction: column;
   background: transparent;
   color: var(--text-primary, #eee);
@@ -2580,8 +2582,10 @@
    结果数用 aria-live 播报，筛选/搜索后始终可见，避免「素材变少」被误读成数据丢失。 */
 .bm-market-searchbar {
   flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-4);
-  /* 与横版货架/工具栏同一胶囊语言：毛玻璃 pill 承载图标 + 输入 + 清除钮 */
-  margin: var(--space-8) var(--space-10) 0;
+  /* 与横版货架/工具栏同一胶囊语言：毛玻璃 pill 承载图标 + 输入 + 清除钮。
+     负上边距抵消 head 下半 14px 内边距的 8px，把头行胶囊到搜索条的空带从
+     22px 收到 6px（head 62px 高/14px padding 保持与居中工具栏对齐不变）。 */
+  margin: calc(-1 * var(--space-8)) var(--space-10) 0;
   padding: 0 var(--space-8) 0 var(--space-10);
   height: 32px;
   border-radius: var(--radius-pill);
@@ -2591,6 +2595,41 @@
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
 }
+.bm-market-searchbar[hidden] { display: none; }
+/* 统一搜索表达：横版素材货架与文件画廊头部左侧 ⌕ 触发；搜索条在头行与滚动 body
+   之间**占一行**（有站位、不覆盖内容）。竖版素材市场与文件抽屉搜索条常驻、无 ⌕。
+   横版货架固定 196px，展开时由 is-search-bar-open 把整行增高（搜索条 32px +
+   上边距 8px），而不是把 134px 素材轨道压矮到 94px；画廊铺满全屏，流内自然让出高度。 */
+.bm-market-shelf.is-search-bar-open { height: calc(196px + 32px - var(--space-8)); }
+/* 横货架搜索条：hidden 仍同步设置（a11y / 焦点约束 / isOpen 语义不变），
+   但在货架作用域内用 max-height + opacity + visibility 做可动画的收起态，
+   与货架 height 过渡同曲线同 200ms —— 开关不再 display:none 瞬跳、轨道不抖。 */
+.bm-market-shelf .bm-market-searchbar {
+  overflow: hidden;
+  max-height: 32px;
+  opacity: 1;
+  transform: translateY(0);
+  transition: max-height var(--duration-fast) cubic-bezier(0.2, 0.8, 0.2, 1),
+              margin-top var(--duration-fast) cubic-bezier(0.2, 0.8, 0.2, 1),
+              opacity var(--duration-instant) ease,
+              transform var(--duration-fast) cubic-bezier(0.2, 0.8, 0.2, 1),
+              visibility 0s linear 0s;
+}
+.bm-market-shelf .bm-market-searchbar[hidden] {
+  display: flex;   /* 覆盖基础 [hidden]{display:none}，保留参与过渡的布局盒 */
+  max-height: 0;
+  margin-top: 0;
+  opacity: 0;
+  transform: translateY(-6px);
+  visibility: hidden;
+  pointer-events: none;
+  transition: max-height var(--duration-fast) cubic-bezier(0.2, 0.8, 0.2, 1),
+              margin-top var(--duration-fast) cubic-bezier(0.2, 0.8, 0.2, 1),
+              opacity var(--duration-instant) ease,
+              transform var(--duration-fast) cubic-bezier(0.2, 0.8, 0.2, 1),
+              visibility 0s linear var(--duration-fast);
+}
+.bm-market-head .bm-market-search-toggle svg { width: 16px; height: 16px; display: block; }
 .bm-market-searchbar .bm-market-search-icon { flex: 0 0 auto; color: var(--text-secondary); opacity: .8; display: block; }
 .bm-market-search {
   flex: 1 1 auto; box-sizing: border-box;
@@ -2745,7 +2784,8 @@
 /* 暗色：容器边框已随分段控件一起移除，改由每个 chip 自带描底；激活态补柔绿描边与亮态呼应 */
 :host(.dark) .bm-market-search { border-color: rgba(var(--white-rgb),.16); background: rgba(var(--white-rgb),.04); color: var(--text-primary, #eee); }
 :host(.dark) .bm-market-search::placeholder { color: rgba(var(--white-rgb),.34); }
-:host(.dark) .bm-market-search:focus { border-color: #a8c497; }
+:host(.dark) .bm-market-search:focus,
+:host(.dark) .bm-market-search:focus-visible { border-color: transparent; box-shadow: none; outline: none; }
 :host(.dark) .bm-market-search-clear { background: rgba(var(--white-rgb),.1); color: rgba(var(--white-rgb),.7); }
 :host(.dark) .bm-market-result-count { color: rgba(var(--white-rgb),.55); }
 :host(.dark) .bm-market-clear-all { border-color: rgba(var(--white-rgb),.16); color: rgba(var(--white-rgb),.7); }
@@ -3015,6 +3055,9 @@
 .tw-doc-card.is-on { border: 2px solid var(--primary); }
 .tw-doc-thumb { position: relative; aspect-ratio: 16 / 11; overflow: hidden; background: var(--bm-gd-bg, var(--surface-solid)); border-bottom: 1px solid var(--border-light); }
 .tw-doc-thumb-svg { display: block; width: 100%; height: 100%; }
+/* 后台补图（切档/首次打开时读盘后逐卡就地更新）淡入：替代整屏替换的突兀跳变 */
+.tw-doc-thumb-svg.tw-doc-thumb-late { animation: tw-doc-thumb-in 140ms ease-out; }
+@keyframes tw-doc-thumb-in { from { opacity: 0; } to { opacity: 1; } }
 /* 预览底色 6 档：色板唯一真源在此，JS 只存档位号（data-tier）。
    同一主题色相派生 —— 档位 = 色相在 --accent-hue 附近按 ±12° 阶梯偏移 + 明度逐档加深，
    换主题色相/明度/暗色时整屏自动跟随，不再在 JS 里另存一套 hex。
@@ -3117,7 +3160,6 @@
 .bm-market-shelf-left { flex: 0 1 auto; min-width: 0; gap: var(--space-8); }
 .bm-market-shelf-right { flex: 0 0 auto; gap: var(--space-4); }
 .bm-market-shelf .bm-market-head .bm-market-title { flex: 0 0 auto; font-size: var(--bm-type-fixed-13); }
-.bm-market-shelf .bm-market-searchbar { flex: 0 1 240px; min-width: 0; padding: 0; }
 .bm-market-shelf .bm-market-filterbar {
   flex: 0 1 auto; min-width: 0; overflow-x: auto; padding: 0;
   scrollbar-width: none; -ms-overflow-style: none;
@@ -3237,6 +3279,104 @@
     inset 0 -1px 3px rgba(var(--bamboo-deep-rgb), 0.24),
     0 1px 3px rgba(var(--black-rgb), 0.28);
 }
+/* ---- 垂直太极滑轨（竖向素材抽屉 / 文件画廊）----
+   滑块与横向货架同源：26px 玉质半球太极钮（玉质渐变/釉口/投影全同款），行走方向纵向。
+   关键修正（「太极被边缘挡住」）：滑轨原贴右缘（right: 6px）+ 珠半径 13px → 珠右侧伸出
+   容器 6px 被 overflow 裁掉。现滑轨内移到 right: var(--space-16)（16px，珠右缘距容器
+   右缘 3px 完整显示）；滚动容器右侧同时留「安全带」padding-right（见文末），珠不压内容。
+   悬停/拖动反馈与横向同构：珠沿轨法向微抬/轻压 1px（left -13/-11，transform 由 JS
+   translateY 独占行程），投影随抬压增强/收缩。 */
+.bm-taiji-scrubber {
+  position: absolute; right: var(--space-16); top: var(--space-12); bottom: var(--space-12);
+  width: 2px; z-index: 6;
+  border-radius: var(--radius-pill);
+  background: rgba(var(--black-rgb), .10);
+  cursor: pointer; touch-action: none;
+  /* 平时隐身，仅悬停宿主 / 键盘聚焦 / 拖动中显形（与横向货架滑轨同一交互签名） */
+  opacity: 0; pointer-events: none;
+  transition: opacity var(--duration-fast);
+}
+/* 透明外扩命中区：珠略伸出轨两侧，移到珠子上时不能因离开宿主 :hover 而消失 */
+.bm-taiji-scrubber::before { content: ''; position: absolute; left: -14px; right: -14px; top: 0; bottom: 0; }
+.has-taiji-scrubber:hover .bm-taiji-scrubber:not(.is-idle),
+.bm-taiji-scrubber:focus-visible:not(.is-idle),
+.bm-taiji-scrubber.is-dragging:not(.is-idle) { opacity: 1; pointer-events: auto; }
+:host(.dark) .bm-taiji-scrubber { background: rgba(var(--white-rgb), .12); }
+.bm-taiji-scrubber.is-idle { opacity: 0; pointer-events: none; }
+.bm-taiji-scrubber:hover { background: rgba(var(--black-rgb), .16); }
+:host(.dark) .bm-taiji-scrubber:hover { background: rgba(var(--white-rgb), .18); }
+.bm-taiji-scrubber-thumb {
+  position: absolute; top: 0; left: -12px;
+  width: 26px; height: 26px; border-radius: 50%;
+  box-sizing: border-box;
+  display: flex; align-items: center; justify-content: center;
+  background: radial-gradient(120% 120% at 38% 22%,
+    rgb(var(--jade-cream-rgb)) 0%,
+    rgba(var(--bm-primary-rgb), 0.14) 46%,
+    rgba(var(--bamboo-deep-rgb), 0.28) 82%,
+    rgba(var(--bamboo-deep-rgb), 0.64) 100%);
+  border: 1px solid rgba(var(--white-rgb), 0.65);
+  box-shadow:
+    0 1px 1px rgba(var(--bamboo-deep-rgb), 0.07),
+    0 2px 3px rgba(var(--bamboo-deep-rgb), 0.08),
+    0 4px 8px rgba(var(--bamboo-deep-rgb), 0.05),
+    inset 0 1px 1px rgba(var(--white-rgb), 0.85),
+    inset 0 -2px 4px rgba(var(--bamboo-deep-rgb), 0.08);
+  transition: left var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
+}
+:host(.dark) .bm-taiji-scrubber-thumb {
+  background: radial-gradient(120% 120% at 38% 22%,
+    rgba(var(--white-rgb), 0.96) 0%,
+    rgba(var(--jade-cream-rgb), 0.92) 42%,
+    rgba(var(--bm-primary-rgb), 0.36) 100%);
+  border: 1px solid rgba(var(--white-rgb), 0.45);
+  box-shadow:
+    inset 0 1px 2px rgba(var(--white-rgb), 0.9),
+    inset 0 -2px 4px rgba(var(--bamboo-deep-rgb), 0.28),
+    0 1px 2px rgba(var(--black-rgb), 0.20),
+    0 2px 6px rgba(var(--black-rgb), 0.32);
+}
+.bm-taiji-scrubber-thumb svg { width: 16px; height: 16px; display: block; }
+.bm-taiji-scrubber:hover .bm-taiji-scrubber-thumb,
+.bm-taiji-scrubber:focus-visible .bm-taiji-scrubber-thumb { left: -13px; }
+.bm-taiji-scrubber:hover .bm-taiji-scrubber-thumb {
+  box-shadow:
+    0 2px 3px rgba(var(--bamboo-deep-rgb), 0.06),
+    0 4px 6px rgba(var(--bamboo-deep-rgb), 0.06),
+    0 8px 12px rgba(var(--bamboo-deep-rgb), 0.04),
+    inset 0 1px 1px rgba(var(--white-rgb), 0.95),
+    inset 0 -2px 4px rgba(var(--bamboo-deep-rgb), 0.09);
+}
+:host(.dark) .bm-taiji-scrubber:hover .bm-taiji-scrubber-thumb {
+  box-shadow:
+    inset 0 1px 2px rgba(var(--white-rgb), 0.95),
+    inset 0 -2px 4px rgba(var(--bamboo-deep-rgb), 0.28),
+    0 3px 8px rgba(var(--bm-primary-rgb), 0.40);
+}
+.bm-taiji-scrubber.is-dragging .bm-taiji-scrubber-thumb { left: -11px; }
+.bm-taiji-scrubber.is-dragging .bm-taiji-scrubber-thumb {
+  box-shadow:
+    0 1px 1px rgba(var(--bamboo-deep-rgb), 0.08),
+    inset 0 1px 1px rgba(var(--white-rgb), 0.80),
+    inset 0 -1px 3px rgba(var(--bamboo-deep-rgb), 0.11);
+}
+:host(.dark) .bm-taiji-scrubber.is-dragging .bm-taiji-scrubber-thumb {
+  box-shadow:
+    inset 0 1px 1px rgba(var(--white-rgb), 0.85),
+    inset 0 -1px 3px rgba(var(--bamboo-deep-rgb), 0.24),
+    0 1px 3px rgba(var(--black-rgb), 0.28);
+}
+/* 自绘滑轨替代原生滚动条：两处滚动容器隐藏原生滚动条（同横向货架 .market-list 口径） */
+.bm-market-drawer .bm-market-body,
+.tw-doc-gallery .tw-doc-gallery-body {
+  scrollbar-width: none; -ms-overflow-style: none;
+  /* 【太极安全带】滑轨内移 16px + 珠半径 13px → 珠占容器右侧约 30px：内容右侧留 32px
+     （24+8），珠完整显示且不压内容（同 macOS 覆盖式滚动条留白思路，但用固定带更稳） */
+  padding-right: calc(var(--space-24) + var(--space-8));
+}
+.bm-market-drawer .bm-market-body::-webkit-scrollbar,
+.tw-doc-gallery .tw-doc-gallery-body::-webkit-scrollbar { display: none; }
+
 /* 系列分隔标签：文字竖排（writing-mode: vertical-rl），与卡片同高、只占窄列 */
 /* 竖排系列名按钮：与抽屉 .bm-market-group-head 同口径，点击收起/展开本系列卡片，
    折叠时只留常驻按钮以便再次展开 */
@@ -3324,14 +3464,14 @@
 /* 横向货架：预览已足够直观，隐藏名称/作者/徽章/提示整列（系列名仍在轨道分隔标签里保留）；
    操作钮改为跟在预览后、贴卡片底部（流内右下角），不再叠压预览图。 */
 .bm-market-shelf .bm-market-body .market-card-main { display: none; }
-/* 操作钮常驻卡片右下角（20px 小方钮）：与预览并列、垂直贴底；多按钮（可更新）时竖排 */
+/* 操作钮常驻卡片右下角（20px 小圆钮）：与预览并列、垂直贴底；多按钮（可更新）时竖排 */
 .bm-market-shelf .bm-market-body .market-card-actions {
   position: static; align-self: flex-end;
   flex-direction: column; gap: var(--space-4); margin: 0;
 }
 .bm-market-shelf .bm-market-body .market-btn {
   width: 20px; height: 20px; min-width: 0; min-height: 0;
-  border-radius: var(--radius-2xs);
+  border-radius: var(--radius-pill);
   box-shadow: none;
 }
 .bm-market-shelf .bm-market-body .market-btn svg { width: 12px; height: 12px; }
@@ -3351,6 +3491,7 @@
 }
 .tw-doc-gallery-title,
 .tw-doc-gallery-tools,
+.bm-market-shelf-left,
 .bm-market-shelf-right,
 .bm-market-drawer-tools {
   display: inline-flex; align-items: center; gap: var(--space-4);
@@ -3362,11 +3503,10 @@
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
 }
-/* 左侧：标题 + 独立筛选按钮 + 搜索键，不再包进胶囊、不与搜索混在一起 */
-.bm-market-shelf-left {
-  display: inline-flex; align-items: center; gap: var(--space-2);
-  height: 36px;
-}
+/* 左侧与右侧工具栏同为 36px 毛玻璃胶囊（共享上方规则）；内部 chips / ⌕ 是
+   24px 透明底 6px 圆角方钮，与右侧胶囊内的按钮同尺寸同材质 —— 此前左侧散装
+   30px 胶囊控件，与右侧 36px 工具栏胶囊高度/观感都不对齐。 */
+.bm-market-shelf-left { gap: var(--space-4); }
 .bm-market-shelf-left .bm-market-title {
   padding: 0 var(--space-6) 0 0;
 }
@@ -3453,26 +3593,25 @@
 .bm-market-shelf .bm-market-search:focus-visible {
   outline: none; box-shadow: none; border-color: transparent;
 }
-/* 筛选按钮独立成键：每枚 chip 自带一枚小胶囊，与工具栏同一套毛玻璃材质
-   （选择器要压过 .bm-market-shelf .bm-market-head button 的通用 24px 方钮规则） */
+/* 筛选按钮与工具栏按钮同尺寸同材质：24px 高、透明底、6px 圆角，激活只用主题色
+   （此前是 30px 实心毛玻璃胶囊，比右侧工具栏 24px 按钮高 6px 且观感不统一） */
 .bm-market-shelf .bm-market-head .bm-market-filterbar .bm-market-chip {
-  height: 30px; min-height: 30px; min-width: 0; width: auto; padding: 0 var(--space-10);
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-light);
-  background: var(--card-bg);
-  box-shadow: var(--shadow-card);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  height: 24px; min-height: 24px; min-width: 0; width: auto; padding: 2px var(--space-8);
+  border-radius: var(--radius-2xs);
+  border: 0; background: transparent; box-shadow: none;
+  backdrop-filter: none; -webkit-backdrop-filter: none;
   color: var(--text-secondary);
   font: 500 var(--type-xs)/1 var(--font-family);
+  transition: background-color var(--duration-instant) ease, color var(--duration-instant) ease, transform var(--duration-instant) ease;
 }
 .bm-market-shelf .bm-market-head .bm-market-filterbar .bm-market-chip:hover {
-  background: rgba(var(--primary-rgb), .12); color: var(--text-primary);
+  background: rgba(var(--primary-rgb), .10); color: var(--text-primary);
 }
+.bm-market-shelf .bm-market-head .bm-market-filterbar .bm-market-chip:active { transform: scale(0.92); }
 /* 激活态照搬工具栏：只用主题色表达开启，不填底、不改描边（胶囊外观与未选中一致） */
 .bm-market-shelf .bm-market-head .bm-market-filterbar .bm-market-chip.is-active {
-  background: var(--card-bg);
-  border-color: var(--border-light);
+  background: transparent;
+  border-color: transparent;
   color: rgb(var(--primary-rgb));
   font-weight: 600; box-shadow: none;
 }
@@ -3480,67 +3619,29 @@
   font: inherit; font-variant-numeric: tabular-nums; opacity: 0.7;
 }
 
-/* 横版左胶囊：搜索按需展开，平时只留标题 + chips + ⌕；「全部 N」已含总数，不重复显示结果数 */
-.bm-market-shelf .bm-market-searchbar,
-.bm-market-shelf .bm-market-result-count { display: none; }
-.bm-market-shelf-left.is-searching .bm-market-searchbar {
-  display: flex; align-items: center; gap: var(--space-4);
-  height: 30px; padding: 0 var(--space-8) 0 var(--space-10);
-  /* 与筛选 chip / 搜索键 / 工具栏同一套胶囊语言：毛玻璃 pill */
-  border-radius: var(--radius-pill);
-  background: var(--card-bg);
-  border: 1px solid var(--border-light);
-  box-shadow: var(--shadow-card);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-}
-.bm-market-shelf .bm-market-search-icon {
-  flex: 0 0 auto; color: var(--text-secondary); opacity: .8; display: block;
-}
-.bm-market-shelf .bm-market-searchbar .bm-market-search {
-  border: 0; background: transparent;
-  font-size: var(--type-xs); line-height: 1.4;
-  padding: 0; width: 176px;
-  /* 压过 base.css 全局触控热区地板（input 的 min-height: var(--touch-target)=44px），
-     否则输入框高 44px 会把 30px 的胶囊撑破 */
-  min-width: 0; min-height: 0; height: 22px;
-  color: var(--text-primary);
-  appearance: none; -webkit-appearance: none;
-}
-.bm-market-shelf .bm-market-searchbar .bm-market-search::placeholder { color: var(--text-secondary); opacity: .7; }
-.bm-market-shelf .bm-market-searchbar .bm-market-result-count {
-  font-size: var(--type-xs); font-variant-numeric: tabular-nums;
-  color: var(--text-secondary); opacity: .8; white-space: nowrap;
-}
-.bm-market-shelf-left.is-searching .bm-market-filterbar { display: none; }
-.bm-market-shelf-left.is-searching .bm-market-result-count { display: inline; }
-.bm-market-shelf-left.is-searching .bm-market-search-toggle { color: rgb(var(--primary-rgb)); }
-
-/* 搜索键与其展开后的输入框也各自独立成小胶囊，与筛选按钮同一材质、同一高度 */
+/* 搜索键与筛选 chip / 工具栏按钮完全同款：24×24 透明底、6px 圆角，仅主题色表达激活 */
 .bm-market-shelf .bm-market-head .bm-market-search-toggle {
-  width: 30px; height: 30px; min-width: 30px; min-height: 30px;
-  padding: 0;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-light);
-  background: var(--card-bg);
-  box-shadow: var(--shadow-card);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  width: 24px; height: 24px; min-width: 24px; min-height: 24px;
+  padding: 2px;
+  border-radius: var(--radius-2xs);
+  border: 0; background: transparent; box-shadow: none;
+  backdrop-filter: none; -webkit-backdrop-filter: none;
   color: var(--text-secondary);
+  /* ⌕ 激活色与搜索条 200ms 过渡同节奏，避免图标比搜索条早一帧跳色 */
+  transition: background-color var(--duration-fast) ease, color var(--duration-fast) ease, transform var(--duration-instant) ease;
 }
-.bm-market-shelf .bm-market-head .bm-market-search-toggle svg { width: 18px; height: 18px; display: block; }
+.bm-market-shelf .bm-market-head .bm-market-search-toggle svg { width: 16px; height: 16px; display: block; }
 .bm-market-shelf .bm-market-head .bm-market-search-toggle:hover {
-  background: rgba(var(--primary-rgb), .12); color: var(--text-primary);
+  background: rgba(var(--primary-rgb), .10); color: var(--text-primary);
 }
-.bm-market-shelf-left.is-searching .bm-market-search-toggle {
-  color: rgb(var(--primary-rgb));
-  border-color: rgba(var(--primary-rgb), .45);
-}
+/* 展开态：⌕ 触发钮原地「变成」搜索胶囊（隐藏触发钮 + 胶囊靠右贴住右侧工具区）——
+   此前胶囊插在标题与 ⌕ 之间、⌕ 还留在最右，形成「双放大镜并存 + 输入框凭空插入」
+   的割裂布局。收回走 Escape / 空输入失焦（与素材市场抽屉搜索同口径）。 */
 
 
 /* 展开态搜索框内的清除钮：与工具栏方钮同语言（透明底、hover 淡绿、24px 方角） */
 .bm-market-shelf .bm-market-searchbar .bm-market-search-clear {
-  width: 22px; height: 22px; min-width: 0; min-height: 0;
+  width: 20px; height: 20px; min-width: 0; min-height: 0;
   padding: 0; border-radius: var(--radius-2xs);
   background: transparent; color: var(--text-secondary);
 }
@@ -3550,6 +3651,18 @@
 
 /* 视图切换钮内嵌描边 SVG（与工具栏同语言），统一 16px 并居中 */
 .tw-doc-gallery-head .tw-doc-view-btn svg { width: 16px; height: 16px; display: block; }
+/* 文件画廊 ⌕ 与横向货架搜索键完全同款：24×24 透明底 6px 方钮 + 16px 描边放大镜 */
+.tw-doc-gallery-head .bm-market-search-toggle {
+  width: 24px; height: 24px; min-width: 24px; min-height: 24px;
+  padding: 2px; border-radius: var(--radius-2xs);
+  border: 0; background: transparent; box-shadow: none;
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+  color: var(--text-secondary);
+}
+.tw-doc-gallery-head .bm-market-search-toggle svg { width: 16px; height: 16px; display: block; }
+.tw-doc-gallery-head .bm-market-search-toggle:hover {
+  background: rgba(var(--primary-rgb), .10); color: var(--text-primary);
+}
 
 /* 头部图标统一尺寸与基线：素材市场（横版货架 / 右侧抽屉）与文件管理（画廊 / 列表）
    四处头部全部使用同一族 16px 描边 SVG（刷新 / 货架 / 列表 / 关闭），竖向居中 */
@@ -3578,3 +3691,37 @@
 .tw-doc-row-dot.is-high { background: var(--cinnabar); }
 .tw-doc-row-dot.is-medium { background: var(--gold); }
 .tw-doc-row-dot.is-low { background: var(--bm-primary); }
+
+/* 【软删除·占位贴纸】素材已卸载时画布贴纸转为灰色占位（数据保留，重装素材即恢复） */
+.bm-sticker.bm-sticker-missing {
+  display: flex; align-items: center; justify-content: center;
+  border: 1.5px dashed color-mix(in srgb, var(--deep-rgb) 38%, transparent);
+  border-radius: var(--radius-md, 12px);
+  background: color-mix(in srgb, var(--deep-rgb) 6%, var(--surface-solid));
+  color: color-mix(in srgb, var(--deep-rgb) 55%, transparent);
+  font-size: var(--type-lg); font-weight: 700;
+  pointer-events: auto;
+}
+
+/* 搜索框聚焦不套「激活框」：文本输入框恒匹配 :focus-visible，base.css 全局
+   :focus-visible 的 box-shadow: var(--focus-ring) / outline 与暗色绿描边都会在
+   聚焦时画出额外轮廓，与毛玻璃胶囊的一体感冲突。此处用双类 + 双伪类提高特异性
+   同时压掉 :focus / :focus-visible 的焦点环（零 !important），按钮焦点环保留。 */
+.bm-market-searchbar .bm-market-search:focus,
+.bm-market-searchbar .bm-market-search:focus-visible,
+.bm-market-shelf .bm-market-search:focus,
+.bm-market-shelf .bm-market-search:focus-visible,
+:host(.dark) .bm-market-searchbar .bm-market-search:focus,
+:host(.dark) .bm-market-searchbar .bm-market-search:focus-visible,
+:host(.dark) .bm-market-shelf .bm-market-search:focus,
+:host(.dark) .bm-market-shelf .bm-market-search:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border: 0;
+  border-color: transparent;
+  transition: none;
+}
+
+/* 统一搜索表达：展开态 ⌕ 染主题色（按钮常驻头部可再点收回） */
+.bm-market-head .bm-market-search-toggle[aria-expanded="true"],
+.tw-doc-gallery-head .bm-market-search-toggle[aria-expanded="true"] { color: rgb(var(--primary-rgb)); }

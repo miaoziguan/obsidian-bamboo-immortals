@@ -197,14 +197,43 @@ export const TypewriterStore = {
   _writingDocFailed: false,
   _notesDocFailed: false,
   _mindmapDocFailed: false,
+  // 【P0】导图索引读失败标记（notes/write 有 _xxxLoadFailed，导图此前漏配 → 读失败被吞成
+  // 「不存在」，误触发首启迁移把空文档写进 default 组文件）。与 _idxFailWarned 同生命周期。
+  _mindmapIdxLoadFailed: false,
+
+  /** 【P0 配套】索引失联的用户可见提示（去重）：自动保存/组管理可能高频命中，Toast 只报一次，
+   *  任意索引读成功后复位（_loadWritingIndex/_loadNotesIndex/ensureMindmapIndex 的成功分支）。 */
+  _idxFailWarned: null,
+  _toastIndexFailOnce() {
+    if (this._idxFailWarned) return;
+    this._idxFailWarned = true;
+    try {
+      if (typeof Toast !== 'undefined' && Toast.showToast) {
+        Toast.showToast('组索引暂不可读，已暂停读写以防写错组；恢复后会自动继续', 'warning');
+      }
+    } catch (_) { /* 忽略 */ }
+  },
+
+  /** 【P1-2 配套】降级路径多组拒写的用户提示（去重） */
+  _legacyWarned: null,
+  _toastLegacyOnce() {
+    if (this._legacyWarned) return;
+    this._legacyWarned = true;
+    try {
+      if (typeof Toast !== 'undefined' && Toast.showToast) {
+        Toast.showToast('宿主版本过旧：多个组的内容暂无法安全保存，请升级 Obsidian 后重载插件', 'warning');
+      }
+    } catch (_) { /* 忽略 */ }
+  },
 
   async _loadWritingIndex() {
-    if (this._writingIdxCache) { this._writingLoadFailed = false; return this._writingIdxCache; }
+    if (this._writingIdxCache) { this._writingLoadFailed = false; this._idxFailWarned = null; return this._writingIdxCache; }
     const sm = window.storageManager;
     if (!sm || typeof sm.getSetting !== 'function') return null;
     try {
       const raw = await sm.getSetting('typewriter:writing-index');
       this._writingLoadFailed = false;
+      this._idxFailWarned = null;
       if (raw && typeof raw === 'object' && raw.groups) {
         this._writingIdxCache = raw;
         return raw;
@@ -213,6 +242,13 @@ export const TypewriterStore = {
     return null;
   },
   async _saveWritingIndex(idx) {
+    // 【P0·防孤儿化】索引失联期间的占位索引（_degraded）绝不落盘：否则「只含 default」的
+    // 占位会覆盖磁盘上全部组条目，各组文件成为无人引用的孤儿（UI 表现为组全没了）。
+    if (idx && idx._degraded) {
+      console.error('[TypewriterStore] 组索引读取失败期间拒绝写回（防孤儿化）');
+      this._toastIndexFailOnce();
+      return false;
+    }
     this._writingIdxCache = idx || null;
     const sm = window.storageManager;
     if (!sm || typeof sm.putSetting !== 'function') return;
@@ -232,6 +268,9 @@ export const TypewriterStore = {
   },
   async _writingCurrentId() {
     const idx = await this._loadWritingIndex();
+    // 【P0·防跨组覆盖】索引失联时 current 未知：返回 null 让 _saveCardDoc/_loadCardDoc 拒读写。
+    // 绝不能回落 'default' —— 否则当前组内容会被写进 default 组文件，真实数据被覆盖。
+    if (this._writingLoadFailed) return null;
     return (idx && typeof idx.current === 'string' && idx.current) ? idx.current : 'default';
   },
   /** 首启迁移：把旧版 settings.json 里的整组写作数据搬进独立文件 + 索引（仅一次） */
@@ -288,6 +327,7 @@ export const TypewriterStore = {
   _docDesc(kind) {
     const write = kind === 'write';
     return {
+      kind: write ? 'write' : 'notes',
       version: write ? this.WRITING_VERSION : this.VERSION,
       putBridge: write ? 'putTypewriterWritingDoc' : 'putTypewriterNotesDoc',
       getBridge: write ? 'getTypewriterWritingDoc' : 'getTypewriterNotesDoc',
@@ -326,10 +366,30 @@ export const TypewriterStore = {
     const desc = this._docDesc(kind);
     return !!(desc.docFailed && desc.docFailed());
   },
+  /** 组文档成功落盘后的失效订阅：画廊缩略图缓存按组精确标脏，
+   *  避免搜索每次按键都把所有组重读一遍。返回退订函数供 unmount 对称摘除。 */
+  onDocSaved(cb) {
+    if (typeof cb !== 'function') return () => {};
+    if (!this._docSavedHooks) this._docSavedHooks = new Set();
+    this._docSavedHooks.add(cb);
+    return () => { if (this._docSavedHooks) this._docSavedHooks.delete(cb); };
+  },
+  _emitDocSaved(kind, id) {
+    if (!this._docSavedHooks || !id) return;
+    for (const cb of this._docSavedHooks) {
+      try { cb(kind, id); } catch (_) { /* 单个订阅者失败不阻断落盘 */ }
+    }
+  },
   async _saveCardDoc(desc, notes, canvasOffset, links, id) {
     const sm = window.storageManager;
     if (!sm || typeof sm.putSetting !== 'function') return;
     const gid = id || (await desc.currentId());
+    // 【P0·防跨组覆盖】索引失联 → 当前组 id 未知：宁可不写，也不能把内容写进 default 覆盖真实数据。
+    if (!gid) {
+      console.error('[TypewriterStore] 组索引读取失败，跳过本次落盘以防写错组：', desc.getBridge);
+      this._toastIndexFailOnce();
+      return;
+    }
     // 【数据安全】上一次「读正文」失败：磁盘真实内容未知（读失败时模型是空数组），
     // 此时落盘等于用空内容覆盖真实数据。成功读取后由 _loadCardDoc 自动解除封锁。
     if (desc.docFailed && desc.docFailed()) {
@@ -342,7 +402,7 @@ export const TypewriterStore = {
     let wroteDoc = false;
     let writeFailed = null;
     if (sm[desc.putBridge]) {
-      try { await sm[desc.putBridge](gid, doc); wroteDoc = true; }
+      try { await sm[desc.putBridge](gid, doc); wroteDoc = true; this._emitDocSaved(desc.kind, gid); }
       catch (e) { writeFailed = e; console.warn('[TypewriterStore] 卡片档写入失败：', e); }
     } else {
       // 【防静默丢数据】宿主未提供该桥（webapp 版本新于宿主 / 宿主较旧）时，
@@ -355,13 +415,34 @@ export const TypewriterStore = {
     // 若把「写入失败」也一并降级，就会把本组数据塞进 typewriter:notes 这套另一格式的旧单文档里 ——
     // 用户下次仍读新文件、仍是空的，表现为「数据丢了」，而没人知道它躺在旧 key 里。
     if (writeFailed) throw writeFailed;
+    let fellBack = false;
     if (!wroteDoc && desc.legacyFallback) {
+      // 【P1-2】降级桶（旧 key）只有一份，多组会把彼此覆盖：A 组保存后切到 B 组，
+      // B 组的 persistDoc 又把 B 内容写进同一份旧 key → 索引里组列表齐全，
+      // 每组读到的却都是「最后一次保存的组」，静默串组。
+      // 故仅当「当前组是唯一/default 组」才允许降级写；多组时跳过并提示宿主过旧。
+      const idxForFallback = await desc.loadIndex().then((v) => v).catch(() => null);
+      const groupCount = (idxForFallback && idxForFallback.groups) ? Object.keys(idxForFallback.groups).length : 0;
+      const singleGroup = !idxForFallback || groupCount <= 1 || gid === 'default';
+      if (!singleGroup) {
+        console.error('[TypewriterStore] 宿主缺少组文档桥，且已存在 ' + groupCount + ' 个组：跳过降级写入以防多组互相覆盖（请升级 Obsidian/插件后重试）');
+        this._toastLegacyOnce();
+        return false;
+      }
       try {
         await this._writeNotes(clean, desc.version);
         if (canvasOffset) await sm.putSetting(this.KEY_CANVAS, { x: Number(canvasOffset.x) || 0, y: Number(canvasOffset.y) || 0, scale: Number(canvasOffset.scale) || 1 });
         if (Array.isArray(wires)) await sm.putSetting(this.KEY_LINKS, wires);
         wroteDoc = true;
+        fellBack = true;
+        this._emitDocSaved(desc.kind, gid);
       } catch (e) { console.warn('[TypewriterStore] 卡片档降级写入失败：', e); }
+    }
+    // 【P1-2 配套】降级写入期间（数据躺在旧 key）不建/不更新索引：索引一旦建立，
+    // 宿主升级后 loadDoc 走桥读到 null（组文件从未写过）→ legacy 兜底被跳过 → 旧数据不可达。
+    if (fellBack) {
+      console.error('[TypewriterStore] 降级写入期间跳过索引更新（数据在旧 key，建索引会让升级后数据不可达）');
+      return wroteDoc;
     }
     // 索引更新：先读一次，「读取失败」与「索引不存在」必须分开处理。
     // 失败时（离线 / vault 只读 / 宿主异常）若照常走 `|| 空索引` 分支，
@@ -390,6 +471,8 @@ export const TypewriterStore = {
     const result = { notes: [], canvasOffset: null, links: [], version: desc.version };
     if (!sm || typeof sm.getSetting !== 'function') return result;
     const gid = id || (await desc.currentId());
+    // 【P0】索引失联时「当前组」语义未知：返回空模型（写路径同样被拒），绝不误读 default 组内容
+    if (!gid) return result;
     // 只有「明确没有索引」才跑首启迁移；读失败时跳过——此时无从判断该不该迁移，
     // 盲目迁移可能在下一次读取恢复后与目标文档打架（迁移本身已加存在性护栏，此处再省一次往返）。
     const idx0 = id ? {} : await desc.loadIndex();
@@ -489,7 +572,8 @@ export const TypewriterStore = {
   // ---- 写作档：分组（多份卡片组，每份独立文件）管理 ----
   // 索引(轻量)放 settings.json；分组切换 = 换当前组 id。以下方法供 UI 调用。
   async ensureWritingIndex() {
-    const placeholder = () => ({ version: 1, current: 'default', groups: { default: { id: 'default', title: '未命名草稿', updatedAt: Date.now(), notePath: null } } });
+    // _degraded 标记「这是读失败降级的内存占位」：_saveWritingIndex 会拒绝写回它（防孤儿化）
+    const placeholder = () => ({ version: 1, current: 'default', groups: { default: { id: 'default', title: '未命名草稿', updatedAt: Date.now(), notePath: null } }, _degraded: true });
     let idx = await this._loadWritingIndex();
     // 【数据安全】读失败 ≠ 没有索引。此时若照常回写「只含 default 的空索引」，
     // 会把磁盘上全部写作组条目覆盖掉（各组数据文件还在，却成了无人引用的孤儿，
@@ -577,12 +661,13 @@ export const TypewriterStore = {
   // 与写作档索引对称：加内存缓存，避免每次保存都把 settings.json 整份读出来 JSON.parse
   //（那份还含便签等其它 key，解析成本随数据量增长）。写入同样收敛在 _saveNotesIndex 单一出口。
   async _loadNotesIndex() {
-    if (this._notesIdxCache) { this._notesLoadFailed = false; return this._notesIdxCache; }
+    if (this._notesIdxCache) { this._notesLoadFailed = false; this._idxFailWarned = null; return this._notesIdxCache; }
     const sm = window.storageManager;
     if (!sm || typeof sm.getSetting !== 'function') return null;
     try {
       const raw = await sm.getSetting(this.KEY_NOTES_INDEX);
       this._notesLoadFailed = false;
+      this._idxFailWarned = null;
       if (raw && typeof raw === 'object' && raw.groups) {
         this._notesIdxCache = raw;
         return raw;
@@ -591,6 +676,12 @@ export const TypewriterStore = {
     return null;
   },
   async _saveNotesIndex(idx) {
+    // 【P0·防孤儿化】与 _saveWritingIndex 同口径：degraded 占位绝不落盘。
+    if (idx && idx._degraded) {
+      console.error('[TypewriterStore] 组索引读取失败期间拒绝写回（防孤儿化）');
+      this._toastIndexFailOnce();
+      return false;
+    }
     this._notesIdxCache = idx || null;
     const sm = window.storageManager;
     if (!sm || typeof sm.putSetting !== 'function') return;
@@ -598,10 +689,13 @@ export const TypewriterStore = {
   },
   async _notesCurrentId() {
     const idx = await this._loadNotesIndex();
+    // 【P0·防跨组覆盖】与 _writingCurrentId 同口径：索引失联不猜 default。
+    if (this._notesLoadFailed) return null;
     return (idx && typeof idx.current === 'string' && idx.current) ? idx.current : 'default';
   },
   async ensureNotesIndex() {
-    const placeholder = () => ({ version: 1, current: 'default', groups: { default: { id: 'default', title: '未命名便签', updatedAt: Date.now() } } });
+    // _degraded 标记与 ensureWritingIndex 同口径：读失败占位绝不写回（防孤儿化）
+    const placeholder = () => ({ version: 1, current: 'default', groups: { default: { id: 'default', title: '未命名便签', updatedAt: Date.now() } }, _degraded: true });
     let idx = await this._loadNotesIndex();
     // 与 ensureWritingIndex 同原则：读失败 ≠ 没有索引，返回内存占位索引、绝不落盘。
     if (this._notesLoadFailed) return placeholder();
@@ -761,20 +855,48 @@ export const TypewriterStore = {
   // 首次运行会把旧的单文档（KEY_MINDMAP）与旧版 settings 里的 typewriter:mindmap:<id> 一并迁到独立文件，保证存量数据不丢。
   KEY_MINDMAP_INDEX: 'typewriter:mindmap-index',
 
-  async _loadSetting(key) {
-    const sm = window.storageManager;
-    if (!sm || typeof sm.getSetting !== 'function') return null;
-    try { return await sm.getSetting(key); } catch (_) { return null; }
-  },
+  // （原 _loadSetting 已删：它是「catch 吞成 null」的通用读工具，正是 P0-4 的根源——
+  //  「读失败」与「不存在」被合并。索引读取必须区分两者，各自带失败标记，不再有通用形态。）
   async _saveSetting(key, val) {
     const sm = window.storageManager;
     if (!sm || typeof sm.putSetting !== 'function') return;
     try { await sm.putSetting(key, val); } catch (_) { /* 忽略 */ }
   },
 
+  /** 导图索引唯一写出口：【P0·防孤儿化】读失败降级占位（_degraded）绝不落盘 —— 否则一次瞬时
+   *  读失败就会把「只含 default」的空索引覆盖到磁盘，全部导图组孤儿化。 */
+  async _saveMindmapIndex(idx) {
+    if (idx && idx._degraded) {
+      console.error('[TypewriterStore] 导图组索引读取失败期间拒绝写回（防孤儿化）');
+      this._toastIndexFailOnce();
+      return false;
+    }
+    await this._saveSetting(this.KEY_MINDMAP_INDEX, idx);
+  },
+
   async ensureMindmapIndex() {
-    let idx = await this._loadSetting(this.KEY_MINDMAP_INDEX);
-    if (!idx || typeof idx !== 'object' || !idx.groups) idx = { groups: {}, current: null };
+    // 【P0】读失败 ≠ 不存在：getSetting 抛错时置位 _mindmapIdxLoadFailed，降级为带 _degraded
+    // 的内存占位并提前返回 —— 跳过首启迁移与全部清理写回（那些分支会把空文档写进 default
+    // 组文件、把空索引写回磁盘）。读成功即解除标记。
+    const sm = window.storageManager;
+    let idx = null;
+    try {
+      idx = (sm && typeof sm.getSetting === 'function') ? await sm.getSetting(this.KEY_MINDMAP_INDEX) : null;
+    } catch (_) {
+      idx = null;
+      this._mindmapIdxLoadFailed = true;
+    }
+    if (idx && typeof idx === 'object' && idx.groups) {
+      this._mindmapIdxLoadFailed = false;
+      this._idxFailWarned = null;
+    }
+    if (!idx || typeof idx !== 'object' || !idx.groups) {
+      if (this._mindmapIdxLoadFailed) {
+        this._toastIndexFailOnce();
+        return { groups: {}, current: null, _degraded: true };
+      }
+      idx = { groups: {}, current: null };
+    }
     // 首次：把旧单文档迁入 default 组
     if (Object.keys(idx.groups).length === 0) {
       const legacy = await this.loadMindmap();
@@ -782,14 +904,14 @@ export const TypewriterStore = {
       idx.groups[nid] = { id: nid, title: '未命名思维导图', updatedAt: Date.now(), notePath: null };
       idx.current = nid;
       await this.saveMindmapGroupDoc(nid, legacy);
-      await this._saveSetting(this.KEY_MINDMAP_INDEX, idx);
+      await this._saveMindmapIndex(idx);
       await this._saveSetting(this.KEY_MINDMAP, null);   // 旧单键已并入 default 组，清掉避免混淆
     }
     // 迁移：把旧版(settings.json 里的 typewriter:mindmap:<id> 每文档)搬到独立文件，只做一次
     if (!idx.docMigrated) {
       await this._migrateLegacyMindmapGroups(idx);
       idx.docMigrated = true;
-      await this._saveSetting(this.KEY_MINDMAP_INDEX, idx);
+      await this._saveMindmapIndex(idx);
     }
     // 清理历史脏数据：早期版本导图导出会绑定一篇「组名=笔记名」的源笔记(notePath)。
     // 现导图已改为纯快照导出、不再绑定任何笔记，故一次性清空全部残留 notePath，
@@ -799,7 +921,7 @@ export const TypewriterStore = {
         if (idx.groups[k] && idx.groups[k].notePath) idx.groups[k].notePath = null;
       });
       idx.notePathCleared = true;
-      await this._saveSetting(this.KEY_MINDMAP_INDEX, idx);
+      await this._saveMindmapIndex(idx);
     }
     // 【修复】清理历史脏数据：早期迁移曾把备份键(typewriter:mindmap:bak)误判成 id='bak' 的分组，
     // 已生成幽灵分组与孤儿文件 typewriter-mindmap/bak.json。此处一次性摘除该组并删除其文件。
@@ -813,7 +935,7 @@ export const TypewriterStore = {
         } catch (_) { /* 文件本就不存在亦无妨 */ }
       }
       idx.bakCleaned = true;
-      await this._saveSetting(this.KEY_MINDMAP_INDEX, idx);
+      await this._saveMindmapIndex(idx);
     }
     return idx;
   },
@@ -866,11 +988,18 @@ export const TypewriterStore = {
     // 主路径：每组独立文件（与写作档同构），不撑大 settings.json、保存只重写该组文件
     // 返回 true 表示确实落到了独立文件；false 表示退化回 settings —— 调用方据此决定是否可安全清理旧 key
     if (sm && typeof sm.putTypewriterMindmapDoc === 'function') {
-      try { await sm.putTypewriterMindmapDoc(id, payload); return true; }
+      try { await sm.putTypewriterMindmapDoc(id, payload); this._emitDocSaved('mindmap', id); return true; }
       catch (e) { console.warn('[TypewriterStore] 思维子弹组文件写入失败，退化 settings：', e); }
     }
-    // 兜底：桥未实现时退回 settings（不应走到）
-    await this._saveSetting('typewriter:mindmap:' + id, payload);
+    // 兜底：桥未实现时退回 settings（不应走到）。写失败不能完全静默 —— 上层只 catch 主
+    // promise，此处 _saveSetting 自吞错会让「本次未落盘」对用户完全不可见（failure-visible）。
+    try {
+      await this._saveSetting('typewriter:mindmap:' + id, payload);
+      this._emitDocSaved('mindmap', id);
+    } catch (e) {
+      console.error('[TypewriterStore] 导图组降级写入失败（本次未落盘）:', e);
+      if (typeof Toast !== 'undefined' && Toast.showToast) Toast.showToast('导图保存失败（vault 只读或宿主异常）', 'error');
+    }
     return false;
   },
   async loadMindmapGroupDoc(id) {
@@ -915,7 +1044,7 @@ export const TypewriterStore = {
     const t = (title && String(title).trim()) || '未命名思维导图';
     idx.groups[id] = { id, title: t, updatedAt: Date.now(), notePath: null };
     idx.current = id;
-    await this._saveSetting(this.KEY_MINDMAP_INDEX, idx);
+    await this._saveMindmapIndex(idx);
     return { id, title: t };
   },
   async renameMindmapGroup(id, title) {
@@ -924,13 +1053,13 @@ export const TypewriterStore = {
     const v = (title && String(title).trim());
     if (v) idx.groups[id].title = v;
     idx.groups[id].updatedAt = Date.now();
-    await this._saveSetting(this.KEY_MINDMAP_INDEX, idx);
+    await this._saveMindmapIndex(idx);
   },
   async setMindmapCurrent(id) {
     const idx = await this.ensureMindmapIndex();
     if (!idx.groups[id]) return;
     idx.current = id;
-    await this._saveSetting(this.KEY_MINDMAP_INDEX, idx);
+    await this._saveMindmapIndex(idx);
   },
   /** 删除一个思维导图组：从索引移除 + 清其文档键；若删当前组则退回剩余首组（无剩余则重建 default）。
    *  @returns {Promise<{ok:boolean, id:string, notePath:?string, current:string}>} */
@@ -949,7 +1078,7 @@ export const TypewriterStore = {
         idx.current = remaining[0];
       }
     }
-    await this._saveSetting(this.KEY_MINDMAP_INDEX, idx);
+    await this._saveMindmapIndex(idx);
     const sm = window.storageManager;
     try {
       if (sm && typeof sm.deleteTypewriterMindmapDoc === 'function') await sm.deleteTypewriterMindmapDoc(id);

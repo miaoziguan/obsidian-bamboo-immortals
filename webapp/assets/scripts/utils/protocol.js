@@ -119,6 +119,8 @@ export const APP_MESSAGE_TYPES = [
   'scroll:location',
   'scroll:feature',
   'scroll:zen',
+  'scroll:zen-frame',     // 一键全屏期机身宽度锁定开关（宿主 → webapp）
+  'scroll:zen-recenter',  // 世界中心点守恒：capture=冻结瞬间记锚 / 否则解冻恢复（宿主 → webapp）
   'theme:syncPaletteEnabled',
   // 悬浮菜单「显示原色」：webapp → host 请求广播；host → 所有 webapp 广播，各视图立即同步
   'theme:nativeBgChanged',

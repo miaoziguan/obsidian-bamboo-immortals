@@ -141,6 +141,7 @@ describe('多选工具条入口', () => {
       _els: new Map([['a', el]]),
       _el: { getBoundingClientRect: () => ({ left: 0, top: 0 }), clientWidth: 800 },
       _nodeById: () => null,
+      _nodeScreenRect: () => null,   // 几何缓存缺失 → _updateToolbar 走 DOM rect 回退分支
       getSelectedIds: MindmapFeature.getSelectedIds,
       _updateToolbar: MindmapFeature._updateToolbar,
     };

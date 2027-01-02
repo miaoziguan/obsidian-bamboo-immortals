@@ -103,11 +103,25 @@ export const PersistenceCoordinator = {
     return PersistenceCoordinator._enqueueSave(ctx);
   },
   // (was _saveNow)
+  /** 【P1-1】画布不可测时的模型兜底：collectNotes 自 P8 起只返回 _notes 的深拷贝
+   *  （模型由 T0c 连续编辑原语实时保鲜，即唯一真源），null 仅仅因为画布 hidden/未布局。
+   *  hidden 期间无任何交互，模型 = 最后可见状态 —— 直接以非空模型兜底落盘，与
+   *  collectNotes 的返回值完全等价。否则「编辑 → 立即隐藏视图（切工作区/折叠）→ 关闭」
+   *  复合场景下防抖/deadline/beforeDetach flush 全部静默 no-op，防抖窗口内的编辑永久丢失
+   *  （挂起待补存救不了这个场景：卸载后 iframe 销毁，永远没有「重新可见」）。
+   *  守卫：恢复中不兜底（_notes 可能还是旧档）；空模型不兜底（无可丢内容，且避免
+   *  用未载入的空模型覆盖磁盘真数据——「真实空文档」本就无编辑可丢）。 */
+  _modelFallbackNotes(ctx) {
+    const { ctrl } = ctx;
+    if (ctrl._restoring) return null;
+    if (!Array.isArray(ctrl._notes) || !ctrl._notes.length) return null;
+    return ctrl._notes.map((n) => Object.assign({}, n));
+  },
   async saveNow(ctx) {
     const { state, ctrl } = ctx;
     if (!ctrl._canvas || ctrl._mode === 'mindmap') return;
-    const notes = ctrl._collectNotes();
-    // 画布尚未布局时 _collectNotes 返回 null：跳过本次落盘，避免写入失真坐标覆盖好数据
+    const notes = ctrl._collectNotes() || PersistenceCoordinator._modelFallbackNotes(ctx);
+    // 画布不可测且无可靠模型（恢复中/空模型）：跳过，避免写入失真数据覆盖好数据
     if (!notes) return;
     // 存储契约收敛到 TypewriterStore：自管 schema(putSetting)，画布偏移独立 KV。
     // 彻底绕开只认数组的 putTypewriterNotes，TS 端再也无法因结构假设清空数据。
@@ -131,8 +145,8 @@ export const PersistenceCoordinator = {
   async persistDoc(ctx, mode) {
     const { state, ctrl } = ctx;
     if (!ctrl._canvas) return;
-    const notes = ctrl._collectNotes();
-    if (!notes) return;   // 画布未布局：跳过，绝不写入失真数据
+    const notes = ctrl._collectNotes() || PersistenceCoordinator._modelFallbackNotes(ctx);
+    if (!notes) return;   // 画布未布局且无可靠模型：跳过，绝不写入失真数据
     const off = ctrl._canvasOffset || { x: 0, y: 0 };
     // 【错误面】saveDoc 现在会在「写入被暂停 / 拒绝写空内容 / 写后校验不一致」时抛错
     // （不再静默降级到旧 key）。这条路服务于切组/切档/关闭前落盘，若不在这里接住，

@@ -192,6 +192,36 @@ describe('搜索浮层', () => {
     expect(box.style.transform).toBe('none');
   });
 
+  test('输入 100ms 防抖：连续输入只扫描一次；Esc 撤销待跑防抖；按键不漏给画布', () => {
+    jest.useFakeTimers();
+    const c = fakeCtrl(NOTES);
+    const renderSpy = jest.spyOn(c, '_renderCardSearch');
+    const canvasKey = jest.fn();
+    c._el.addEventListener('keydown', canvasKey);
+    try {
+      c._openCardSearch();
+      renderSpy.mockClear();
+      const input = c._cardSearchEl.querySelector('.tw-card-search-input');
+      input.value = '表';
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+      input.value = '表格';
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+      expect(renderSpy).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(100);
+      expect(renderSpy).toHaveBeenCalledTimes(1);
+      expect(renderSpy).toHaveBeenLastCalledWith('表格');
+
+      input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      expect(canvasKey).not.toHaveBeenCalled();   // 不冒泡到画布全局快捷键
+      input.value = '未提交';
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+      input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      jest.advanceTimersByTime(120);
+      expect(renderSpy).toHaveBeenCalledTimes(1);  // Esc 撤销待跑防抖
+      expect(c._cardSearchEl.hidden).toBe(true);
+    } finally { renderSpy.mockRestore(); jest.useRealTimers(); }
+  });
+
   test('输入过滤：只剩匹配项，级别徽章与摘要都在', () => {
     const c = fakeCtrl(NOTES);
     c._openCardSearch();
@@ -283,3 +313,62 @@ describe('搜索浮层背景：浮层专用令牌（不跟随「显示原色」�
     expect(src).not.toContain("'--overlay-surface'");
   });
 });
+
+// ── P1-3：浮层跨重挂载自愈（旧元素脱离 DOM → 摘旧 document 监听并重建）────
+// 背景（全量审计 P1-3）：unmount 不清 _cardSearchEl/_pngMenu/_tablePicker，重挂载后
+// ensure 返回脱离 DOM 的旧元素 → 功能永久失效 + document 捕获监听残留。
+describe('P1-3：卡片搜索浮层跨重挂载自愈', () => {
+  function mkOverlayCtrl() {
+    const canvas = document.createElement('div');
+    const root = document.createElement('div');
+    const bar = document.createElement('div');
+    bar.className = 'tw-zoom-bar';
+    const btn = document.createElement('button');
+    btn.className = 'tw-zoom-btn tw-zoom-search';
+    bar.appendChild(btn);
+    root.appendChild(bar);
+    root.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600 });
+    btn.getBoundingClientRect = () => ({ left: 380, top: 10, width: 20, height: 30, right: 400, bottom: 40 });
+    document.body.appendChild(root);
+    const c = {
+      _el: root, _canvas: canvas, _notes: [], _mountedCards: new Map(), _ensureCardVisible: jest.fn(),
+    };
+    ['_ensureCardSearch', '_openCardSearch', '_closeCardSearch', '_renderCardSearch', '_positionCardSearch'].forEach((m) => {
+      c[m] = (...args) => TypewriterFeature[m].call(c, ...args);
+    });
+    return c;
+  }
+
+  test('旧浮层脱离 DOM → ensure 摘旧 document 监听并重建新浮层（isConnected）', () => {
+    const c = mkOverlayCtrl();
+    const rmSpy = jest.spyOn(document, 'removeEventListener');
+    try {
+      c._ensureCardSearch();
+      c._openCardSearch();                   // doc 捕获监听在 open 时才挂上
+      const oldBox = c._cardSearchEl;
+      const oldOff = c._cardSearchDocOff;
+      expect(oldBox).toBeTruthy();
+      expect(oldOff).toBeTruthy();
+      rootOf(c).removeChild(oldBox);        // 模拟跨重挂载：旧元素脱离 DOM
+      expect(oldBox.isConnected).toBe(false);
+
+      const reborn = c._ensureCardSearch();
+
+      expect(reborn).not.toBe(oldBox);      // 重建而非返回死元素
+      expect(reborn.isConnected).toBe(true);
+      expect(rmSpy).toHaveBeenCalledWith('pointerdown', oldOff, true);   // 旧监听被摘
+      expect(c._cardSearchDocOff).not.toBe(oldOff);
+    } finally { rmSpy.mockRestore(); }
+  });
+
+  test('浮层仍在 DOM 内 → 复用不重建（自愈不误杀正常复用）', () => {
+    const c = mkOverlayCtrl();
+    const first = c._ensureCardSearch();
+    const off = c._cardSearchDocOff;
+    const second = c._ensureCardSearch();
+    expect(second).toBe(first);
+    expect(c._cardSearchDocOff).toBe(off);
+  });
+});
+
+function rootOf(c) { return c._el; }

@@ -43,6 +43,8 @@ import { ModeController } from './ModeController.js';
 import { PersistenceCoordinator } from './PersistenceCoordinator.js';
 // 画布级文件组画廊（响应式网格 + 矢量缩略图，与右侧列表抽屉互为两种视图）
 import { DocGallery } from './docGallery.js';
+import { TaijiScrubber } from '../../utils/taijiScrubber.js';
+import { SearchBar } from '../../utils/searchBar.js';
 // 单张便签 → PNG（零依赖 SVG foreignObject；落盘由 bridge app:exportPng 完成）
 import { exportCardPng } from './exportPng.js';
 // 思维子弹（产品名，即原「思维导图」）是**独立文档**（自己的节点树 + 自己的视野），
@@ -345,12 +347,41 @@ export const TypewriterFeature = {
     this._docGroupColors = {};          // 用户自选卡片色：{ notes:{ [id]:'high'|'medium'|'low' }, ... }
     this._docGalleryScroll = {};        // 画廊滚动位置记忆：{ notes:px, write:px, mindmap:px }
     this._docGalleryScrollTimer = 0;
+    // 画廊缩略图文档缓存（stale-while-revalidate 的 stale 层）：{ notes:Map, write:Map, mindmap:Map }
+    // 惰性建（_galleryEnsureDocCache），让 Object.create(TypewriterFeature) 的测试实例也能独立持有。
+    this._galleryDocCache = null;
+    // 【性能·搜索丝滑】画廊「打开代」与按组写盘标脏：同一次打开内搜索/改色不重复桥接读盘，
+    // 仅主动重开或组文档落盘后精确重读该组；不能用索引 updatedAt 作失效键（写作索引 30s 节流）。
+    this._galleryOpenGen = 0;           // 每次主动打开画廊递增
+    this._galleryDocGen = null;         // { kind: Map<id, openGen> } 每组最后成功读盘的打开代
+    this._galleryDocDirty = null;       // { kind: Set<id> } 落盘后待校验的组
+    this._docSavedOff = null;           // TypewriterStore.onDocSaved 的退订函数（unmount 对称摘除）
+    this._galleryRenderGen = 0;         // 渲染代际令牌：连拨/双 chrome 触发时旧轮后台补图按 gen 作废
+    this._galleryRenderInflight = false;// 渲染单飞：进行中再触发只置 dirty，收尾合并为一轮
+    this._galleryRenderPending = false;
+    this._galleryRefreshJob = null;     // 最近一轮后台补图 Promise（测试等待用）
+    this._galleryLayoutSig = null;      // 上一轮画廊布局签名：相同则跳过整屏重建（防闪烁）
+    this._mountGen = 0;                 // 【P2】挂载代际令牌：unmount 递增，mount 的异步续体（await 后）按 gen 作废
+    this._overlays = null;              // 【机制】浮层注册表：Map<name, destroy>，unmount 统一遍历销毁（新增浮层自动被清）
+    this._galleryScrubber = null;       // 【太极滑轨】文件画廊滚动区的垂直滑轨句柄（复用横向货架语言）
+    this._docGroupQuery = '';           // 文件组搜索词（画廊/抽屉共用，会话内，不持久化）
+    this._docGroupSearchTimer = 0;      // 文件组搜索 120ms 防抖 timer
   },
 
   /** 接入画中卷功能舞台 */
   async mount(stageEl) {
     if (this._el) return;
+    // 【P2·僵尸实例防线】mount 含多次 await（读盘恢复 / 贴纸恢复 / 素材样式就绪），期间
+    // unmount 会先跑完（解绑全部监听 + _resetState）；旧实现 await 恢复点后无任何「是否已
+    // 卸载」检查 → 僵尸续体把 7 个 document 级监听重新绑上、_mounted=true 让宿主指令打到
+    // 已卸载实例。代际令牌：每个 await 恢复点后核对 gen，unmount 递增即作废。
+    const gen = ++this._mountGen;
+    const dead = () => (gen !== this._mountGen) || !this._el;
     this._ensureDom(stageEl);
+    // 画廊缓存按组失效：落盘成功即标脏该组，搜索期间无需重读其余组
+    if (typeof TypewriterStore.onDocSaved === 'function' && !this._docSavedOff) {
+      this._docSavedOff = TypewriterStore.onDocSaved((kind, id) => this._markGalleryDocDirty(kind, id));
+    }
     this._initUndo();
     this._makeCanvasDraggable();
     this._bindSelectionKeys();
@@ -367,14 +398,17 @@ export const TypewriterFeature = {
     // 期间新打的卡会被静默覆盖丢掉（「打开立刻打字，纸条凭空消失」）。
     this._restoring = true;
     try { await this._restore(); } finally { this._restoring = false; }
+    if (dead()) return;   // 【P2】恢复期间已卸载：作废（_restoring 已由 finally 复位）
     // 贴纸恢复必须在卡片 DOM 建好之后（依附贴纸要找宿便签）；素材 CSS 已在 restore 建卡前就绪。
     if (this._materialMarket && typeof this._materialMarket.reloadStickers === 'function') {
       await this._materialMarket.reloadStickers();
     }
+    if (dead()) return;
     this._flushPendingPrint();   // 恢复期按过回车 → 现在补打（文本仍在输入框，不会丢）
     if (this._materialMarket && this._materialMarket._stylesReady) {
       await this._materialMarket._stylesReady;
     }
+    if (dead()) return;
     this._bindFlushGuards();   // 落盘兜底：页面隐藏/卸载前 flush 防抖窗口内未落盘的编辑
     this._bindFileDropGuards();   // 拖入图片：画布委托插入 + 整页防「拖文件=导航」
     this._bindBoardClipboard();   // 剪贴板跨档复制粘贴（画布 Ctrl+C/V，输入框内不受影响）
@@ -414,6 +448,11 @@ export const TypewriterFeature = {
    *  iframe 先被移除、保存请求还躺在队列里，关闭视图必丢最后一次编辑。 */
   unmount() {
     // —— 先收尾副作用（断 observer / 移除监听 / teardown）——
+    // 【P2·僵尸实例防线】先递增代际令牌：mount 的所有 await 恢复点据此作废；
+    // 挂起的 _whenMounted 等待者立即以 false 结束（不再空等 6s 超时）。
+    this._mountGen = (this._mountGen || 0) + 1;
+    this._mounted = false;
+    this._settleMountWaiters(false);
     if (this._msgTimer) { try { clearTimeout(this._msgTimer); } catch (_) { /* 忽略 */ } this._msgTimer = null; }
     // 【P0】退出前无条件落盘一次；Promise 返回给宿主，等它写完再销毁 iframe。
     // 原先只在 _saveTimer 存在时才写，若用户恰好在打字动画途中关闭/切走视图，
@@ -459,11 +498,49 @@ export const TypewriterFeature = {
     this._cancelSelBarTick();
     this._selBarGestureOff();   // 选中 ≥2 时挂的 pointer 监听，卸载时对称摘除
     if (this._el && this._el.classList) this._el.classList.remove('tw-gallery-open');
+    if (this._docGroupSearchTimer) { clearTimeout(this._docGroupSearchTimer); this._docGroupSearchTimer = 0; }
+    if (this._galleryScrubber) { this._galleryScrubber.destroy(); this._galleryScrubber = null; }
     if (this._docGalleryEl) {
       this._docGalleryEl.remove();
       this._docGalleryEl = null;
     }
     if (this._docGalleryScrollTimer) { try { clearTimeout(this._docGalleryScrollTimer); } catch (_) { /* 忽略 */ } this._docGalleryScrollTimer = 0; }
+    if (this._cardSearchTimer) { clearTimeout(this._cardSearchTimer); this._cardSearchTimer = 0; }
+    // 【机制】跨重挂载浮层统一清理改走浮层注册表：卡片搜索 / PNG 菜单 / 表格选择器在各自
+    // 创建处 register 销毁函数（摘 document 捕获监听 + 置空字段），unmount 统一遍历执行。
+    // 新增浮层只要在创建处 register 一次，就不会再出现「忘写 unmount 清理」的漏网（P1-3 教训）。
+    if (typeof this._disposeOverlays === 'function') this._disposeOverlays();
+    else {
+      // 兜底（极旧测试桩缺注册表方法时维持原手动清理）
+      if (this._cardSearchDocOff) { document.removeEventListener('pointerdown', this._cardSearchDocOff, true); this._cardSearchDocOff = null; }
+      this._cardSearchEl = null;
+      if (this._pngMenuDocHandler) {
+        document.removeEventListener('pointerdown', this._pngMenuDocHandler, true);
+        document.removeEventListener('keydown', this._pngMenuDocHandler, true);
+        this._pngMenuDocHandler = null;
+      }
+      this._pngMenu = null;
+      if (this._tablePickerDocOff) {
+        const fpDoc = (this._el && this._el.ownerDocument) || document;
+        fpDoc.removeEventListener('pointerdown', this._tablePickerDocOff, true);
+        this._tablePickerDocOff = null;
+      }
+      this._tablePicker = null;
+    }
+    // 【P2】rotate 缩放复位吞双击的层根单例监听：makeResizable 每卡幂等挂载（只挂一次），
+    // unmount 对称摘除，避免下次 mount 重复叠加。
+    if (this._rotDblclickOff) { this._rotDblclickOff(); this._rotResetAt = 0; }
+    // 画廊会话级状态一并清：缓存与代际令牌跨 mount 保留会让旧会话文档污染新会话首帧
+    if (this._docSavedOff) { this._docSavedOff(); this._docSavedOff = null; }
+    this._galleryDocCache = null;
+    this._galleryDocGen = null;
+    this._galleryDocDirty = null;
+    this._galleryOpenGen = 0;
+    this._galleryRenderGen = 0;
+    this._galleryRenderInflight = false;
+    this._galleryRenderPending = false;
+    this._galleryRefreshJob = null;
+    this._galleryLayoutSig = null;
     (this._canvasLayersHidden || []).forEach((layer) => { layer.hidden = false; });
     this._canvasLayersHidden = [];
     this._closeSelAlignMenu();
@@ -802,9 +879,13 @@ export const TypewriterFeature = {
     return el;
   },
 
-  /** 打开画布画廊：暂隐当前画布层（不销毁 DOM）、与素材市场抽屉互斥、同步工具栏按钮 */
+  /** 打开画布画廊：暂隐当前画布层（不销毁 DOM）、与素材市场抽屉互斥、同步工具栏按钮。
+   *  主动打开（区别于切档期的重复渲染）强制失效布局签名：打开必整屏重建一次，
+   *  保证首屏即最新（关闭期间画布可能编辑过）；重建用的是缓存缩略图，无淡入不闪。 */
   async _showDocGallery() {
     if (this._getDocKind() == null) return;
+    this._galleryLayoutSig = null;
+    this._galleryOpenGen = (this._galleryOpenGen || 0) + 1;   // 新一次打开：所有组允许读盘校验一次
     this._docGalleryView = 'gallery';
     this._persistDocGroupView('gallery');
     if (this._materialMarket && typeof this._materialMarket.close === 'function') this._materialMarket.close();
@@ -860,6 +941,9 @@ export const TypewriterFeature = {
       this._docGalleryScroll = Object.assign({}, this._docGalleryScroll || {}, { [kind]: Math.round(body.scrollTop) });
       this._persistDocGalleryScroll();
     }
+    // 与横向素材货架一致：关闭时清空待提交的搜索防抖，若无查询词则收起 ⌕ 展开的搜索条，
+    // 避免下次打开挂着一个空搜索框（有查询词时保留，重开由 SearchBar.bind 恢复展开态）
+    this._collapseDocGallerySearch(false);
     if (this._docGalleryEl) this._docGalleryEl.classList.remove('is-open');
     // 按当前档位恢复：画廊开着时可能拨档（notes→mindmap），切档后画布本就该保持隐藏，
     // 不能盲设 hidden=false，否则导图档下会露出便签画布。
@@ -874,49 +958,104 @@ export const TypewriterFeature = {
     this._syncDocGroupButton(false);
   },
 
-  /** 异步读取各组文档生成矢量缩略图（4 路并发限流），构建响应式网格 */
+  /** 收起画廊 ⌕ 搜索条并撤销待提交的搜索防抖（关闭 / 切档共用）。
+   *  force=false：保留查询词，重开由 SearchBar.bind 恢复展开态；
+   *  force=true：切档清空查询词后强制收起，避免旧输入框的 120ms 防抖回调在新档复活查询。 */
+  _collapseDocGallerySearch(force = false) {
+    if (this._docGroupSearchTimer) {
+      clearTimeout(this._docGroupSearchTimer);
+      this._docGroupSearchTimer = 0;
+    }
+    const el = this._docGalleryEl;
+    if (!el || (!force && this._docGroupQuery)) return;
+    const bar = el.querySelector('.bm-market-searchbar');
+    const btn = el.querySelector('.bm-market-search-toggle');
+    if (bar) bar.hidden = true;
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+    el.classList.remove('is-search-bar-open');
+  },
+
+  /** 渲染单飞入口：进行中再触发（setMode 会调两次 _applyModeChrome、连拨旋钮也会叠加）
+   *  只置 dirty，收尾合并补跑一轮 —— 避免两轮并发同时读盘、DOM 互相覆盖（后发先至竞态）。 */
   async _renderDocGallery() {
+    if (this._galleryRenderInflight) { this._galleryRenderPending = true; return; }
+    this._galleryRenderInflight = true;
+    try {
+      await this._renderDocGalleryInner();
+    } finally {
+      this._galleryRenderInflight = false;
+      if (this._galleryRenderPending) {
+        this._galleryRenderPending = false;
+        this._renderDocGallery().catch(() => {});
+      }
+    }
+  },
+
+  /** 两阶段渲染（切档「跟不上」的根因修复）：
+   *  原实现是「读完全部组文档（N 次桥接读）才一次性建 DOM」——组越多首帧越慢，
+   *  切档期间画廊一直挂着旧档内容、读完整批突然替换。
+   *  现在：① 一次索引读 → 组名/相对时间/三色点/当前组高亮立即就位（骨架首帧）；
+   *  ② 缓存命中的组直接画缩略图；③ 后台 4 路读盘逐卡就地补图（stale-while-revalidate）。 */
+  async _renderDocGalleryInner() {
     const el = this._ensureDocGallery();
     const kind = this._getDocKind();
     if (!el || !kind) { if (el) this._hideDocGallery(); return; }
-    let groups, curId, headText, fallback;
-    if (kind === 'mindmap') {
-      groups = await TypewriterStore.listMindmapGroups();
-      const cur = await TypewriterStore.getCurrentMindmapGroup();
-      curId = cur ? cur.id : null;
-      headText = '思维导图组'; fallback = '未命名思维导图';
-    } else if (kind === 'notes') {
-      groups = await TypewriterStore.listNotesGroups();
-      const cur = await TypewriterStore.getCurrentNotesGroup();
-      curId = cur ? cur.id : null;
-      headText = '便签组'; fallback = '未命名便签';
-    } else {
-      groups = await TypewriterStore.listWritingGroups();
-      const cur = await TypewriterStore.getCurrentWritingGroup();
-      curId = cur ? cur.id : null;
-      headText = '写作卡片组'; fallback = '未命名草稿';
-    }
+    const gen = ++this._galleryRenderGen;
+    const cache = this._galleryEnsureDocCache();
+    // ① 一次索引读同时取组列表 + 当前组（此前 listXxxGroups 与 getCurrentXxxGroup 各自
+    //    ensure 一次索引，同一索引在同一次渲染里被读两遍）
+    const info = await this._galleryIndexInfo(kind);
     if (!this._docGalleryEl || !this._docGalleryEl.classList.contains('is-open')) return;
-    groups = this._sortDocGroups(kind, groups || []);
-    const docs = new Map();
-    const queue = (groups || []).slice();
-    const worker = async () => {
-      while (queue.length) {
-        const g = queue.shift();
-        try {
-          const doc = kind === 'mindmap'
-            ? await TypewriterStore.loadMindmapGroupDoc(g.id)
-            : await TypewriterStore.loadDoc(kind, g.id);
-          docs.set(g.id, doc);
-        } catch (_) { docs.set(g.id, null); }
+    if (gen !== this._galleryRenderGen) return;
+    const allGroups = this._sortDocGroups(kind, info.groups || []);
+    this._docGroupAllGroups = allGroups;   // 供输入期 0ms 即时计数（onDraft）
+    const groups = (typeof DocGallery !== 'undefined' && DocGallery.filterGroups)
+      ? DocGallery.filterGroups(allGroups, this._docGroupQuery) : allGroups;
+    const store = cache[kind] || (cache[kind] = new Map());
+    // 顺手清掉**已删除**组的缓存条目（防会话内小泄漏）；这里必须用全量 allGroups 而非
+    // 已过滤 groups —— 否则每收窄一次搜索就把未命中组的缩略图缓存误删，放宽查询时整批
+    // 退回占位并重读，既击穿 SWR 缓存又触发淡入闪烁。索引读失败（_failed）时不清——
+    // 缓存是最后一道可恢复的真值层，此时清空会把全部缩略图打回占位。
+    if (!(info && info._failed)) {
+      const alive = new Set(allGroups.map((g) => g.id));
+      const genMap = this._galleryDocGen && this._galleryDocGen[kind];
+      const dirty = this._galleryDocDirty && this._galleryDocDirty[kind];
+      for (const key of Array.from(store.keys())) {
+        if (alive.has(key)) continue;
+        store.delete(key);
+        if (genMap) genMap.delete(key);
+        if (dirty) dirty.delete(key);
       }
-    };
-    await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker));
-    if (!this._docGalleryEl || !this._docGalleryEl.classList.contains('is-open')) return;
-    const prevScroll = el.querySelector('.tw-doc-gallery-body');
-    const prevTop = prevScroll ? prevScroll.scrollTop : 0;
+    }
+    // 【防闪烁·就地复用】同一组列表/配色/顺序的重复渲染（setMode 会调两次 _applyModeChrome、
+    // 连拨旋钮也会叠加、关后重开同档）不整屏重建 —— replaceChildren 把已淡入完成的卡片节点
+    // 全部换掉，再叠加补图淡入，就是「切档后画廊卡片闪烁」的根因之一。签名相同 = 视觉
+    // 必然相同：DOM 一字不动，只保留后台读盘校验（内容真变了由 _galleryApplyThumb 局部替换）。
+    const layoutSig = JSON.stringify([
+      kind, info.curId, info.headText, info.fallback,
+      (groups || []).map((g) => [g.id, g.title, g.updatedAt]),
+      (this._docGroupColors || {})[kind] || {},
+      this._hasDocGroupOrder(kind), (this._docGroupOrder && this._docGroupOrder[kind]) || [],
+    ]);
+    if (this._galleryLayoutSig === layoutSig && el.querySelector('.tw-doc-gallery-body')) {
+      this._syncDocGroupButton(true);
+      this._syncDocGroupResultCount(groups.length);
+      // 不 await：首帧已就位（上一轮 DOM），读盘只影响缩略图按签名差异局部变真
+      this._galleryRefreshJob = this._galleryRefreshDocs(gen, kind, groups, info.curId);
+      return;
+    }
+    this._galleryLayoutSig = layoutSig;
+    // ② 首帧：缓存命中直接画缩略图（可能略旧，由 ③ 校验刷新）；未命中的组画档位底占位。
+    //    占位由 thumbSvg 的空文档分支天然给出（只有底色 rect），无需额外骨架 DOM。
+    const docs = new Map();
+    for (const g of groups) {
+      if (store.has(g.id)) docs.set(g.id, store.get(g.id));
+    }
+    const prevBody = el.querySelector('.tw-doc-gallery-body');
+    const prevTop = prevBody ? prevBody.scrollTop : 0;
     const built = DocGallery.buildGallery({
-      groups: groups || [], curId, kind, headText, fallback, view: 'gallery', docs,
+      groups: groups || [], curId: info.curId, kind, headText: info.headText, fallback: info.fallback,
+      view: 'gallery', docs, query: this._docGroupQuery,
       colors: (this._docGroupColors || {})[kind] || {},
       hasCustomOrder: this._hasDocGroupOrder(kind),
       // 画廊点卡片 = 进入该组画布：先收起画廊露出画布，再切组/新建；
@@ -937,8 +1076,47 @@ export const TypewriterFeature = {
       onView: (v) => this._setDocGroupView(v),
       onClose: () => this._hideDocGallery(),
     });
-    // 保留容器自身的监听与 is-open，只换内部渲染内容
-    el.replaceChildren(...Array.from(built.el.childNodes));
+    // 保留容器自身的监听与 is-open；head + 搜索条常驻，重渲只换 body —— 搜索输入不丢焦点
+    // （与素材市场「搜索条独立于滚动 body」同一原则）。
+    const oldBody = el.querySelector('.tw-doc-gallery-body');
+    if (oldBody && built.body) {
+      oldBody.replaceWith(built.body);
+      const count = el.querySelector('.tw-doc-count');
+      if (count) count.textContent = String(groups.length);
+    } else {
+      el.replaceChildren(...Array.from(built.el.childNodes));
+    }
+    // 与横向素材货架统一：头部 ⌕ 展开下方搜索条（常驻 head/bar，body 重渲不丢焦点）
+    SearchBar.bind({
+      host: el,
+      btn: el.querySelector('.bm-market-search-toggle'),
+      query: () => this._docGroupQuery,
+      getTimer: () => this._docGroupSearchTimer,
+      setTimer: (t) => { this._docGroupSearchTimer = t; },
+      onDraft: (q) => this._syncDocGroupResultCount(
+        (typeof DocGallery !== 'undefined' && DocGallery.filterGroups)
+          ? DocGallery.filterGroups(this._docGroupAllGroups || [], q).length : null),
+      onQuery: (q) => this._setDocGroupQuery(q),
+    });
+    this._syncDocGroupResultCount(groups.length);
+    // 【太极滑轨】画廊滚动区挂垂直太极滑轨（复用横向货架细轨+玉珠语言）；每次重渲
+    // replaceChildren 会换新 body 节点 → setScroller 重绑 scroll/RO 监听后再同步几何
+    if (built.body && typeof TaijiScrubber !== 'undefined') {
+      if (!this._galleryScrubber) {
+        this._galleryScrubber = TaijiScrubber.attachVertical({ host: el, scroller: built.body, label: '文件组滑轨' });
+      } else {
+        this._galleryScrubber.setScroller(built.body);
+      }
+      this._galleryScrubber.sync();
+    }
+    // 给每张卡的缩略图记视觉签名：后续补图按签名比对，内容相同不再替换（防闪烁）
+    const sigCards = el.querySelectorAll('.tw-doc-card');
+    for (const card of sigCards) {
+      const gid = card.dataset.id;
+      if (!gid) continue;
+      const thumb = card.querySelector('.tw-doc-thumb');
+      if (thumb) thumb.dataset.sig = DocGallery.thumbSig(kind, docs.get(gid) || null);
+    }
     if (built.body) {
       // 同一次打开内的重渲保留当前滚动；首次打开则恢复上次记忆的位置
       const saved = Number((this._docGalleryScroll || {})[kind]) || 0;
@@ -953,6 +1131,124 @@ export const TypewriterFeature = {
     this._syncGalleryModeClasses();
     this._syncGalleryBeeperReserve(el);
     this._syncDocGroupButton(true);
+    // ③ 后台补图：不 await —— 首帧已就位，读盘只影响缩略图逐渐变真
+    this._galleryRefreshJob = this._galleryRefreshDocs(gen, kind, groups, info.curId);
+  },
+
+  /** 画廊缩略图文档缓存（惰性初始化）：{ notes: Map<id,doc|null>, write: Map, mindmap: Map }
+   *  只做 stale-while-revalidate 的 stale 层：首帧取缓存立即出图（可能略旧），
+   *  真值永远以后台读盘为准 —— 每轮渲染都会后台重读全部组并刷新缓存与缩略图。
+   *  即使失效链有漏（外部恢复 / 宿主侧改档 iframe 感知不到），最迟下一轮渲染自愈，
+   *  绝不持久谎言 —— 这是缓存敢「无失效钩子」的唯一前提。 */
+  _galleryEnsureDocCache() {
+    if (!this._galleryDocCache || typeof this._galleryDocCache !== 'object') {
+      this._galleryDocCache = { notes: new Map(), write: new Map(), mindmap: new Map() };
+    }
+    if (!this._galleryDocGen) this._galleryDocGen = { notes: new Map(), write: new Map(), mindmap: new Map() };
+    if (!this._galleryDocDirty) this._galleryDocDirty = { notes: new Set(), write: new Set(), mindmap: new Set() };
+    return this._galleryDocCache;
+  },
+
+  /** 组文档落盘成功后标脏：下一次补图只读这一组，其余命中缓存零桥接 */
+  _markGalleryDocDirty(kind, id) {
+    this._galleryEnsureDocCache();
+    const dirty = this._galleryDocDirty && this._galleryDocDirty[kind];
+    if (dirty && id) dirty.add(String(id));
+  },
+
+  /** 一次索引读同时取组列表 + 当前组 + 头部文案；缺省语义与 getCurrentXxxGroup 对齐。
+   *  读失败降级为空态（TypewriterStore 读失败已有 _xxxLoadFailed 占位索引，此处只兜意外）。 */
+  async _galleryIndexInfo(kind) {
+    try {
+      const idx = kind === 'mindmap'
+        ? await TypewriterStore.ensureMindmapIndex()
+        : (kind === 'notes' ? await TypewriterStore.ensureNotesIndex() : await TypewriterStore.ensureWritingIndex());
+      const map = (idx && idx.groups) || {};
+      const groups = Object.keys(map)
+        .map((id) => map[id])
+        .filter(Boolean)
+        .map((g) => ({ id: g.id || id, title: g.title || '', updatedAt: g.updatedAt || 0 }))
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      const curId = (idx.current && map[idx.current])
+        ? idx.current
+        : (kind === 'mindmap' ? (Object.keys(map)[0] || 'default') : 'default');
+      if (kind === 'mindmap') return { groups, curId, headText: '思维导图组', fallback: '未命名思维导图' };
+      if (kind === 'notes') return { groups, curId, headText: '便签组', fallback: '未命名便签' };
+      return { groups, curId, headText: '写作卡片组', fallback: '未命名草稿' };
+    } catch (_) {
+      // 【P3】索引读失败的意外抛错：返回带 _failed 标记的空态 —— 渲染层据此显示
+      // 「索引暂不可读」而非空画廊（空态会被误读为数据丢失），且不清空该档文档缓存。
+      return { groups: [], curId: 'default', headText: '文件组（索引暂不可读）', fallback: '未命名', _failed: true };
+    }
+  },
+
+  /** 后台补图：4 路并发重读全部组文档（真值层），刷新缓存并逐卡就地更新缩略图。
+   *  gen 是本轮渲染的令牌：期间再次 _renderDocGallery 会递增 gen，本轮已读到的旧数据
+   *  不再往新 DOM 上写（新一轮自己会重读同一批组）。返回 Promise 供测试等待。 */
+  async _galleryRefreshDocs(gen, kind, groups, curId) {
+    const cache = this._galleryEnsureDocCache();
+    const store = cache[kind] || (cache[kind] = new Map());
+    const genMap = this._galleryDocGen && this._galleryDocGen[kind];
+    const dirty = this._galleryDocDirty && this._galleryDocDirty[kind];
+    const openGen = this._galleryOpenGen || 0;
+    const queue = groups.slice();
+    // 当前组排最前：切档后用户最先看的组最先补上图
+    queue.sort((a, b) => ((a.id === curId ? 0 : 1) - (b.id === curId ? 0 : 1)));
+    const worker = async () => {
+      while (queue.length) {
+        if (gen !== this._galleryRenderGen) return;
+        const g = queue.shift();
+        // 【性能·搜索丝滑】同一次打开内已读且未被写盘标脏的组跳过桥接：
+        // 搜索每次按键只切首帧过滤/排序，不再触发 M 次读盘（gen 作废只能丢结果、撤不掉在飞请求）。
+        if (genMap && genMap.get(g.id) === openGen && !(dirty && dirty.has(g.id)) && store.has(g.id)) continue;
+        let doc = null;
+        let readFailed = false;
+        try {
+          doc = kind === 'mindmap'
+            ? await TypewriterStore.loadMindmapGroupDoc(g.id)
+            : await TypewriterStore.loadDoc(kind, g.id);
+        } catch (_) { doc = null; readFailed = true; }
+        if (gen !== this._galleryRenderGen) return;
+        // 【P3·SWR 语义】读失败时保留旧缓存值（stale 层不被 null 覆盖），仅对「本无旧值」的
+        // 组落 null（占位）——否则一次桥接抖动会把已正确显示的缩略图换成空占位。
+        if (readFailed && store.has(g.id) && store.get(g.id) != null) {
+          this._galleryApplyThumb(g.id, kind, store.get(g.id));
+        } else {
+          store.set(g.id, doc);
+          this._galleryApplyThumb(g.id, kind, doc);
+        }
+        if (genMap) genMap.set(g.id, openGen);
+        if (!readFailed && dirty) dirty.delete(g.id);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker));
+  },
+
+  /** 就地补图：只替换该卡的缩略图 SVG（保留三色色点与档位底），不整屏重建 */
+  _galleryApplyThumb(id, kind, doc) {
+    const el = this._docGalleryEl;
+    if (!el) return;
+    let card = null;
+    try {
+      const sid = String(id);
+      const safe = (window.CSS && typeof CSS.escape === 'function') ? CSS.escape(sid) : sid;
+      card = el.querySelector('.tw-doc-card[data-id="' + safe + '"]');
+    } catch (_) { card = null; }
+    if (!card) return;
+    const thumb = card.querySelector('.tw-doc-thumb');
+    if (!thumb) return;
+    // 【防闪烁主修】签名相同 = 缩略图视觉完全相同 → 跳过替换。此前无条件 replaceChildren
+    // 会重放 140ms 淡入（opacity 1→0→1），回切缓存已热的档位时读盘返回相同内容，
+    // 已正确显示的卡片整屏闪一下 —— 「切档后画廊卡片闪烁」的主因。
+    const sig = DocGallery.thumbSig(kind, doc);
+    if (thumb.dataset.sig === sig) return;
+    thumb.dataset.sig = sig;
+    const tier = Number(thumb.dataset.tier) || 1;
+    const svg = DocGallery.thumbSvg(kind, doc, tier);
+    svg.classList.add('tw-doc-thumb-late');   // 补图淡入，替代整屏替换的突兀跳变
+    const picker = thumb.querySelector('.tw-doc-colors');
+    thumb.replaceChildren(svg);
+    if (picker) thumb.appendChild(picker);
   },
 
   /** 画廊 ↔ 列表视图切换（偏好记住，下次点文件组入口直达上次视图） */
@@ -1023,6 +1319,60 @@ export const TypewriterFeature = {
   _hasDocGroupOrder(kind) {
     const order = this._docGroupOrder && this._docGroupOrder[kind];
     return Array.isArray(order) && order.length > 0;
+  },
+
+  /** 文件组搜索条内结果计数（与横向素材货架同一表达；onDraft 期 0ms 即时刷新） */
+  _syncDocGroupResultCount(n) {
+    const c = this._docGalleryEl && this._docGalleryEl.querySelector('.bm-market-result-count');
+    if (c && Number.isFinite(n)) c.textContent = String(n);
+  },
+
+  /** 文件组搜索词变更（画廊/抽屉单一真源）：重渲当前打开的视图 */
+  _setDocGroupQuery(q) {
+    const next = String(q == null ? '' : q).trim();
+    if (this._docGroupQuery === next) return;   // 空查询收起 ⌕ / Esc 不触发整屏重渲
+    this._docGroupQuery = next;
+    if (this._docGalleryEl && this._docGalleryEl.classList.contains('is-open')) this._renderDocGallery();
+    else this._renderDocPanel();
+  },
+
+  /** 【机制·浮层注册表】登记一个浮层的销毁函数：unmount 统一遍历执行。
+   *  此前三浮层（卡片搜索/PNG 菜单/表格选择器）的清理靠 unmount 里手写对称段，新增浮层
+   *  忘写就漏清理（审计 P1-3 就是这么漏的）。注册后新增浮层只要在创建处 register 一次。 */
+  _registerOverlay(name, destroy) {
+    if (!this._overlays) this._overlays = new Map();
+    this._overlays.set(name, destroy);
+  },
+
+  /** 销毁全部已登记浮层（unmount 调用；幂等） */
+  _disposeOverlays() {
+    if (!this._overlays) return;
+    for (const fn of this._overlays.values()) { try { fn(); } catch (_) { /* 单个失败不阻断其余 */ } }
+    this._overlays.clear();
+  },
+
+  /** 【P3】删除组后清掉该组的排序与自选色残档（_docGroupOrder/_docGroupColors 原样写回会
+   *  无限残留——无功能后果但持久化数据慢性增长）。市场系列的 _collapsed 残档无挂载入口，
+   *  不在此处处理。 */
+  _pruneDocGroupMeta(kind, id) {
+    let changed = false;
+    if (this._docGroupOrder && Array.isArray(this._docGroupOrder[kind])) {
+      const next = this._docGroupOrder[kind].filter((x) => x !== id);
+      if (next.length !== this._docGroupOrder[kind].length) { this._docGroupOrder[kind] = next; changed = true; }
+    }
+    if (this._docGroupColors && this._docGroupColors[kind] && this._docGroupColors[kind][id]) {
+      delete this._docGroupColors[kind][id];
+      changed = true;
+    }
+    if (changed) {
+      try {
+        const sm = (typeof window !== 'undefined') ? window.storageManager : null;
+        if (sm && typeof sm.putSetting === 'function') {
+          sm.putSetting('typewriter:docGroupOrder', this._docGroupOrder || {});
+          sm.putSetting('typewriter:docGroupColors', this._docGroupColors || {});
+        }
+      } catch (_) { /* 持久化失败不影响主流程 */ }
+    }
   },
 
   _persistDocGroupOrder() {
@@ -3461,6 +3811,9 @@ export const TypewriterFeature = {
 
   /** 屏幕系统消息浮层（TRANSMITTING / FONT 反馈） */
   _showScreenMsg(text, duration = 1400) {
+    // 【P3】导出/同步/AI 细化等多 await 路径在收尾时调用，期间的关闭视图会让 _el 归零
+    // —— 与 _showSaveFailed 同口径加守卫，否则 unhandled TypeError（提示丢失、无数据损失）。
+    if (!this._el) return;
     const msg = this._el.querySelector('#twScreenMsg');
     msg.textContent = text;
     msg.classList.add('on');
@@ -5041,6 +5394,16 @@ export const TypewriterFeature = {
   // 会抢走画布焦点 —— 用户点的是缩放条上的放大镜，弹窗却跑到别处，交互割裂。
   // 匹配算法见 utils/cardSearch.js（同步、零依赖），只做跳转不做替换。
   _ensureCardSearch() {
+    // 【P1-3 自愈】旧元素已脱离 DOM（跨重挂载，unmount 只清 _el 不清本浮层）：
+    // 若直接返回旧元素，功能永久不可见不可用，且 document 捕获监听随之残留。
+    // 先摘旧监听再走正常创建路径（与 _tip/_editToolsBar 的 isConnected 自愈同范式）。
+    if (this._cardSearchEl && !this._cardSearchEl.isConnected) {
+      if (this._cardSearchDocOff) {
+        document.removeEventListener('pointerdown', this._cardSearchDocOff, true);
+        this._cardSearchDocOff = null;
+      }
+      this._cardSearchEl = null;
+    }
     if (this._cardSearchEl) return this._cardSearchEl;
     if (!this._el) return null;
     if (typeof getComputedStyle === 'function' && getComputedStyle(this._el).position === 'static') {
@@ -5063,8 +5426,19 @@ export const TypewriterFeature = {
     box.appendChild(list);
     // 浮层内交互不冒泡到画布：否则点结果会同时触发平移/取消选中
     box.addEventListener('pointerdown', (e) => e.stopPropagation());
-    input.addEventListener('input', () => this._renderCardSearch(input.value));
+    // 100ms 防抖：NOTE_CAP 不设限后卡片可达数百上千，逐键同步全量 fuzzyScore
+    // （1000 卡 × 750 字约 17ms 冷启）会吃满 60fps 帧预算；首屏由 _openCardSearch 即时给前 10 卡
+    input.addEventListener('input', () => {
+      if (this._cardSearchTimer) clearTimeout(this._cardSearchTimer);
+      this._cardSearchTimer = setTimeout(() => {
+        this._cardSearchTimer = 0;
+        if (!this._cardSearchEl || this._cardSearchEl.hidden) return;
+        this._renderCardSearch(input.value);
+      }, 100);
+    });
     input.addEventListener('keydown', (e) => {
+      // 浮层内按键不漏给画布全局快捷键（与 SearchBar 统一口径）
+      e.stopPropagation();
       if (e.key === 'Escape') { e.preventDefault(); this._closeCardSearch(); return; }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
@@ -5084,6 +5458,14 @@ export const TypewriterFeature = {
     });
     this._el.appendChild(box);
     this._cardSearchEl = box;
+    // 【机制】登记到浮层注册表：unmount 时摘 document 监听 + 置空（替代手写清理段）
+    if (typeof this._registerOverlay === 'function') {
+      this._registerOverlay('cardSearch', () => {
+        if (this._cardSearchTimer) { clearTimeout(this._cardSearchTimer); this._cardSearchTimer = 0; }
+        if (this._cardSearchDocOff) { document.removeEventListener('pointerdown', this._cardSearchDocOff, true); this._cardSearchDocOff = null; }
+        this._cardSearchEl = null;
+      });
+    }
     return box;
   },
 
@@ -5122,6 +5504,7 @@ export const TypewriterFeature = {
     if (!box) return;
     box.hidden = false;
     this._cardSearchActive = 0;
+    if (this._cardSearchTimer) { clearTimeout(this._cardSearchTimer); this._cardSearchTimer = 0; }
     const input = box.querySelector('.tw-card-search-input');
     if (input) input.value = '';
     this._renderCardSearch('');
@@ -5150,6 +5533,7 @@ export const TypewriterFeature = {
   _closeCardSearch() {
     const box = this._cardSearchEl;
     if (!box || box.hidden) return;
+    if (this._cardSearchTimer) { clearTimeout(this._cardSearchTimer); this._cardSearchTimer = 0; }
     box.hidden = true;
     const input = box.querySelector('.tw-card-search-input');
     if (input && typeof input.blur === 'function') input.blur();
@@ -6456,18 +6840,28 @@ export const TypewriterFeature = {
     const dy = haveBox ? (anchor.y + PASTE_NUDGE - (minY + maxY) / 2) : 0;
     const idMap = new Map();
     const created = [];
+    // 【P2】多卡粘贴批量收口：spawn 逐张 skipFlush（K 次同步写盘）+ skipWriteOrder
+    // （K 次 O(N log N) 全量排序/刷徽标），整批完成后各做一次 —— 与 _importDraft/
+    // _altDragClone 的批量口径一致。单张（+无贴纸）维持 spawn 内既有口径不变。
+    const batchCount = chunks.length + stickers.length;
+    const skipPerCard = batchCount > 1;
     chunks.forEach((c, i) => {
       const x = hasSrcPos(c) ? (c.x + dx) : (anchor.x + PASTE_NUDGE + i * 24);
       const y = hasSrcPos(c) ? (c.y + dy) : (anchor.y + PASTE_NUDGE + i * 24);
       const card = this._spawn(c.text, c.level, {
         font: c.font, paper: c.paper, fontScale: c.fontScale, rot: c.rot, zoom: c.zoom, paperW: c.paperW,
         inPlace: true, x, y,
+        skipFlush: skipPerCard, skipWriteOrder: skipPerCard,
       });
       if (card && card.classList) created.push(card);
       if (c.id && card && card.dataset && card.dataset.id) idMap.set(String(c.id), card.dataset.id);
     });
     if (stickers.length && typeof this._pasteStickersInPlace === 'function') {
       created.push(...this._pasteStickersInPlace(stickers, idMap, dx, dy));
+    }
+    if (skipPerCard) {
+      if (typeof this._refreshWriteOrder === 'function') this._refreshWriteOrder();
+      if (typeof this._flushSave === 'function') this._flushSave();
     }
     // 行业共识：粘贴即选中，便于立刻微调
     if (created.length) {
@@ -6598,7 +6992,13 @@ export const TypewriterFeature = {
     }
     if (!chunks.length) return false;
     e.preventDefault();
-    if (chunks.length === 1) this._spawn(chunks[0].text, chunks[0].level, { inPlace: true });
+    if (chunks.length === 1) {
+      // 【P2】写作档单卡粘贴此前不传落点 → 卡片落在世界原点 (0,0)，视野被 _ensureCardVisible
+      // 拽走、连按全部叠死在原点。与便签档多卡粘贴同口径：以粘贴锚点（最后指针/视口中心）
+      // + 小幅偏移落卡。
+      const anchor = (typeof this._pasteAnchor === 'function') ? this._pasteAnchor() : { x: 0, y: 0 };
+      this._spawn(chunks[0].text, chunks[0].level, { inPlace: true, x: anchor.x + 16, y: anchor.y + 16 });
+    }
     else this._importDraft(chunks);
     this._showScreenMsg('已粘贴 ' + chunks.length + ' 张卡片', 1600);
     return true;

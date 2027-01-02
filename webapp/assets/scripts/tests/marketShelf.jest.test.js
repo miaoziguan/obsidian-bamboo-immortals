@@ -252,20 +252,20 @@ describe('下挂横向货架：两视图共享交互', () => {
     } finally { cleanup(); }
   });
 
-  test('横版搜索按需展开 ⌕：平时收起、点开替换 chips、Esc/再点收回并清空', () => {
+  test('统一搜索表达：点头部 ⌕ 在下方展开搜索条，Esc/再点收回并清空', () => {
     jest.useFakeTimers();
     const { mm, cleanup } = setup();
     try {
       mm.toggle();
       mm._renderMarketBody(MATERIALS);
-      const left = mm._shelf.querySelector('.bm-market-shelf-left');
+      const bar = mm._shelf.querySelector('.bm-market-searchbar');
       const btn = mm._shelf.querySelector('.bm-market-search-toggle');
       const input = mm._shelf.querySelector('.bm-market-search');
-      expect(left.classList.contains('is-searching')).toBe(false);
+      expect(bar.hidden).toBe(true);
       expect(btn.getAttribute('aria-expanded')).toBe('false');
 
       btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      expect(left.classList.contains('is-searching')).toBe(true);
+      expect(bar.hidden).toBe(false);
       expect(btn.getAttribute('aria-expanded')).toBe('true');
       expect(document.activeElement).toBe(input);
 
@@ -275,14 +275,93 @@ describe('下挂横向货架：两视图共享交互', () => {
       expect(mm._shelfBodyEl.querySelectorAll('.market-card')).toHaveLength(2);
 
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-      expect(left.classList.contains('is-searching')).toBe(false);
+      expect(bar.hidden).toBe(true);
       expect(mm._query).toBe('');
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));   // 再点 ⌕ 展开
+      expect(bar.hidden).toBe(false);
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));   // 再点 ⌕ 收回
+      expect(bar.hidden).toBe(true);
       expect(input.value).toBe('');
 
-      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      expect(left.classList.contains('is-searching')).toBe(true);
-      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      expect(left.classList.contains('is-searching')).toBe(false);
+    } finally { jest.useRealTimers(); cleanup(); }
+  });
+
+  test('搜索输入期 0ms 即时刷新结果数，120ms 后整屏重绘；过滤只算一次不重复', () => {
+    jest.useFakeTimers();
+    const { mm, cleanup } = setup();
+    try {
+      mm.toggle();
+      const filterSpy = jest.spyOn(mm, '_filterMaterials');
+      mm._renderMarketBody(MATERIALS);
+      expect(filterSpy).toHaveBeenCalledTimes(1);
+      filterSpy.mockClear();
+      mm._shelf.querySelector('.bm-market-search-toggle').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      const input = mm._shelf.querySelector('.bm-market-search');
+      input.value = 'miaozi';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(mm._shelf.querySelector('.bm-market-result-count').textContent).toBe('找到 2 个');
+      expect(mm._drawer.querySelector('.bm-market-result-count').textContent).toBe('找到 2 个');
+      expect(mm._shelfBodyEl.querySelectorAll('.market-card')).toHaveLength(3);   // DOM 未提前重绘
+      expect(filterSpy).toHaveBeenCalledTimes(1);                                // 仅即时计数
+      jest.advanceTimersByTime(130);
+      expect(mm._shelfBodyEl.querySelectorAll('.market-card')).toHaveLength(2);
+      expect(filterSpy).toHaveBeenCalledTimes(2);                                // + 完整重绘一次
+    } finally { jest.useRealTimers(); cleanup(); }
+  });
+
+  test('空查询开关 ⌕ 只切过渡态，不做整屏重绘（避免开关瞬间掉帧）', () => {
+    const { mm, cleanup } = setup();
+    try {
+      mm.toggle();
+      mm._renderMarketBody(MATERIALS);
+      const renderSpy = jest.spyOn(mm, '_renderMarketBody');
+      const btn = mm._shelf.querySelector('.bm-market-search-toggle');
+      const bar = mm._shelf.querySelector('.bm-market-searchbar');
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));   // 展开
+      expect(bar.hidden).toBe(false);
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));   // 收起：commit('')
+      expect(bar.hidden).toBe(true);
+      expect(renderSpy).not.toHaveBeenCalled();
+    } finally { cleanup(); }
+  });
+
+  test('搜索空态同步折叠按钮与货架滑轨；_clearSearch 同时撤掉 is-search-bar-open', () => {
+    const { mm, cleanup } = setup();
+    try {
+      mm.toggle();
+      mm._renderMarketBody(MATERIALS);
+      mm._shelf.querySelector('.bm-market-search-toggle').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      expect(mm._shelf.classList.contains('is-search-bar-open')).toBe(true);
+      const scrubSpy = jest.spyOn(mm, '_scheduleShelfScrubber');
+      mm._query = '不存在的素材';
+      mm._renderMarketBody(mm._allMaterials);
+      expect(scrubSpy).toHaveBeenCalled();
+      expect(mm._shelf.querySelector('.bm-market-collapse-all').disabled).toBe(true);
+      mm._syncShelfScrubber();
+      expect(mm._shelfScrubEl.classList.contains('is-idle')).toBe(true);
+      mm._clearSearch();
+      expect(mm._shelf.classList.contains('is-search-bar-open')).toBe(false);
+      expect(mm._shelf.querySelector('.bm-market-searchbar').hidden).toBe(true);
+      expect(mm._shelf.querySelector('.bm-market-collapse-all').disabled).toBe(false);
+    } finally { cleanup(); }
+  });
+
+  test('两视图独立搜索防抖，切视图后查询词与输入框双向同步不打架', () => {
+    jest.useFakeTimers();
+    const { mm, cleanup } = setup();
+    try {
+      mm.toggle();
+      mm._renderMarketBody(MATERIALS);
+      mm._shelf.querySelector('.bm-market-search-toggle').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      const shelfInput = mm._shelf.querySelector('.bm-market-search');
+      shelfInput.value = 'miaozi';
+      shelfInput.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(mm._shelfSearchTimer).toBeTruthy();
+      mm.setView('drawer');
+      jest.advanceTimersByTime(130);
+      expect(mm._query).toBe('miaozi');
+      expect(mm._drawer.querySelector('.bm-market-search').value).toBe('miaozi');
+      expect(mm._drawer.querySelector('.bm-market-result-count').textContent).toBe('找到 2 个');
     } finally { jest.useRealTimers(); cleanup(); }
   });
 
@@ -494,43 +573,39 @@ describe('下挂横向货架：CSS 锚定与横向轨道契约', () => {
     expect(ruleOf('.bm-market-shelf.is-open')).toMatch(/display:\s*flex/);
   });
 
-  test('头部与文件画廊同用工具栏胶囊体系：右侧胶囊、左侧筛选为独立小胶囊按钮、不与搜索混装', () => {
+  test('头部左右两侧同为 36px 毛玻璃胶囊；内部筛选 chip / ⌕ 与工具栏按钮同 24px 方钮', () => {
     expect(ruleOf('.bm-market-shelf .bm-market-head')).toMatch(/justify-content:\s*space-between/);
     expect(css).toMatch(/\.tw-doc-gallery \.tw-doc-gallery-head,\s*\.bm-market-shelf \.bm-market-head,\s*\.bm-market-drawer \.bm-market-head\s*\{[^}]*min-height:\s*62px[^}]*padding:\s*14px var\(--space-10\)/);
-    // 左侧容器不再是胶囊（筛选与搜索各自独立）
-    expect(ruleOf('.bm-market-shelf-left')).not.toMatch(/background:\s*var\(--card-bg\)/);
-    expect(ruleOf('.bm-market-shelf-left')).not.toMatch(/backdrop-filter/);
-    // 右侧工具胶囊仍保留毛玻璃材质
-    expect(css).toMatch(/\.tw-doc-gallery-title,\s*\.tw-doc-gallery-tools,\s*\.bm-market-shelf-right,\s*\.bm-market-drawer-tools\s*\{[^}]*height:\s*36px[^}]*border-radius:\s*var\(--radius-pill\)[^}]*background:\s*var\(--card-bg\)[^}]*backdrop-filter:\s*blur\(6px\)/);
-    // 每枚筛选 chip 自带小胶囊（独立按钮），且压过通用 24px 方钮规则
+    // 左右胶囊共享同一套 36px 毛玻璃材质
+    expect(css).toMatch(/\.tw-doc-gallery-title,\s*\.tw-doc-gallery-tools,\s*\.bm-market-shelf-left,\s*\.bm-market-shelf-right,\s*\.bm-market-drawer-tools\s*\{[^}]*height:\s*36px[^}]*border-radius:\s*var\(--radius-pill\)[^}]*background:\s*var\(--card-bg\)[^}]*backdrop-filter:\s*blur\(6px\)/);
+    // 每枚筛选 chip 与工具栏按钮同款：24px 高、6px 圆角、透明底（激活只染主题色）
     const chipRule = `.bm-market-shelf .bm-market-head .bm-market-filterbar .bm-market-chip`;
-    expect(ruleOf(chipRule)).toMatch(/border-radius:\s*var\(--radius-pill\)/);
-    expect(ruleOf(chipRule)).toMatch(/background:\s*var\(--card-bg\)/);
-    expect(ruleOf(chipRule)).toMatch(/height:\s*30px/);
+    expect(ruleOf(chipRule)).toMatch(/border-radius:\s*var\(--radius-2xs\)/);
+    expect(ruleOf(chipRule)).toMatch(/background:\s*transparent/);
+    expect(ruleOf(chipRule)).toMatch(/height:\s*24px/);
     expect(css).toMatch(/\.bm-market-shelf \.bm-market-filterbar \.bm-market-filters\s*\{[^}]*background:\s*transparent/);
     // 激活态照搬工具栏：只染主题色，不填底不改描边
     expect(ruleOf(chipRule + '.is-active')).toMatch(/color:\s*rgb\(var\(--primary-rgb\)\)/);
-    expect(ruleOf(chipRule + '.is-active')).toMatch(/background:\s*var\(--card-bg\)/);
-    expect(ruleOf(chipRule + '.is-active')).toMatch(/border-color:\s*var\(--border-light\)/);
+    expect(ruleOf(chipRule + '.is-active')).toMatch(/background:\s*transparent/);
+    expect(ruleOf(chipRule + '.is-active')).toMatch(/border-color:\s*transparent/);
     const toggleRule = '.bm-market-shelf .bm-market-head .bm-market-search-toggle';
-    expect(ruleOf(toggleRule)).toMatch(/border-radius:\s*var\(--radius-pill\)/);
-    expect(ruleOf(toggleRule)).toMatch(/background:\s*var\(--card-bg\)/);
-    // 搜索键用画布同款 18px 描边放大镜 SVG；展开态与筛选 chip/工具栏同一套毛玻璃胶囊语言
-    expect(ruleOf(toggleRule + ' svg')).toMatch(/width:\s*18px/);
-    expect(css).toMatch(/\.bm-market-shelf-left\.is-searching \.bm-market-searchbar\s*\{[^}]*border-radius:\s*var\(--radius-pill\)[^}]*background:\s*var\(--card-bg\)[^}]*border:\s*1px solid var\(--border-light\)[^}]*box-shadow:\s*var\(--shadow-card\)[^}]*backdrop-filter:\s*blur\(6px\)/);
+    expect(ruleOf(toggleRule)).toMatch(/border-radius:\s*var\(--radius-2xs\)/);
+    expect(ruleOf(toggleRule)).toMatch(/background:\s*transparent/);
+    // 搜索键与工具栏按钮同款 24px 透明方钮 + 16px 描边放大镜
+    expect(ruleOf(toggleRule + ' svg')).toMatch(/width:\s*16px/);
+    expect(css).toMatch(/\.bm-market-searchbar\[hidden\] \{ display: none; \}/);
     expect(ruleOf('.bm-market-chip')).toMatch(/white-space:\s*nowrap/);
     expect(ruleOf('.bm-market-chip')).toMatch(/flex:\s*0 0 auto/);
     expect(ruleOf('.bm-market-shelf .bm-market-filterbar')).toMatch(/scrollbar-width:\s*none/);
-    expect(css).toMatch(/\.bm-market-shelf \.bm-market-searchbar,\s*\.bm-market-shelf \.bm-market-result-count\s*\{\s*display:\s*none/);
+    expect(css).toMatch(/\.bm-market-searchbar\[hidden\] \{ display: none; \}/);
     expect(ruleOf('.bm-market-shelf .bm-market-search:focus-visible')).toMatch(/box-shadow:\s*none/);
     // 画布命中隔离已撤（会连累画布无法操作）
     expect(css).not.toContain('tw-market-shelf-open');
     expect(css).toMatch(/\.bm-market-search::-webkit-search-cancel-button\s*\{[^}]*-webkit-appearance:\s*none/);
     // 输入框必须压过全局触控热区地板（min-height: var(--touch-target)=44px），否则撑破 30px 胶囊
-    expect(ruleOf('.bm-market-shelf .bm-market-searchbar .bm-market-search')).toMatch(/min-height:\s*0/);
-    expect(ruleOf('.bm-market-shelf .bm-market-searchbar .bm-market-search')).toMatch(/min-width:\s*0/);
-    expect(css).toMatch(/\.bm-market-shelf-left\.is-searching \.bm-market-searchbar\s*\{\s*display:\s*flex/);
-    expect(css).toMatch(/\.bm-market-shelf-left\.is-searching \.bm-market-filterbar\s*\{\s*display:\s*none/);
+    expect(ruleOf('.bm-market-search')).toMatch(/min-height:\s*0/);   // 通用搜索条输入框压过全局触控地板
+    expect(ruleOf('.bm-market-search')).toMatch(/min-width:\s*0/);
+    expect(css).toMatch(/\.bm-market-searchbar\[hidden\] \{ display: none; \}/);   // 下方搜索条默认收起
   });
 
   test('扁平单排无滚动条、滑杆翻动、竖排标题 + 隐藏作者 + 20px 小按钮', () => {
@@ -574,6 +649,7 @@ describe('下挂横向货架：CSS 锚定与横向轨道契约', () => {
     // 货架隐藏整列名称（预览已直观），系列名仍由 .bm-shelf-series 竖排保留
     expect(ruleOf('.bm-market-shelf .bm-market-body .market-card-main')).toMatch(/display:\s*none/);
     expect(ruleOf('.bm-market-shelf .bm-market-body .market-btn')).toMatch(/width:\s*20px/);
+    expect(ruleOf('.bm-market-shelf .bm-market-body .market-btn')).toMatch(/border-radius:\s*var\(--radius-pill\)/);
     // 操作钮常驻卡片右下角（流内、贴底；名称列已隐藏，不再绝对定位）
     const acts = ruleOf('.bm-market-shelf .bm-market-body .market-card-actions');
     expect(acts).toMatch(/position:\s*static/);
@@ -686,7 +762,7 @@ describe('横向货架：系列名点击折叠', () => {
     } finally { cleanup(); }
   });
 
-  test('搜索 / 形态筛选时临时忽略折叠且标签只读，清除筛选后恢复原折叠态', () => {
+  test('搜索 / 形态筛选与折叠完全解耦：筛选态下折叠照常生效、抽屉与货架同步、清除筛选后保留', () => {
     const { mm, cleanup } = setup();
     try {
       mm._renderMarketBody(MATERIALS);
@@ -696,11 +772,23 @@ describe('横向货架：系列名点击折叠', () => {
       mm._query = '梦珑';
       mm._renderMarketBody(mm._allMaterials);
       const tag = mm._shelfTrackEl.querySelector('.bm-shelf-series[data-series="竹"]');
+      expect(tag.getAttribute('aria-expanded')).toBe('false');
+      expect(tag.hasAttribute('aria-disabled')).toBe(false);
+      expect(visibleCards(mm._shelfTrackEl)).toHaveLength(0);
+
+      // 筛选态下点按仍可切换折叠，并镜像到竖抽屉
+      click(tag);
+      expect(mm._collapsed['竹']).toBe(false);
       expect(tag.getAttribute('aria-expanded')).toBe('true');
-      expect(tag.getAttribute('aria-disabled')).toBe('true');
       expect(visibleCards(mm._shelfTrackEl).map((c) => c.getAttribute('data-id'))).toEqual(['a']);
-      click(tag);                                        // 筛选态点按不改折叠习惯
+      const drawerGroup = Array.from(mm._bodyEl.querySelectorAll('.bm-market-group'))
+        .find((g) => g.getAttribute('data-series') === '竹');
+      expect(drawerGroup.classList.contains('is-collapsed')).toBe(false);
+
+      // 竖抽屉组头点击同样同步到货架（修复两视图分叉）
+      click(drawerGroup.querySelector('.bm-market-group-head'));
       expect(mm._collapsed['竹']).toBe(true);
+      expect(mm._shelfTrackEl.querySelector('.bm-shelf-series[data-series="竹"]').getAttribute('aria-expanded')).toBe('false');
 
       mm._query = '';
       mm._renderMarketBody(mm._allMaterials);
@@ -820,21 +908,25 @@ describe('横向 / 竖向素材市场：一键展开与折叠全部系列', () =
     } finally { cleanup(); }
   });
 
-  test('搜索 / 形态筛选态下一键按钮禁用并给提示，清除筛选后恢复可用', () => {
+  test('搜索 / 形态筛选态下一键展开/折叠仍可用，清除筛选后折叠态保留', () => {
     const { mm, cleanup } = setup();
     try {
       mm._renderMarketBody(MATERIALS);
       const btn = mm._shelf.querySelector('.bm-market-collapse-all');
       mm._query = '梦珑';
       mm._renderMarketBody(mm._allMaterials);
-      expect(btn.disabled).toBe(true);
-      expect(btn.getAttribute('title')).toMatch(/清除筛选/);
-      click(btn);
+      expect(btn.disabled).toBe(false);
+      click(btn);                                       // 筛选态下全部折叠
+      expect(Object.keys(mm._collapsed).length).toBeGreaterThan(0);
+      expect(btn.getAttribute('aria-label')).toBe('展开全部系列');
+      expect(visibleCards(mm._shelfTrackEl)).toHaveLength(0);
+      click(btn);                                       // 筛选态下全部展开
       expect(mm._collapsed).toEqual({});
+      expect(btn.getAttribute('aria-label')).toBe('折叠全部系列');
       mm._query = '';
       mm._renderMarketBody(mm._allMaterials);
       expect(btn.disabled).toBe(false);
-      expect(btn.getAttribute('aria-label')).toBe('折叠全部系列');
+      expect(visibleCards(mm._shelfTrackEl)).toHaveLength(3);
     } finally { cleanup(); }
   });
 
@@ -844,4 +936,112 @@ describe('横向 / 竖向素材市场：一键展开与折叠全部系列', () =
     expect(css).toMatch(/\.bm-market-collapse-all\.is-all-collapsed svg\s*\{[^}]*transform:\s*rotate\(90deg\)/);
     expect(css).toMatch(/\.bm-market-collapse-all:disabled\s*\{[^}]*opacity:\s*\.35/);
   });
+});
+
+// ── 货架滚轮：垂直滚轮转横向滚动 ──────────────────────────────────────────
+// 此前货架 wheel 只 stopPropagation（防冒泡到画布）——鼠标垂直滚轮在货架上是死区
+// （触控板横滑原生可用、鼠标滚轮无反应）。现 deltaY 转 track.scrollLeft；筛选条放行原生；
+// 触控板横滑（deltaX 主导）不拦截保留惯性；滚轮永不平移画布（stopPropagation 保持）。
+describe('下挂横向货架：悬停滚轮滚动', () => {
+  function mockTrackBox(track) {
+    Object.defineProperty(track, 'scrollWidth', { configurable: true, get: () => 1000 });
+    Object.defineProperty(track, 'clientWidth', { configurable: true, get: () => 300 });
+  }
+  function wheelOn(el, init) {
+    const ev = new window.WheelEvent('wheel', Object.assign({ bubbles: true, cancelable: true, deltaY: 0, deltaX: 0 }, init));
+    el.dispatchEvent(ev);
+    return ev;
+  }
+
+  test('垂直滚轮 → 转横向 scrollLeft（含行模式 deltaMode=1 换算），且不平移画布', () => {
+    const { mm, cleanup } = setup();
+    try {
+      mm._ensureShelf();
+      mockTrackBox(mm._shelfTrackEl);
+      const canvasWheel = jest.fn();
+      window.addEventListener('wheel', canvasWheel);
+      try {
+        const ev = wheelOn(mm._shelfTrackEl, { deltaY: 120 });
+        expect(mm._shelfTrackEl.scrollLeft).toBe(120);
+        expect(ev.defaultPrevented).toBe(true);
+        // 行模式（Firefox）：deltaY=3 行 → 3×32=96
+        wheelOn(mm._shelfTrackEl, { deltaY: 3, deltaMode: 1 });
+        expect(mm._shelfTrackEl.scrollLeft).toBe(120 + 96);
+        // 货架 stopPropagation 保持：滚轮不冒泡到 window（画布滚轮监听收不到）
+        expect(canvasWheel).not.toHaveBeenCalled();
+      } finally { window.removeEventListener('wheel', canvasWheel); }
+    } finally { cleanup(); }
+  });
+
+  test('筛选条/输入框内滚轮放行原生（不转 scrollLeft）；触控板横滑（deltaX 主导）不拦截', () => {
+    const { mm, cleanup } = setup();
+    try {
+      mm._ensureShelf();
+      mockTrackBox(mm._shelfTrackEl);
+      const filterbar = mm._shelf.querySelector('.bm-market-filterbar');
+      expect(filterbar).not.toBeNull();
+      const inFilter = wheelOn(filterbar, { deltaY: 120 });
+      expect(mm._shelfTrackEl.scrollLeft).toBe(0);           // 筛选条内不转轨道
+      expect(inFilter.defaultPrevented).toBe(false);          // 放行给筛选条自己
+      // 触控板横滑：deltaX 主导 → 不拦截（保留原生惯性滚动）
+      const track = wheelOn(mm._shelfTrackEl, { deltaX: 40, deltaY: 2 });
+      expect(track.defaultPrevented).toBe(false);
+      expect(mm._shelfTrackEl.scrollLeft).toBe(0);           // 交给原生横滚
+    } finally { cleanup(); }
+  });
+});
+
+test('CSS 契约：搜索框聚焦不套激活框（文件组与素材市场两处搜索框共用高特异性压制）', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const css = fs.readFileSync(path.join(__dirname, '..', '..', 'styles', 'notes.css'), 'utf8');
+  // 双类 + 双伪类覆盖 :focus / :focus-visible，压过 base.css 全局 --focus-ring 与暗色绿描边
+  expect(css).toMatch(/\.bm-market-searchbar \.bm-market-search:focus-visible/);
+  expect(css).toMatch(/\.bm-market-shelf \.bm-market-search:focus-visible/);
+  expect(css).toMatch(/:host\(\.dark\) \.bm-market-searchbar \.bm-market-search:focus-visible/);
+  const tail = css.slice(css.lastIndexOf('.bm-market-searchbar .bm-market-search:focus'));
+  expect(tail).toMatch(/outline: none;\s*box-shadow: none;\s*border: 0;\s*border-color: transparent;/);
+  expect(tail).not.toMatch(/!important/);   // importantAudit 0 条门禁
+  // 暗色原绿描边已撤除（改成 transparent）
+  expect(css).not.toMatch(/:host\(\.dark\) \.bm-market-search:focus \{ border-color: #a8c497/);
+});
+
+test('CSS 契约：横货架与文件画廊搜索条在头部下方独立展开，默认 hidden', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const css = fs.readFileSync(path.join(__dirname, '..', '..', 'styles', 'notes.css'), 'utf8');
+  expect(css).toMatch(/\.bm-market-searchbar\[hidden\] \{ display: none; \}/);
+  expect(css).not.toMatch(/\.is-searching \.bm-market-searchbar/);
+  expect(css).not.toMatch(/\.is-searching \.bm-market-search-toggle \{ display: none/);
+  expect(css).toMatch(/\.bm-market-head \.bm-market-search-toggle\[aria-expanded="true"\],\s*\.tw-doc-gallery-head \.bm-market-search-toggle\[aria-expanded="true"\] \{ color: rgb\(var\(--primary-rgb\)\); \}/);
+  expect(css).toMatch(/\.tw-doc-gallery-head \.bm-market-search-toggle \{[\s\S]{0,220}width: 24px; height: 24px;/);
+});
+
+test('CSS 契约：横版货架左侧与右侧工具栏同为 36px 毛玻璃胶囊，内部控件同 24px 方钮', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const css = fs.readFileSync(path.join(__dirname, '..', '..', 'styles', 'notes.css'), 'utf8');
+  expect(css).toMatch(/\.bm-market-shelf-left,\s*\.bm-market-shelf-right,[\s\S]{0,200}height: 36px/);
+  expect(css).toMatch(/\.bm-market-shelf \.bm-market-head \.bm-market-filterbar \.bm-market-chip \{[\s\S]{0,260}height: 24px; min-height: 24px;[\s\S]{0,260}border-radius: var\(--radius-2xs\);/);
+  expect(css).toMatch(/\.bm-market-shelf \.bm-market-head \.bm-market-search-toggle \{[\s\S]{0,220}width: 24px; height: 24px;/);
+});
+
+test('CSS 契约：横货架 ⌕ 开关走 200ms 协同过渡，不再 display:none 瞬跳', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const css = fs.readFileSync(path.join(__dirname, '..', '..', 'styles', 'notes.css'), 'utf8');
+  expect(css).toMatch(/\.bm-market-shelf \{[\s\S]{0,300}transition: height var\(--duration-fast\)/);
+  expect(css).toMatch(/\.bm-market-shelf \.bm-market-searchbar \{[\s\S]{0,400}max-height: 32px;[\s\S]{0,400}transition: max-height var\(--duration-fast\)/);
+  expect(css).toMatch(/\.bm-market-shelf \.bm-market-searchbar\[hidden\] \{[\s\S]{0,160}display: flex;[\s\S]{0,200}max-height: 0;/);
+  expect(css).toMatch(/visibility 0s linear var\(--duration-fast\)/);
+});
+
+test('CSS 契约：横版货架搜索条流内占位，展开时整行增高而非压矮轨道', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const css = fs.readFileSync(path.join(__dirname, '..', '..', 'styles', 'notes.css'), 'utf8');
+  expect(css).toMatch(/\.bm-market-shelf\s*\{[\s\S]{0,300}height: 196px;/);   // 固定高度
+  expect(css).toMatch(/\.bm-market-shelf\.is-search-bar-open \{ height: calc\(196px \+ 32px - var\(--space-8\)\); \}/);
+  // 头行与搜索条间距收紧：负上边距抵消 head 下半 padding（22px → 6px）
+  expect(css).toMatch(/\.bm-market-searchbar \{[\s\S]{0,400}margin: calc\(-1 \* var\(--space-8\)\) var\(--space-10\) 0;/);
 });

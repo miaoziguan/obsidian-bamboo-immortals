@@ -43,15 +43,31 @@ afterEach(() => {
 });
 
 describe('P3-#1 单卡删除：可撤销 + 刷新浮动条计数', () => {
-  test('_removeNoteById 被调用，且先留撤销快照、后刷新计数', () => {
+  test('单删/批删统一入口 deleteSelected 外层 push 一次；removeCard 内层不再 push（P2 修批量撤销裂步）', () => {
     const undoStack = { push: jest.fn() };
-    const ctrl = { _undoStack: undoStack, _removeNoteById: jest.fn(), _updateSelBar: jest.fn() };
+    const ctrl = {
+      _undoStack: undoStack,
+      _removeNoteById: jest.fn(),
+      _updateSelBar: jest.fn(),
+      _selected: new Set(),
+      _clearSelection: jest.fn(),
+      _flushSave: jest.fn(),
+      _scheduleSave: jest.fn(),
+      _materialMarket: null,
+      _removeCard: (card) => CardInteractions.removeCard({ state: {}, ctrl }, card),
+    };
     const card = document.createElement('div');
     card.dataset.id = 'n1';
+    // removeCard 是 deleteSelected 的内层原语：撤销快照只留外层一处
+    //（此前内层逐卡 push，批量删 N 张裂成 N 步「删到一半」的中间态并冲掉 20 步栈旧历史）
     CardInteractions.removeCard({ state: {}, ctrl }, card);
-    expect(undoStack.push).toHaveBeenCalledTimes(1);          // 删除可撤销
+    expect(undoStack.push).not.toHaveBeenCalled();
     expect(ctrl._removeNoteById).toHaveBeenCalledWith('n1');   // 真正删卡
     expect(ctrl._updateSelBar).toHaveBeenCalledTimes(1);       // 删后刷新浮动条
+
+    ctrl._selected.add(card);
+    CardInteractions.deleteSelected({ state: {}, ctrl });
+    expect(undoStack.push).toHaveBeenCalledTimes(1);           // 统一入口：整批（含单张）一次快照
   });
 });
 
@@ -1725,4 +1741,65 @@ test('recenterNotes 以窗口几何中心为基准（扣除画布在层根内的
   // 内容包围盒中心 (200,150) 映射到层根坐标 = 窗口几何中心 (500,450)
   expect(canvas.offsetLeft + off.x + 200).toBe(root.clientWidth / 2);
   expect(canvas.offsetTop + off.y + 150).toBe(root.clientHeight / 2);
+});
+
+// ── P2 第一批：Escape 判浮层打开态 + 批量撤销只入栈一次 ─────────────────
+describe('P2 第一批：Escape/批量撤销', () => {
+  test('P2-A1：搜索浮层关闭后 Esc 恢复清选区（此前被「存在过」永久让位）', () => {
+    const canvas = document.createElement('div');
+    canvas.className = 'tw-canvas';
+    document.body.appendChild(canvas);
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 });
+    const card = document.createElement('div');
+    card.className = 'tw-card';
+    card.dataset.id = 'n1';
+    canvas.appendChild(card);
+    const ctrl = {
+      _canvas: canvas, _el: document.body, _mode: 'write',
+      _selected: new Set([card]),
+      _blurInput: jest.fn(),
+      _syncPaperGlowSelection: jest.fn(),
+      _updateSelBar: jest.fn(),
+      _clearSelection: jest.fn(),
+      _deleteSelected: jest.fn(),
+      _cardSearchEl: document.createElement('div'),
+    };
+    ctrl._canvas = canvas;
+    ctrl._cardSearchEl.hidden = true;   // 曾开过搜索：浮层元素保留但已关闭
+    global.CanvasKeys = { bind: () => () => {} };
+    CardInteractions.bindSelectionKeys({ state: {}, ctrl });
+
+    const ev = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    document.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(ctrl._clearSelection).toHaveBeenCalledTimes(1);   // 【关键】恢复清选区
+
+    ctrl._clearSelection.mockClear();
+    ctrl._cardSearchEl.hidden = false;   // 打开中
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(ctrl._clearSelection).not.toHaveBeenCalled();     // 打开中仍让位
+  });
+
+  test('P2-A2：批量删除只入栈一次（整批快照；removeCard 内层不再逐卡 push）', () => {
+    const cards = ['n1', 'n2'].map((id) => {
+      const c = document.createElement('div');
+      c.dataset.id = id;
+      return c;
+    });
+    const ctrl = {
+      _selected: new Set(cards),
+      _materialMarket: null,
+      _undoStack: { push: jest.fn(), reset: jest.fn() },
+      _removeNoteById: jest.fn(),
+      _updateSelBar: jest.fn(),
+      _clearSelection: jest.fn(),
+      _flushSave: jest.fn(),
+      _scheduleSave: jest.fn(),
+      // 走真实 removeCard：验证内层 push 已摘（此前 N 张 = N+1 次 push，撤销裂成 N 步）
+      _removeCard: (card) => CardInteractions.removeCard({ state: {}, ctrl }, card),
+    };
+    CardInteractions.deleteSelected({ state: {}, ctrl });
+    expect(ctrl._undoStack.push).toHaveBeenCalledTimes(1);   // 【关键】整批一次快照
+    expect(ctrl._removeNoteById).toHaveBeenCalledTimes(2);
+  });
 });

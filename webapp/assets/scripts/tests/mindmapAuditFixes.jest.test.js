@@ -241,3 +241,49 @@ describe('删除节点时清理 _nodeGeo（防只增不减）', () => {
     expect(f._nodeGeo.has('n3')).toBe(true);
   });
 });
+
+// ── P0：teardown 必须先中断进行中的节点拖拽 ────────────────────────────
+// 背景（全量审计 P0-1）：teardown 先清空 _nodes/_links 再由拖拽的 pointerup 收尾提交，
+// 若拖拽中宿主触发 teardown（关视图/重挂载），松手后 finishDrag 以空模型 _scheduleSave，
+// 400ms 后 _saveNow 以 {nodes:[],links:[]} 覆盖该组文件（守卫里 [] 为 truthy 放行）。
+// 修复三重防线：teardown 开头 _nodeDragCancel()（此刻模型未清，提交进正确数据）→
+// 清空清单补 _groupId=null（_saveNow 守卫拦截任何卸载后的挂起保存）。
+describe('teardown 中断进行中节点拖拽（P0：防空文档覆盖组文件）', () => {
+  function dragFixture() {
+    const MM = MindmapFeature;
+    MM._el = document.createElement('div');
+    MM._active = true;
+    MM._editId = null;
+    MM._noteCards = null;
+    MM._saveTimer = 0;
+    MM._undoStack = { reset: jest.fn(), push: () => {}, undo: () => false, redo: () => false };
+    MM._hand = null;
+    MM._nodes = [{ id: 'n1', text: 'x' }];
+    MM._groupId = 'g1';
+    return MM;
+  }
+
+  test('拖拽进行中 → teardown 先 _nodeDragCancel（模型清空之前），并清空 _groupId 拦后续落盘', () => {
+    const MM = dragFixture();
+    let nodesAtCancel = null;
+    const cancel = jest.fn(() => {
+      nodesAtCancel = MM._nodes.length;   // 记录 cancel 时模型是否仍在
+      MM._nodeDragCancel = null;          // 真实 cancel 的自我清空行为
+    });
+    MM._nodeDragCancel = cancel;
+
+    MM.teardown();
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(nodesAtCancel).toBe(1);        // 【关键】cancel 发生在 _nodes 清空之前 → 提交进正确数据
+    expect(MM._groupId).toBeNull();       // 【双保险】卸载后任何挂起保存都被 _saveNow 守卫拦下
+    expect(MM._nodes).toEqual([]);
+  });
+
+  test('没有拖拽进行中 → teardown 正常走完不抛，_groupId 同样清空', () => {
+    const MM = dragFixture();
+    MM._nodeDragCancel = null;
+    expect(() => MM.teardown()).not.toThrow();
+    expect(MM._groupId).toBeNull();
+  });
+});

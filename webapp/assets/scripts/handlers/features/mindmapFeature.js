@@ -1,4 +1,5 @@
 import { TypewriterStore } from '../../services/TypewriterStore.js';
+import { PointerSession } from '../../utils/pointerSession.js';
 import { MindmapDoc } from './mindmapDoc.js';
 import { MindmapLayout } from './mindmapLayout.js';
 import { MindmapExport } from './mindmapExport.js';
@@ -545,6 +546,8 @@ export const MindmapFeature = {
     box.addEventListener('pointerdown', (e) => e.stopPropagation());
     input.addEventListener('input', () => this._renderNodeSearch(input.value));
     input.addEventListener('keydown', (e) => {
+      // 浮层内按键不漏给画布全局快捷键（与便签卡片搜索 / SearchBar 统一口径）
+      e.stopPropagation();
       if (e.key === 'Escape') { e.preventDefault(); this._closeNodeSearch(); return; }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
@@ -696,7 +699,15 @@ export const MindmapFeature = {
       const el = this._els.get(id);
       if (el) {
         el.classList.add('is-search-hit');
-        setTimeout(() => el.classList.remove('is-search-hit'), 1600);
+        // 【P3】定时器挂到节点元素自身并先清旧的：1.6s 内节点被剔除入池、复用给别的子弹时，
+        // 复用方 _mountNode 会清掉残留 class，不会出现「复用后的别的节点亮一下」的错位高亮；
+        // 同一节点连续跳转时旧定时器也不叠加。
+        const prev = el._searchHitTimer;
+        if (prev) clearTimeout(prev);
+        el._searchHitTimer = setTimeout(() => {
+          el.classList.remove('is-search-hit');
+          el._searchHitTimer = null;
+        }, 1600);
         return;
       }
       if (tries > 0) setTimeout(() => mark(tries - 1), 60);
@@ -1863,7 +1874,7 @@ export const MindmapFeature = {
     // 复用回收池中的离屏节点：元素本体 + 连线锚点 + 监听都还在，省去 createElement/innerHTML/makeLinkable 的反复开销
     el = (this._nodePool && this._nodePool.length) ? this._nodePool.pop() : this._createNodeEl(n);
     el.dataset.id = n.id;
-    el.classList.remove('is-sel', 'is-multi-sel', 'is-editing', 'is-paper-lit', 'is-breathing', 'is-multi-active');
+    el.classList.remove('is-sel', 'is-multi-sel', 'is-editing', 'is-paper-lit', 'is-breathing', 'is-multi-active', 'is-search-hit');   // 【P3】复用前清残留搜索高亮
     el.removeAttribute('data-rot');
     this._els.set(n.id, el);
     this._nodeBox.appendChild(el);
@@ -1996,8 +2007,10 @@ export const MindmapFeature = {
     // 纯平移时，节点与连线在画布内的局部坐标完全不变（只有视口窗口在世界坐标里移动）；
     // 因此仅在挂载集变化时补测新节点 + 重画连线，避免每帧全量 _batchMeasure + render 拖慢跟手。
     const mount = (n) => {
-      const el = this._mountNode(n, true);
-      if (panning && el) this._nodeGeo.set(n.id, this._geoOf(el));
+      // 【P2·性能】panning 快路径不再逐节点「appendChild 后立即读 offset*」（K 个跨入节点
+      // = K 次强制重排，绕过 skipMeasure 的合帧设计）：几何统一由下方 _batchMeasure 一次
+      // 重排补齐（挂载集变化时才测，成本 1 次重排与可见数线性相关）。
+      this._mountNode(n, true);
       return true;
     };
     // 小图门控：节点少时不剔除，避免无谓的挂载/卸载抖动（仍走批量测量，统一路径）
@@ -2006,7 +2019,7 @@ export const MindmapFeature = {
       for (const n of this._nodes) if (!this._els.get(n.id)) changed = mount(n) || changed;
       this._visibleIds = null;
       if (!panning || changed) {
-        if (!panning) this._batchMeasure();
+        this._batchMeasure();   // 【P2】panning 且有新挂载时也要补测（mount 闭包已不再逐节点测）
         this._linkLayer.render();
         this._paintSelection();
       }
@@ -2018,8 +2031,9 @@ export const MindmapFeature = {
     let changed = false;
     vis.forEach((id) => { if (!this._els.get(id)) { const n = this._nodeById(id); if (n) changed = mount(n) || changed; } });
     pin.forEach((id) => { if (!vis.has(id) && !this._els.get(id)) { const n = this._nodeById(id); if (n) changed = mount(n) || changed; } });
-    // 非平移：批量测量所有已挂载节点一次性读几何（仅 1 次强制重排）
-    if (!panning) this._batchMeasure();
+    // 批量测量所有已挂载节点一次性读几何（仅 1 次强制重排）：非平移恒测；平移且有新挂载
+    // 时补测（mount 闭包已不再逐节点读 offset*，新节点的几何在此合帧补齐）
+    if (!panning || changed) this._batchMeasure();
     // 卸载：仅遍历「已挂载」集合（体积≈可见数，与总量 N 解耦），不在可见/选中集的一律卸载（skipGeo：几何已批量缓存，连线按缓存绘制）
     for (const id of this._els.keys()) {
       if (!vis.has(id) && !pin.has(id)) { this._unmountNode(id, true); changed = true; }
@@ -3045,20 +3059,33 @@ export const MindmapFeature = {
     }
     const lr = this._el.getBoundingClientRect();
     let ax = 0, ayTop = 0, ayBottom = 0;
+    // 【P2·性能】节点屏幕坐标改走 _nodeScreenRect 纯数学（_nodeGeo + view 推导，与备注卡
+    // / PNG 导出同口径，rot 外接框一致）：此前每帧对每颗选中节点各读一次 getBoundingClientRect
+    // —— transform 写后读 = 每帧强制同步布局，多选 50 颗时尤甚。拖拽中的节点带 _dragOffsets
+    // 位移（与连线 getGeom 拖动期口径一致）。层根 rect 保留 1 次读取（作定位基准）。
+    const dragOff = (id) => ((this._dragOffsets && this._dragOffsets.get(id)) || { dx: 0, dy: 0 });
     if (single) {
       const el = this._els.get(this._selId);
       if (!el) { tb.hidden = true; return; }
-      const r = el.getBoundingClientRect();
+      const o = dragOff(this._selId);
+      let r = this._nodeScreenRect(this._selId, o.dx, o.dy);
+      if (!r) r = el.getBoundingClientRect();   // 几何缓存缺失（未测/极端时序）：回退读 DOM rect
       ax = r.left - lr.left + r.width / 2;
       ayTop = r.top - lr.top;
-      ayBottom = r.bottom - lr.top;
+      ayBottom = r.top + r.height - lr.top;
     } else {
       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
       this._selSet.forEach((id) => {
-        const el = this._els.get(id); if (!el) return;
-        const r = el.getBoundingClientRect();
-        minX = Math.min(minX, r.left); maxX = Math.max(maxX, r.right);
-        minY = Math.min(minY, r.top); maxY = Math.max(maxY, r.bottom);
+        if (!this._els.get(id)) return;
+        const o = dragOff(id);
+        let r = this._nodeScreenRect(id, o.dx, o.dy);
+        if (!r) {
+          const el = this._els.get(id);
+          if (el && el.getBoundingClientRect) r = el.getBoundingClientRect();
+        }
+        if (!r) return;
+        minX = Math.min(minX, r.left); maxX = Math.max(maxX, r.left + r.width);
+        minY = Math.min(minY, r.top); maxY = Math.max(maxY, r.top + r.height);
       });
       if (minX === Infinity) { tb.hidden = true; return; }
       ax = (minX - lr.left + maxX - lr.left) / 2;
@@ -3244,19 +3271,20 @@ export const MindmapFeature = {
       m.style.width = w + 'px'; m.style.height = h + 'px';
       this._marqueeRect = { x, y, w, h };
     };
+    // 【机制】手势三通道由 PointerSession 统一收口：正常松手走 up（提交框选）；
+    // pointercancel 与外部 cancel()（双指捏合让位）走 abort（清矩形、绝不误选）。
     const up = () => {
-      document.removeEventListener('pointermove', move);
-      document.removeEventListener('pointerup', up);
-      this._marqueeMove = null;
-      this._marqueeUp = null;
+      this._marqueeHandle = null;
       if (this._marquee) { this._marquee.remove(); this._marquee = null; }
       this._selectInRect(this._marqueeRect || { x: sx0, y: sy0, w: 0, h: 0 }, additive);
       this._marqueeRect = null;
     };
-    this._marqueeMove = move;
-    this._marqueeUp = up;
-    document.addEventListener('pointermove', move);
-    document.addEventListener('pointerup', up);
+    const abort = () => {
+      this._marqueeHandle = null;
+      if (this._marquee) { this._marquee.remove(); this._marquee = null; }
+      this._marqueeRect = null;
+    };
+    this._marqueeHandle = PointerSession.start({ onMove: move, onUp: up, onCancel: abort });
     move(e);
   },
 
@@ -3264,10 +3292,8 @@ export const MindmapFeature = {
    *  此前 _cancelMarquee 未定义、typeof 守卫静默空转，导致捏合时框选不取消、松手误选一片。
    *  监听器引用保存在 _marqueeMove/_marqueeUp 上，以便精确移除（move/up 是闭包、无法按引用之外移除）。 */
   _cancelMarquee() {
-    if (this._marqueeMove) document.removeEventListener('pointermove', this._marqueeMove);
-    if (this._marqueeUp) document.removeEventListener('pointerup', this._marqueeUp);
-    this._marqueeMove = null;
-    this._marqueeUp = null;
+    // 【机制】句柄 cancel() 幂等：清理三通道监听并走 onCancel=abort（清矩形、不误选）
+    if (this._marqueeHandle) { this._marqueeHandle.cancel(); this._marqueeHandle = null; }
     if (this._marquee) { this._marquee.remove(); this._marquee = null; }
     this._marqueeRect = null;
   },
@@ -3521,6 +3547,28 @@ export const MindmapFeature = {
 
   /** 宿主重置（换页/重挂载）时清引用：下次 mount 会重新建层，避免指向已卸载的 DOM */
   teardown() {
+    // 【P0·防数据丢失】先中断进行中的节点拖拽：teardown 随后会清空 _nodes/_links，
+    // 若拖拽中的 pointerup 在卸载后才到达，finishDrag 会以空模型提交 _scheduleSave，
+    // 400ms 后 _saveNow 以 {nodes:[],links:[]} 覆盖该组文件（守卫里 [] 为 truthy 放行）。
+    // 此刻模型尚未清空 —— cancel 的「位置即数据」提交写进的是正确数据，挂起的
+    // _saveTimer 也由下方 clearTimeout 收走并 _saveNow 落盘，语义与「松手保存」一致。
+    if (typeof this._nodeDragCancel === 'function') {
+      try { this._nodeDragCancel(); } catch (_) { /* DOM 已异常则忽略，下方仍有守卫 */ }
+      this._nodeDragCancel = null;
+    }
+    // 【P2】三个浮层（节点搜索 / PNG 预览 / Mermaid 导入）的 document 捕获监听与引用：
+    // deactivate 只关了 PNG 预览，teardown（关视图）此前完全不清 —— 开过任一浮层后关闭
+    // 视图，捕获监听与旧层 DOM 子树滞留，每次「关→开视图」周期累积一份。浮层 DOM 挂在
+    // 本层内随层销毁，document 监听必须在此对称摘除。
+    const fpDoc = (this._el && this._el.ownerDocument) || document;
+    if (this._nodeSearchDocOff) { fpDoc.removeEventListener('pointerdown', this._nodeSearchDocOff, true); this._nodeSearchDocOff = null; }
+    this._nodeSearchEl = null;
+    if (this._pngPreviewOutside) { fpDoc.removeEventListener('pointerdown', this._pngPreviewOutside, true); this._pngPreviewOutside = null; }
+    if (this._pngPreviewKey) { fpDoc.removeEventListener('keydown', this._pngPreviewKey, true); this._pngPreviewKey = null; }
+    this._pngPreview = null;
+    if (this._mmImportOutside) { fpDoc.removeEventListener('pointerdown', this._mmImportOutside, true); this._mmImportOutside = null; }
+    if (this._mmImportKey) { fpDoc.removeEventListener('keydown', this._mmImportKey, true); this._mmImportKey = null; }
+    this._mmImport = null;
     // 【防丢数据】卸载前兜底：半截编辑先提交、防抖窗口内未落盘的改动立即写出。
     // 便签侧的 visibilitychange/pagehide 兜底对导图直接 return（PersistenceCoordinator.saveNow 里的
     // `ctrl._mode === 'mindmap'` 分支，注释为「导图档直接跳过…数据由 MindmapFeature 自管」），
@@ -3572,6 +3620,9 @@ export const MindmapFeature = {
     this._dragSet = null;
     this._nodes = [];
     this._links = [];
+    // 【P0 双保险】连同 _groupId 一并清空：即使将来出现新的卸载后路径挂起 _scheduleSave，
+    // _saveNow 的 `!this._groupId` 守卫也会拦下，空文档永远到不了磁盘。
+    this._groupId = null;
     this._view = null;
     this._selId = null;
     this._noteCards = null;

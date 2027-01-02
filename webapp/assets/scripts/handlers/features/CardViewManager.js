@@ -165,7 +165,7 @@ export const CardViewManager = {
     if (expBtn) expBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       // hover 浮现的导出钮：把当前卡（或框选的多张）导出为 Markdown 落库 Vault
-      ctrl._exportCard(card);
+      Promise.resolve(ctrl._exportCard(card)).catch((e) => console.error('[PngMenu] 导出失败', e));   // 【P3】桥接失败可见，不 unhandled rejection
     });
     const eyedropBtn = card.querySelector('.tw-card-eyedropper');
     if (eyedropBtn) eyedropBtn.addEventListener('click', (e) => {
@@ -183,7 +183,7 @@ export const CardViewManager = {
       let longPressed = false;
       const clearPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
       // 长按 / 右键：跳过菜单直接按「默认导出方式」执行（动作留空，由 _exportCardPng 读原生设置）
-      const runDefault = () => { ctrl._hidePngMenu(); ctrl._exportCardPng(card); };
+      const runDefault = () => { ctrl._hidePngMenu(); Promise.resolve(ctrl._exportCardPng(card)).catch((e) => console.error('[PngMenu] 导出失败', e)); };   // 【P3】桥接失败可见
       pngBtn.addEventListener('pointerdown', (e) => {
         if (e.pointerType === 'mouse' && e.button !== 0) return;
         longPressed = false;
@@ -569,6 +569,15 @@ export const CardViewManager = {
   // 三项互斥动作：save 仅落盘 / copy 仅复制 / both 两者；默认项来自原生设置 pngExportAction。
   ensurePngMenu(ctx) {
     const { ctrl } = ctx;
+    // 【P1-3 自愈】旧菜单已脱离 DOM（跨重挂载）：摘旧 document 监听后重建，防功能永久失效
+    if (ctrl._pngMenu && !ctrl._pngMenu.isConnected) {
+      if (ctrl._pngMenuDocHandler) {
+        document.removeEventListener('pointerdown', ctrl._pngMenuDocHandler, true);
+        document.removeEventListener('keydown', ctrl._pngMenuDocHandler, true);
+        ctrl._pngMenuDocHandler = null;
+      }
+      ctrl._pngMenu = null;
+    }
     if (ctrl._pngMenu || !ctrl._el) return;
     if (getComputedStyle(ctrl._el).position === 'static') ctrl._el.style.position = 'relative';
     const menu = document.createElement('div');
@@ -624,6 +633,17 @@ export const CardViewManager = {
     });
     ctrl._el.appendChild(menu);
     ctrl._pngMenu = menu;
+    // 【机制】登记到浮层注册表：unmount 统一摘 document 监听 + 置空（新增浮层不再靠手写清理）
+    if (typeof ctrl._registerOverlay === 'function') {
+      ctrl._registerOverlay('pngMenu', () => {
+        if (ctrl._pngMenuDocHandler) {
+          document.removeEventListener('pointerdown', ctrl._pngMenuDocHandler, true);
+          document.removeEventListener('keydown', ctrl._pngMenuDocHandler, true);
+          ctrl._pngMenuDocHandler = null;
+        }
+        ctrl._pngMenu = null;
+      });
+    }
   },
 
   /** 给「默认导出方式」对应项打标（打开时先取同步快照，随后由异步校正） */
